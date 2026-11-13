@@ -6,7 +6,7 @@ import FirebaseCore
 import FirebaseMessaging
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
   private var fcmMethodChannel: FlutterMethodChannel?
   private var statementExportChannel: FlutterMethodChannel?
   private var statementExportResult: FlutterResult?
@@ -30,25 +30,58 @@ import FirebaseMessaging
         break
       }
     }
+    // Register for remote notifications
+    if #available(iOS 10.0, *) {
+      UNUserNotificationCenter.current().delegate = self
+      let authOptions: UNAuthorizationOptions = [.alert, .badge, .sound]
+      UNUserNotificationCenter.current().requestAuthorization(
+        options: authOptions,
+        completionHandler: { granted, _ in
+          print("🔔 Notification permission granted: \(granted)")
+        }
+      )
+    } else {
+      let settings: UIUserNotificationSettings =
+        UIUserNotificationSettings(types: [.alert, .badge, .sound], categories: nil)
+      application.registerUserNotificationSettings(settings)
+    }
+
+    // Register for remote notifications
+    application.registerForRemoteNotifications()
+
+    // Set FCM messaging delegate
+    // FlutterFire owns the messaging delegate and forwards token refresh events.
+
+    // Explicitly request FCM token on startup (after APNs token is available)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+      Messaging.messaging().token { token, error in
+        if let error = error {
+          print("❌ Error fetching FCM token on startup: \(error)")
+        } else if let token = token {
+          print("✅ FCM Token fetched on startup: \(token)")
+        } else {
+          print("⚠️ FCM Token is nil on startup - APNs might not be registered yet")
+        }
+      }
+    }
+
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     // Register plugins (Firebase will be auto-configured by plugin)
-    GeneratedPluginRegistrant.register(with: self)
-    if let soundRegistrar = self.registrar(forPlugin: "NotificationSoundFiles") { NotificationSoundFiles.register(with: soundRegistrar) }
+    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let soundRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "NotificationSoundFiles") { NotificationSoundFiles.register(with: soundRegistrar) }
     print("✅ Flutter plugins registered")
     
     // Set up Flutter Method Channel for FCM communication
-    // Use a delayed setup to ensure FlutterViewController is ready
+    // Configure channels after the implicit Flutter engine has initialized.
     DispatchQueue.main.async { [weak self] in
-      guard let self = self,
-        let controller = self.window?.rootViewController as? FlutterViewController
-      else {
-        print("⚠️ Could not get FlutterViewController in delayed setup")
-        return
-      }
-
-      self.configureStatementExport(controller)
+      guard let self = self else { return }
+      self.configureStatementExport(engineBridge.applicationRegistrar.messenger())
       self.fcmMethodChannel = FlutterMethodChannel(
         name: "com.wiz.wizmerchantapp/fcm",
-        binaryMessenger: controller.binaryMessenger
+        binaryMessenger: engineBridge.applicationRegistrar.messenger()
       )
       print("✅ FlutterMethodChannel set up: com.wiz.wizmerchantapp/fcm")
 
@@ -88,59 +121,30 @@ import FirebaseMessaging
       }
     }
 
-    // Register for remote notifications
-    if #available(iOS 10.0, *) {
-      UNUserNotificationCenter.current().delegate = self
-      let authOptions: UNAuthorizationOptions = [.alert, .badge, .sound]
-      UNUserNotificationCenter.current().requestAuthorization(
-        options: authOptions,
-        completionHandler: { granted, _ in
-          print("🔔 Notification permission granted: \(granted)")
-        }
-      )
-    } else {
-      let settings: UIUserNotificationSettings =
-        UIUserNotificationSettings(types: [.alert, .badge, .sound], categories: nil)
-      application.registerUserNotificationSettings(settings)
-    }
-
-    // Register for remote notifications
-    application.registerForRemoteNotifications()
-
-    // Set FCM messaging delegate
-    // FlutterFire owns the messaging delegate and forwards token refresh events.
-
-    // Explicitly request FCM token on startup (after APNs token is available)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-      Messaging.messaging().token { token, error in
-        if let error = error {
-          print("❌ Error fetching FCM token on startup: \(error)")
-        } else if let token = token {
-          print("✅ FCM Token fetched on startup: \(token)")
-        } else {
-          print("⚠️ FCM Token is nil on startup - APNs might not be registered yet")
-        }
-      }
-    }
-
-    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
-  
+
+  private var flutterViewController: FlutterViewController? {
+    UIApplication.shared.connectedScenes.compactMap {
+      ($0.delegate as? FlutterSceneDelegate)?.window?.rootViewController as? FlutterViewController
+    }.first
+  }
+
   private var statementExportsRoot: URL {
     FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("MerchantStatementExports", isDirectory: true)
   }
 
-  private func configureStatementExport(_ controller: FlutterViewController) {
+  private func configureStatementExport(_ messenger: FlutterBinaryMessenger) {
     // Remove remnants from a previous process before opening any new export.
     try? FileManager.default.removeItem(at: statementExportsRoot)
     statementExportChannel = FlutterMethodChannel(
-      name: "com.wiz.wizmerchantapp/statement-export", binaryMessenger: controller.binaryMessenger)
+      name: "com.wiz.wizmerchantapp/statement-export", binaryMessenger: messenger)
     statementExportChannel?.setMethodCallHandler { [weak self] call, result in
       guard call.method == "saveCsv" else { result(FlutterMethodNotImplemented); return }
       guard let self = self else { result(FlutterError(code: "EXPORT_UNAVAILABLE", message: nil, details: nil)); return }
       guard self.statementExportResult == nil else { result(FlutterError(code: "EXPORT_BUSY", message: nil, details: nil)); return }
       guard UIApplication.shared.applicationState == .active,
+        let controller = self.flutterViewController,
         controller.presentedViewController == nil,
         let args = call.arguments as? [String: Any],
         let filename = args["filename"] as? String,
