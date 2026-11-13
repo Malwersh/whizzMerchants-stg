@@ -1,3 +1,4 @@
+import '../services/merchant_financial_session_state.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/app_auth_service.dart';
@@ -27,12 +28,13 @@ class AuthState {
     bool? isLoading,
     String? errorMessage,
     Map<String, dynamic>? currentUser,
-  }) => AuthState(
-    status: status ?? this.status,
-    isLoading: isLoading ?? this.isLoading,
-    errorMessage: errorMessage ?? this.errorMessage,
-    currentUser: currentUser ?? this.currentUser,
-  );
+  }) =>
+      AuthState(
+        status: status ?? this.status,
+        isLoading: isLoading ?? this.isLoading,
+        errorMessage: errorMessage ?? this.errorMessage,
+        currentUser: currentUser ?? this.currentUser,
+      );
 
   bool get isAuthenticated => status == AuthStatus.authenticated;
 }
@@ -43,11 +45,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
     Future<bool> Function()? isSignedInAction,
     Future<Map<String, dynamic>?> Function()? currentUserAction,
     Future<void> Function(Map<String, dynamic>)? onRestored,
-  }) : _signOutAction = signOutAction ?? AppAuthService.signOut,
-       _isSignedInAction = isSignedInAction ?? AppAuthService.isSignedIn,
-       _currentUserAction = currentUserAction ?? AppAuthService.getCurrentUser,
-       _onRestored = onRestored ?? _registerRestoredPush,
-       super(const AuthState());
+  })  : _signOutAction = signOutAction ?? AppAuthService.signOut,
+        _isSignedInAction = isSignedInAction ?? AppAuthService.isSignedIn,
+        _currentUserAction = currentUserAction ?? AppAuthService.getCurrentUser,
+        _onRestored = onRestored ?? _registerRestoredPush,
+        super(const AuthState());
 
   final Future<void> Function() _signOutAction;
   final Future<bool> Function() _isSignedInAction;
@@ -57,8 +59,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   final CognitoAuthService _cognitoService = CognitoAuthService();
 
   static Future<void> _registerRestoredPush(Map<String, dynamic> user) async {
-    final businessId =
-        user['custom:business_id'] ??
+    final businessId = user['custom:business_id'] ??
         user['custom:businessId'] ??
         user['businessId'];
     await PushNotificationsService.instance.registerTokenIfPossible(
@@ -67,6 +68,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> initialize() async {
+    MerchantFinancialSessionState.instance.clear();
     final generation = ++_generation;
     state = AuthState(
       status: state.status,
@@ -108,6 +110,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> signOut() async {
+    MerchantFinancialSessionState.instance.clear();
     ++_generation;
     // Leave protected UI before clearing the branch/session it reads.
     state = const AuthState(
@@ -124,6 +127,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
   /// Sign in user with email and password
   Future<Map<String, dynamic>> signIn(String email, String password) async {
+    MerchantFinancialSessionState.instance.clear();
     state = state.copyWith(isLoading: true, errorMessage: null);
 
     try {
@@ -144,8 +148,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
         // Register push token after successful sign in
         try {
-          final businessId =
-              userData?['custom:business_id'] ??
+          final businessId = userData?['custom:business_id'] ??
               userData?['custom:businessId'] ??
               userData?['businessId'];
           await PushNotificationsService.instance.registerTokenIfPossible(
