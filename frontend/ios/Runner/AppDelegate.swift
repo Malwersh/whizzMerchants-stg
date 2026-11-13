@@ -6,7 +6,10 @@ import FirebaseCore
 import FirebaseMessaging
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+@objc class AppDelegate: FlutterAppDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+  // Register legacy notification plugins before UIApplication finishes launching.
+  lazy var appFlutterEngine = FlutterEngine(name: "whizz.application")
+
   private var fcmMethodChannel: FlutterMethodChannel?
   private var statementExportChannel: FlutterMethodChannel?
   private var statementExportResult: FlutterResult?
@@ -65,23 +68,25 @@ import FirebaseMessaging
       }
     }
 
+    appFlutterEngine.run()
+    configureFlutterEngine()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
-  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+  private func configureFlutterEngine() {
     // Register plugins (Firebase will be auto-configured by plugin)
-    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    if let soundRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "NotificationSoundFiles") { NotificationSoundFiles.register(with: soundRegistrar) }
+    GeneratedPluginRegistrant.register(with: appFlutterEngine)
+    if let soundRegistrar = appFlutterEngine.registrar(forPlugin: "NotificationSoundFiles") { NotificationSoundFiles.register(with: soundRegistrar) }
     print("✅ Flutter plugins registered")
     
     // Set up Flutter Method Channel for FCM communication
-    // Configure channels after the implicit Flutter engine has initialized.
+    // Configure channels after the Flutter engine has initialized.
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
-      self.configureStatementExport(engineBridge.applicationRegistrar.messenger())
+      self.configureStatementExport(appFlutterEngine.binaryMessenger)
       self.fcmMethodChannel = FlutterMethodChannel(
         name: "com.wiz.wizmerchantapp/fcm",
-        binaryMessenger: engineBridge.applicationRegistrar.messenger()
+        binaryMessenger: appFlutterEngine.binaryMessenger
       )
       print("✅ FlutterMethodChannel set up: com.wiz.wizmerchantapp/fcm")
 
@@ -366,4 +371,18 @@ extension NotificationSoundFiles {
   try? FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
   try? data.write(to:dir.appendingPathComponent("merchant-order-audio-diagnostic.json"),options:.atomic)
  }
+}
+
+class SceneDelegate: FlutterSceneDelegate {
+  override func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+      options connectionOptions: UIScene.ConnectionOptions) {
+    guard let windowScene = scene as? UIWindowScene,
+          let app = UIApplication.shared.delegate as? AppDelegate else { return }
+    let controller = FlutterViewController(engine: app.appFlutterEngine, nibName: nil, bundle: nil)
+    let sceneWindow = UIWindow(windowScene: windowScene)
+    sceneWindow.rootViewController = controller
+    window = sceneWindow
+    super.scene(scene, willConnectTo: session, options: connectionOptions)
+    sceneWindow.makeKeyAndVisible()
+  }
 }
