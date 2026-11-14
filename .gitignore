@@ -73,3 +73,5 @@ frontend/android/build/
 ._*
 # Generated build directory, including SSD cache symlinks
 /frontend/build
+# Generated hosted kitchen package
+backend/kitchen-display/.build/

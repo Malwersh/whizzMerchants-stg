@@ -24,6 +24,7 @@ class TokenRefreshService {
         accessToken.isNotEmpty &&
         !TokenValidator.isTokenExpired(accessToken)) {
       if (idToken == null || idToken.isEmpty) return accessToken;
+      // An expired ID token must be refreshed, even if access is still valid.
     }
     // Refresh
     final refreshed = await refreshTokens();
