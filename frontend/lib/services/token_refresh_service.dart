@@ -74,9 +74,9 @@ class TokenRefreshService {
           ? '[TokenRefreshService] No active Cognito session'
           : '[TokenRefreshService] Tokens refreshed');
       return result;
-    } catch (_) {
-      AppLogger.warning('[TokenRefreshService] Refresh unavailable');
-      rethrow;
+    } catch (e) {
+      AppLogger.warning('[TokenRefreshService] Refresh failed: ${e.runtimeType}');
+      return null;
     } finally {
       if (identical(_refreshFuture, pending)) _refreshFuture = null;
     }
