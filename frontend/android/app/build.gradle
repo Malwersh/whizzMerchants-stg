@@ -9,14 +9,22 @@ def mapsEnv = new Properties()
 def mapsEnvFile = rootProject.file('../.env')
 if (mapsEnvFile.exists()) mapsEnvFile.withInputStream { mapsEnv.load(it) }
 
-// Use the existing local upload key for release, never the Android debug key.
-def keyProperties = new Properties()
-def keyPropertiesFile = rootProject.file('key.properties')
-if (keyPropertiesFile.exists()) {
-    keyPropertiesFile.withInputStream { keyProperties.load(it) }
+def uploadSigningFile = rootProject.file("key.properties")
+def uploadSigning = new Properties()
+if (uploadSigningFile.isFile()) {
+    uploadSigningFile.withInputStream { uploadSigning.load(it) }
 }
 
 android {
+    if (uploadSigningFile.isFile()) {
+        signingConfigs.create("upload") {
+            storeFile = rootProject.file(uploadSigning.getProperty("storeFile"))
+            storePassword = uploadSigning.getProperty("storePassword")
+            keyAlias = uploadSigning.getProperty("keyAlias")
+            keyPassword = uploadSigning.getProperty("keyPassword")
+        }
+    }
+
     namespace "com.whizz.merchant"
     compileSdk 36
     ndkVersion "27.0.12077973"
@@ -43,20 +51,9 @@ android {
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    signingConfigs {
-        release {
-            if (keyPropertiesFile.exists()) {
-                keyAlias keyProperties['keyAlias']
-                keyPassword keyProperties['keyPassword']
-                storeFile rootProject.file(keyProperties['storeFile'])
-                storePassword keyProperties['storePassword']
-            }
-        }
-    }
-
     buildTypes {
         release {
-            signingConfig signingConfigs.release
+            signingConfig signingConfigs.findByName("upload")
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
@@ -89,15 +86,4 @@ dependencies {
 
 flutter {
     source "../.."
-}
-
-// Signing credentials remain local; debug builds do not require them.
-tasks.configureEach { task ->
-    if (task.name == 'validateSigningRelease') {
-        task.doFirst {
-            if (!keyPropertiesFile.exists()) {
-                throw new GradleException('Release requires local android/key.properties and the existing upload keystore.')
-            }
-        }
-    }
 }
