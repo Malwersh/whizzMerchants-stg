@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../config/app_config.dart';
+import '../config/merchant_auth_routes.dart';
 import 'branch_employee_access.dart';
 import 'branch_device_service.dart';
 
@@ -30,25 +31,37 @@ class BranchEmployeeWalletService {
                 true)) {
       throw BranchDeviceException('PERMISSION_REQUIRED');
     }
-    const base = String.fromEnvironment('WALLET_API_URL',
-        defaultValue:
-            'https://z14s5f8oxh.execute-api.us-east-1.amazonaws.com/staging');
-    final uri =
-        Uri.parse('$base/wallet/branch-device/$kind').replace(queryParameters: {
+    final query = {
       'businessId': access.businessId,
       if (cursor != null) 'cursor': cursor,
       if (from != null) 'from': from,
       if (to != null) 'to': to,
       if (kind == 'statement' || kind == 'sales-report')
         'format': exportCsv ? 'csv' : 'json',
-    });
-    if (!AppConfig.isStaging) {
-      throw BranchDeviceException('PERMISSION_REQUIRED');
-    }
-    final response = await client.get(uri, headers: {
+    };
+    final headers = {
       'Authorization': 'Bearer ${access.token}',
       'X-Staff-Session': access.session,
-    }).timeout(const Duration(seconds: 20));
+    };
+    final http.Response response;
+    if (AppConfig.isProduction) {
+      const base = MerchantAuthRoutes.branchFinanceBase;
+      MerchantAuthRoutes.validateProductionEndpoint(base);
+      response = await client.post(
+        Uri.parse('$base/branch-device/settlements'),
+        headers: {...headers, 'Content-Type': 'application/json'},
+        body: jsonEncode({'action': 'wallet_read', 'kind': kind, 'input': query}),
+      ).timeout(const Duration(seconds: 20));
+    } else if (AppConfig.isStaging) {
+      const base = String.fromEnvironment('WALLET_API_URL',
+          defaultValue: 'https://z14s5f8oxh.execute-api.us-east-1.amazonaws.com/staging');
+      final uri = Uri.parse('$base/wallet/branch-device/$kind')
+          .replace(queryParameters: query);
+      response = await client.get(uri, headers: headers)
+          .timeout(const Duration(seconds: 20));
+    } else {
+      throw BranchDeviceException('PERMISSION_REQUIRED');
+    }
     final data = Map<String, dynamic>.from(jsonDecode(response.body));
     if (response.statusCode != 200) {
       final error = data['error'];

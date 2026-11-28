@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:whizz_merchants/config/app_config.dart';
 import 'package:whizz_merchants/services/statement_file_export_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -78,7 +79,21 @@ void main() {
     expect(requests, isEmpty);
     await api.read(access(export: true), 'statement',
         from: '2026-01-01', to: '2026-01-02', exportCsv: true);
-    expect(requests.single.url.queryParameters, {
+    final request = requests.single;
+    Map<String, dynamic> input;
+    if (AppConfig.isProduction) {
+      expect(request.method, 'POST');
+      expect(request.url.path, endsWith('/branch-device/settlements'));
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      expect(body['action'], 'wallet_read');
+      expect(body['kind'], 'statement');
+      input = body['input'] as Map<String, dynamic>;
+    } else {
+      expect(request.method, 'GET');
+      expect(request.url.path, endsWith('/wallet/branch-device/statement'));
+      input = request.url.queryParameters;
+    }
+    expect(input, {
       'businessId': 'b',
       'from': '2026-01-01',
       'to': '2026-01-02',

@@ -1,11 +1,11 @@
-import 'dart:convert';
+import 'helpers/merchant_identity_token.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:whizz_merchants/services/person_onboarding_service.dart';
 import 'package:whizz_merchants/services/token_refresh_service.dart';
-String token(String type) => '${base64Url.encode(utf8.encode('{}'))}.${base64Url.encode(utf8.encode(jsonEncode({'token_use':type,'exp':DateTime.now().millisecondsSinceEpoch~/1000+3600})))}.fixture';
+String token(String type) => merchantIdentityToken(type);
 void main(){
  TestWidgetsFlutterBinding.ensureInitialized();
  test('commercial GET and POST keep ID token for Gateway and access token for live GetUser',()async{

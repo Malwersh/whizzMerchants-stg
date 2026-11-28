@@ -50,6 +50,9 @@ class MerchantAuthRoutes {
       'https://ril3ltnbpb.execute-api.us-east-1.amazonaws.com/production';
   static const settlementBase =
       'https://qa7qftdttc.execute-api.us-east-1.amazonaws.com/production';
+  static const branchTransfersBase =
+      'https://7s14yeqrr4.execute-api.us-east-1.amazonaws.com/production';
+
   static const branchFinanceBase =
       'https://0ryxdrtvd7.execute-api.us-east-1.amazonaws.com/production';
   static const branchOrdersBase =
@@ -132,8 +135,11 @@ class MerchantAuthRoutes {
           !requested.hasScheme &&
           !requested.hasAuthority &&
           !requested.hasFragment &&
-          branchPaths.contains(requested.path)) {
-        return Uri.parse('$branchesBase/auth/${requested.path}')
+          (branchPaths.contains(requested.path) || requested.path == 'branch-assets')) {
+        final route = requested.path == 'branch-assets'
+            ? 'branch-drafts/assets'
+            : requested.path;
+        return Uri.parse('$branchesBase/auth/$route')
             .replace(query: requested.hasQuery ? requested.query : null);
       }
       // Never send production identity tokens to the staging fallback.

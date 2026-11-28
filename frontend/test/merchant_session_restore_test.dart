@@ -4,15 +4,18 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:whizz_merchants/config/app_config.dart';
 import 'package:whizz_merchants/providers/auth_provider_riverpod.dart';
 import 'package:whizz_merchants/providers/session_provider.dart';
 import 'package:whizz_merchants/services/merchant_session_restore.dart';
 
-String accessToken(int seconds) {
+String accessToken(int seconds, {String pool = AppConfig.cognitoUserPoolId}) {
   final payload = base64Url.encode(utf8.encode(jsonEncode({
     'exp': DateTime.now().millisecondsSinceEpoch ~/ 1000 + seconds,
     'sub': 'test-merchant',
     'token_use': 'access',
+    'iss': 'https://cognito-idp.${AppConfig.cognitoRegion}.amazonaws.com/$pool',
+    'client_id': AppConfig.appClientId,
   })));
   return 'e30.$payload.test-signature';
 }
@@ -135,6 +138,15 @@ void main() {
     expect(notifier.state.businessId, isNull);
     expect((await SharedPreferences.getInstance()).getString('business_id'),
         'branch');
+
+    if (AppConfig.isProduction) {
+      FlutterSecureStorage.setMockInitialValues({
+        'secure_access_token': accessToken(300, pool: 'us-east-1_gtCR3ndzT'),
+      });
+      await notifier.restoreBusinessId();
+      expect(notifier.state.isAuthenticated, isFalse);
+      expect(notifier.state.businessId, isNull);
+    }
 
     FlutterSecureStorage.setMockInitialValues(
         {'secure_access_token': accessToken(300)});

@@ -103,7 +103,12 @@ class AppConfig {
       );
 
   static const accountDeletionProductionUrl =
-      String.fromEnvironment('ACCOUNT_DELETION_PRODUCTION_URL');
+      String.fromEnvironment(
+    'ACCOUNT_DELETION_PRODUCTION_URL',
+    defaultValue: environment == 'production'
+        ? 'https://v1fw26kk2e.execute-api.us-east-1.amazonaws.com/production'
+        : '',
+  );
 
   // WhizzMe (AI) API URL
   static String get whizzMeApiUrl {

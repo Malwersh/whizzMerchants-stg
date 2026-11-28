@@ -1,3 +1,5 @@
+import '../config/app_config.dart';
+import '../services/production_person_onboarding_service.dart';
 import '../legal/application_legal_bundle.dart';
 import '../legal/application_legal_consent.dart';
 import '../legal/application_legal_screen.dart';
@@ -15,6 +17,12 @@ class PersonProfileScreen extends StatefulWidget {
 
 class _PersonProfileScreenState extends State<PersonProfileScreen> {
   late final api = widget.service ?? PersonOnboardingService();
+  late final productionOnboarding = AppConfig.isProduction && widget.service == null
+      ? ProductionPersonOnboardingService()
+      : null;
+  late final productionLegal = productionOnboarding == null
+      ? null
+      : ProductionEnrollmentLegalService(productionOnboarding!.enrollment);
   final name = TextEditingController(), email = TextEditingController();
   final phone = TextEditingController(), code = TextEditingController();
   Map<String, dynamic>? profile, challenge;
@@ -70,7 +78,8 @@ class _PersonProfileScreenState extends State<PersonProfileScreen> {
         });
       });
   Future<void> completeProfile() => perform(() async {
-        final ack = await api.call('person-registration', authenticated: false);
+        final onboarding = productionOnboarding ?? api;
+        final ack = await onboarding.call('person-registration', authenticated: false);
         if (!mounted) return;
         ApplicationLegalBundle? selected;
         final accepted = await showModalBottomSheet<ApplicationLegalBundle>(
@@ -89,6 +98,7 @@ class _PersonProfileScreenState extends State<PersonProfileScreen> {
                           const SizedBox(height: 12),
                           Text(ack['acknowledgementText']),
                           ApplicationLegalConsent(
+                              service: productionLegal,
                               onChanged: (b) => setSheet(() => selected = b)),
                           FilledButton(
                               onPressed: selected == null
@@ -97,7 +107,7 @@ class _PersonProfileScreenState extends State<PersonProfileScreen> {
                               child: const Text('موافقة ومتابعة'))
                         ])))));
         if (accepted == null) return;
-        final r = await api.call('person-profile', body: {
+        final r = await onboarding.call('person-profile', body: {
           'acknowledgementVersion': ack['acknowledgementVersion'],
           'legalAccepted': true,
           'legalAcceptance': accepted.pin

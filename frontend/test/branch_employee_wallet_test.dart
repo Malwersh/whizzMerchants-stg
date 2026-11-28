@@ -1,3 +1,4 @@
+import 'package:whizz_merchants/config/app_config.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -78,7 +79,19 @@ void main() {
     expect((await api.read(access(), 'balance'))['availableBalance'], 42);
     expect(requests.single.headers['Authorization'], 'Bearer device-only');
     expect(requests.single.headers['X-Staff-Session'], 'staff');
-    expect(requests.single.url.queryParameters, {'businessId': 'branch-a'});
+    if (AppConfig.isProduction) {
+      expect(requests.single.method, 'POST');
+      expect(requests.single.url.path, '/production/branch-device/settlements');
+      expect(requests.single.url.query, isEmpty);
+      expect(jsonDecode(requests.single.body), {
+        'action': 'wallet_read',
+        'kind': 'balance',
+        'input': {'businessId': 'branch-a'},
+      });
+    } else {
+      expect(requests.single.method, 'GET');
+      expect(requests.single.url.queryParameters, {'businessId': 'branch-a'});
+    }
     await expectLater(
         api.read(access(balance: false, history: false), 'balance'),
         throwsA(isA<BranchDeviceException>()));

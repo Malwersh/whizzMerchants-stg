@@ -1,9 +1,10 @@
+import '../config/app_config.dart';
 import '../legal/application_legal_screen.dart';
 import 'merchant_payouts_screen.dart';
 import 'settlement_schedules_screen.dart';
 import 'commercial_agreements_screen.dart';
 import 'person_profile_screen.dart';
-import '../services/person_onboarding_service.dart';
+import '../services/onboarding_config_service.dart';
 import 'merchant_business_changes_screen.dart';
 import '../widgets/location_settings_full_bottom_drawer.dart';
 import 'wallet_transfer_screen.dart';
@@ -44,18 +45,22 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
 
   final Map<String, String> _typeLabels = {};
   Future<void> _loadTypeLabels() async {
+    final service = OnboardingConfigService();
     try {
-      final r = await PersonOnboardingService().call(
-          'onboarding-settings?regionId=${Uri.encodeComponent(widget.business.regionId ?? '')}',
-          authenticated: false);
-      if (mounted)
-        setState(() {
-          for (final t in (r['types'] ?? []) as List) {
-            if (t['id'] is String && t['labelAr'] is String)
-              _typeLabels[t['id']] = t['labelAr'];
-          }
-        });
-    } catch (_) {}
+      final config = await service.load(regionId: widget.business.regionId);
+      if (!mounted) return;
+      setState(() {
+        _typeLabels
+          ..clear()
+          ..addEntries(config.types.map(
+            (type) => MapEntry(type['id'] as String, type['labelAr'] as String),
+          ));
+      });
+    } catch (_) {
+      // The approved branch summary remains the fallback while policy is unavailable.
+    } finally {
+      service.close();
+    }
   }
 
   String _typeLabel(Business b) =>
@@ -82,6 +87,8 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
   }
 
   bool _isEditing = false;
+  DateTime? _editVersion;
+  String? _editBusinessId;
   bool _isSaving = false;
 
   @override
@@ -230,8 +237,13 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
         final newImageUrl = result['imageUrl'];
 
         // Persist the new photo URL on the business profile
-        final business = ref.read(businessProvider).value ?? widget.business;
-        await ApiService().updateBusinessPhoto(business.id, newImageUrl);
+        if (!mounted || ref.read(sessionProvider).businessId != selectedBusiness.id) {
+          return;
+        }
+        await ApiService().updateBusinessPhoto(selectedBusiness.id, newImageUrl);
+        if (!mounted || ref.read(sessionProvider).businessId != selectedBusiness.id) {
+          return;
+        }
 
         // Update the business object with the new photo URL
         setState(() {
@@ -248,7 +260,7 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
             ..['businessPhotoUrl'] = newImageUrl;
           await ref
               .read(sessionProvider.notifier)
-              .setSessionWithBusinessData(business.id, updatedData);
+              .setSessionWithBusinessData(selectedBusiness.id, updatedData);
         }
 
         // Refresh providers so the new photo loads from the backend
@@ -323,22 +335,29 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
 
       final apiService = ApiService();
 
-      // Prepare update data
-      final updateData = {
-        'description': _descriptionController.text.trim(),
-        'website': _websiteController.text.trim(),
-      };
-
-      // Update business profile via API
-      await apiService.updateBusinessProfile(business.id, updateData);
+      final description = _descriptionController.text.trim();
+      final website = _websiteController.text.trim();
+      if (AppConfig.isProduction &&
+          (_editVersion == null || _editBusinessId != business.id)) {
+        throw StateError('حدّث بيانات الفرع وأعد فتح التعديل.');
+      }
+      if (AppConfig.isProduction) {
+        await apiService.saveBusinessPublicDetails(business.id,
+            baseVersion: _editVersion!, description: description, website: website);
+      } else {
+        await apiService.updateBusinessProfile(business.id, {
+          'description': description, 'website': website,
+        });
+      }
+      if (!mounted || ref.read(sessionProvider).businessId != business.id) return;
 
       // Update the business object locally
       business.updateProfile(
         name: business.name,
         ownerName: business.ownerName,
         address: business.address,
-        description: _descriptionController.text.trim(),
-        website: _websiteController.text.trim(),
+        description: description,
+        website: website,
         phone: business.phone,
       );
 
@@ -378,6 +397,11 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
 
   // Toggle edit mode
   void _toggleEditMode() {
+    final business = ref.read(businessProvider).value;
+    if (!_isEditing) {
+      _editVersion = business?.updatedAt;
+      _editBusinessId = business?.id;
+    }
     setState(() {
       _isEditing = !_isEditing;
     });
@@ -612,12 +636,12 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
                                     _addressController.text =
                                         _formatAddress(business.address);
                                   }
-                                  if (_descriptionController.text !=
+                                  if (!_isEditing && _descriptionController.text !=
                                       (business.description ?? '')) {
                                     _descriptionController.text =
                                         business.description ?? '';
                                   }
-                                  if (_websiteController.text !=
+                                  if (!_isEditing && _websiteController.text !=
                                       (business.website ?? '')) {
                                     _websiteController.text =
                                         business.website ?? '';

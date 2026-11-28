@@ -1,5 +1,5 @@
+import 'helpers/merchant_identity_token.dart';
 import 'dart:async';
-import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -28,10 +28,7 @@ class Store extends BranchSessionStore {
   }
 }
 
-String token(String sub) => 'h.${base64Url.encode(utf8.encode(jsonEncode({
-          'sub': sub,
-          'exp': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600
-        })))}.s';
+String token(String sub) => merchantIdentityToken('id', subject: sub);
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {

@@ -256,6 +256,8 @@ class _MerchantFinancialAccountState extends State<MerchantFinancialAccount>
           style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
       const Text('مستحقاتك من الطلبات والتعويضات، ومتابعة ما تم صرفه.'),
       const SizedBox(height: 16),
+      if (_loaded && _wallet == null)
+        const Text('لا يوجد سجل محفظة لهذا الفرع حتى الآن.'),
       if (_wallet != null)
         Container(
           width: double.infinity,

@@ -1,4 +1,4 @@
-import 'dart:convert';
+import 'helpers/merchant_identity_token.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,7 +13,7 @@ class Api extends PersonOnboardingService {
  List<dynamic> items=[item()]; final calls=<String>[];
  @override Future<Map<String,dynamic>> call(String path,{Map<String,dynamic>? body,bool authenticated=true}) async { calls.add(path);return {'items':items,'can':{'direct':true}}; }
 }
-String jwt(String sub) => '${base64Url.encode(utf8.encode('{}'))}.${base64Url.encode(utf8.encode(jsonEncode({'sub':sub,'exp':DateTime.now().millisecondsSinceEpoch~/1000+3600})))}.fixture';
+String jwt(String sub) => merchantIdentityToken('access', subject: sub);
 void main(){
  TestWidgetsFlutterBinding.ensureInitialized();
  setUp(() { SharedPreferences.setMockInitialValues({}); FlutterSecureStorage.setMockInitialValues({'secure_access_token':jwt('owner')}); CommercialNoticeNavigation.ownerReady=false; });
@@ -25,6 +25,22 @@ void main(){
   final delivery=item();delivery['draft']={...delivery['draft'],'kind':'DELIVERY'};
   final inbox=MerchantNotificationInbox(subjectLoader:()async=>'owner',orderLoader:(_)async=>[],sharingLoader:(_)async=>[item(),delivery]);
   await inbox.load('branch');expect(inbox.items.length,2);final notice=inbox.items.singleWhere((x)=>x.id=='delivery:share:1');expect(notice.title,'عرض توصيل بانتظار موافقتك');expect(notice.data['requestKind'],'DELIVERY');expect(notice.data.containsKey('values'),false);
+ });
+ test('pending agreement appears as an owner notice without exposing terms', () async {
+  final agreement = item();
+  agreement['draft'] = {...agreement['draft'], 'kind': 'AGREEMENT'};
+  final inbox = MerchantNotificationInbox(
+    subjectLoader: () async => 'owner',
+    orderLoader: (_) async => [],
+    sharingLoader: (_) async => [agreement],
+  );
+  await inbox.load('branch');
+  final notice = inbox.items.single;
+  expect(notice.id, 'agreement:share:1');
+  expect(notice.title, 'اتفاقية تجارية بانتظار موافقتك');
+  expect(notice.data['requestKind'], 'AGREEMENT');
+  expect(notice.data.containsKey('values'), false);
+  inbox.dispose();
  });
  testWidgets('banner shows pending count and is removed when request is resolved',(t) async {
   final api=Api();await t.pumpWidget(MaterialApp(home:Scaffold(body:CommercialRequestsBanner(businessId:'branch',service:api))));await t.pumpAndSettle();expect(find.textContaining('1 طلب عرض أو مشاركة'),findsOneWidget);api.items=[];CommercialNoticeNavigation.changes.value++;await t.pumpAndSettle();expect(find.textContaining('طلب عرض أو مشاركة'),findsNothing);await t.pumpWidget(const SizedBox());

@@ -223,6 +223,22 @@ void main() {
           '${MerchantAuthRoutes.branchesBase}/auth/$path');
     }
   });
+  test('branch attachments use the environment-specific route', () {
+    for (final query in ['', '?assetId=xyz']) {
+      expect(
+          MerchantAuthRoutes.resolve(
+              environment: 'production',
+              baseUrl: 'https://old.example/staging',
+              path: 'branch-assets$query').toString(),
+          '${MerchantAuthRoutes.branchesBase}/auth/branch-drafts/assets$query');
+      expect(
+          MerchantAuthRoutes.resolve(
+              environment: 'staging',
+              baseUrl: 'https://old.example/staging',
+              path: 'branch-assets$query').toString(),
+          'https://old.example/staging/auth/branch-assets$query');
+    }
+  });
   test('production branch setup uses its verified host and the branch query', () {
     final uri = MerchantAuthRoutes.resolve(
       environment: 'production',

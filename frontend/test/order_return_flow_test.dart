@@ -1,3 +1,4 @@
+import 'helpers/merchant_identity_token.dart';
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/material.dart';
@@ -37,7 +38,7 @@ void main() {
     }
   });
   test('default return credentials use scoped access token when ID token also exists', () async {
-    String jwt(String use) => 'offline.${base64Url.encode(utf8.encode(jsonEncode({'token_use':use,'exp':DateTime.now().add(const Duration(hours:1)).millisecondsSinceEpoch~/1000}))).replaceAll('=', '')}.local';
+    String jwt(String use) => merchantIdentityToken(use);
     final access=jwt('access'), identity=jwt('id');
     FlutterSecureStorage.setMockInitialValues({'secure_access_token':access,'secure_id_token':identity});
     final requests=<http.Request>[];
