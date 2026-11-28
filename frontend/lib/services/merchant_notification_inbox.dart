@@ -17,14 +17,25 @@ class MerchantNotificationInbox extends ChangeNotifier {
       Future<List<Order>> Function(String)? orderLoader,
       Future<List<dynamic>> Function(String)? sharingLoader})
       : _subjectLoader = subjectLoader ?? _currentSubject,
-        _sharingLoader = sharingLoader ??
-            ((id) async => List<
-                dynamic>.from((await PersonOnboardingService().call(
-                        'commercial-agreements?businessId=${Uri.encodeComponent(id)}&view=pending-sharing'))[
-                    'items'] ??
-                [])),
+        _sharingLoader = sharingLoader ?? _pendingCommercialRequests,
         _orderLoader =
             orderLoader ?? ((id) => OrderService().getMerchantOrders(id));
+  static Future<List<dynamic>> _pendingCommercialRequests(String id) async {
+    final api = PersonOnboardingService();
+    final path = 'commercial-agreements?businessId=${Uri.encodeComponent(id)}';
+    final results = await Future.wait([
+      api.call('$path&view=pending-sharing'),
+      api.call(path),
+    ]);
+    return [
+      ...List<dynamic>.from(results[0]['items'] ?? []),
+      ...List<dynamic>.from(results[1]['items'] ?? []).where((item) =>
+          item['draft']?['kind'] == 'AGREEMENT' &&
+          item['ownerAccepted'] != true &&
+          item['draft']?['publishedVersion'] == null),
+    ];
+  }
+
   final Future<String?> Function() _subjectLoader;
   final Future<List<dynamic>> Function(String) _sharingLoader;
   final Future<List<Order>> Function(String) _orderLoader;
@@ -142,16 +153,18 @@ class MerchantNotificationInbox extends ChangeNotifier {
         for (final item in pending) {
           final draft = Map<String, dynamic>.from(item['draft'] as Map);
           final delivery = draft['kind'] == 'DELIVERY';
+          final agreement = draft['kind'] == 'AGREEMENT';
           final id =
-              '${delivery ? 'delivery' : 'sharing'}:${draft['id']}:${draft['version']}';
+              '${agreement ? 'agreement' : delivery ? 'delivery' : 'sharing'}:${draft['id']}:${draft['version']}';
           ids.add(id);
           if (rows.any((x) => x.id == id)) continue;
           rows.add(NotificationModel(
               id: id,
-              title:
-                  delivery ? 'عرض توصيل بانتظار موافقتك' : 'طلب مشاركة في خصم',
+              title: agreement
+                  ? 'اتفاقية تجارية بانتظار موافقتك'
+                  : delivery ? 'عرض توصيل بانتظار موافقتك' : 'طلب مشاركة في خصم',
               body:
-                  '${delivery ? 'عرض توصيل' : item['campaignLabel'] ?? 'خصم'} — بانتظار مراجعتك وموافقتك',
+                  '${agreement ? 'اتفاقية تجارية' : delivery ? 'عرض توصيل' : item['campaignLabel'] ?? 'خصم'} — بانتظار مراجعتك وموافقتك',
               type: 'commercial_sharing_requested',
               data: {
                 'subjectId': subject,

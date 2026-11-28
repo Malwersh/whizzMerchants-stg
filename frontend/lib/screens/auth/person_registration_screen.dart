@@ -193,6 +193,7 @@ class _PersonRegistrationScreenState
         'ENROLLMENT_UNAVAILABLE':
             'إنشاء الحسابات غير متاح حاليًا. حاول لاحقًا.',
         'TRY_LATER': 'انتظر قليلًا قبل إعادة إرسال الرمز.',
+        'CHALLENGE_USED': 'استُخدم هذا الرمز. اطلب رمزًا جديدًا لإكمال التسجيل.',
         'CHALLENGE_EXPIRED': 'انتهت صلاحية الرمز. اطلب رمزًا جديدًا.',
         'INVALID_CODE': 'رمز التحقق غير صحيح. راجعه وحاول مجددًا.',
         'ACCOUNT_RECOVERY_REQUIRED':

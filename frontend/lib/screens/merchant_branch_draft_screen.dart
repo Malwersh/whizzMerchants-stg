@@ -135,7 +135,8 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
     }
   }
 
-  Future<void> _perform(Future<void> Function() task) async {
+  Future<void> _perform(Future<void> Function() task,
+      {bool showError = false}) async {
     if (_busy) return;
     setState(() {
       _busy = true;
@@ -144,8 +145,14 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
     try {
       await task();
     } catch (e) {
-      if (mounted)
-        setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+      if (mounted) {
+        final message = e.toString().replaceFirst('Exception: ', '');
+        setState(() => _error = message);
+        if (showError) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(message)));
+        }
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -250,27 +257,26 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
   }
 
   Future<void> _upload(String kind) async {
-    // Save and validate before opening the picker so a selected photo cannot
-    // look attached when the unfinished draft prevented uploading it.
-    Map<String, dynamic>? savedDraft;
     await _perform(() async {
-      savedDraft = await _persist();
-    });
-    if (savedDraft == null || !mounted) return;
-    final selected = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
-        imageQuality: 85,
-        maxWidth: 2000,
-        maxHeight: 2000);
-    if (selected == null) return;
-    await _perform(() async {
+      if (!_form.currentState!.validate()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('أكمل الحقول المطلوبة قبل إرفاق صورة.')));
+        return;
+      }
+      final selected = await ImagePicker().pickImage(
+          source: ImageSource.gallery,
+          imageQuality: 85,
+          maxWidth: 2000,
+          maxHeight: 2000);
+      if (selected == null || !mounted) return;
       final bytes = await selected.readAsBytes();
       if (bytes.length > 3 * 1024 * 1024)
         throw Exception('الحد الأقصى للمرفق 3 ميغابايت.');
       final png = bytes.length > 8 && bytes[0] == 137 && bytes[1] == 80;
       final jpeg = bytes.length > 3 && bytes[0] == 255 && bytes[1] == 216;
       if (!png && !jpeg) throw Exception('اختر صورة JPEG أو PNG.');
-      final draft = savedDraft!;
+      final draft = await _persist();
+      if (!mounted) return;
       final result = await _api.call('branch-assets', body: {
         'draftId': draft['draftId'],
         'assetId': const Uuid().v4(),
@@ -280,7 +286,7 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
       });
       if (mounted)
         setState(() => _draft = Map<String, dynamic>.from(result['draft']));
-    });
+    }, showError: true);
   }
 
   Future<void> _preview(String id) async {

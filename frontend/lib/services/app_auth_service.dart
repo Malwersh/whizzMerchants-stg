@@ -1,3 +1,4 @@
+import '../utils/token_validator.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
@@ -467,6 +468,10 @@ class AppAuthService {
         options: amplify.FetchAuthSessionOptions(forceRefresh: forceRefresh),
       ).timeout(const Duration(seconds: 15)) as CognitoAuthSession;
       final tokens = session.userPoolTokensResult.value;
+      if (!TokenValidator.matchesProductionIdentity(tokens.accessToken.raw, 'access') ||
+          !TokenValidator.matchesProductionIdentity(tokens.idToken.raw, 'id')) {
+        return null;
+      }
       final saved = <String, String?>{
         'accessToken': tokens.accessToken.raw,
         'idToken': tokens.idToken.raw,
@@ -568,6 +573,7 @@ class AppAuthService {
   }
 
   static Future<Map<String, dynamic>?> _verifyCurrentUser(String token) async {
+    if (!TokenValidator.matchesProductionIdentity(token, 'access')) return null;
     final response = await http
         .post(
           Uri.https('cognito-idp.${AppConfig.cognitoRegion}.amazonaws.com', '/'),

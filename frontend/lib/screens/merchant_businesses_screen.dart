@@ -96,7 +96,15 @@ class _MerchantBusinessesScreenState
   Future<void> _draft([Map<String, dynamic>? draft]) async {
     try {
       final api = PersonOnboardingService();
-      final response = await api.call('person-profile');
+      var response = await api.call('person-profile');
+      if (AppConfig.isProduction && response['profile'] == null) {
+        if (!mounted) return;
+        await Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => const PersonProfileScreen()));
+        if (!mounted) return;
+        response = await api.call('person-profile');
+        if (response['profile'] == null) return;
+      }
       if (response['profile'] == null) {
         final ack = await api.call('person-registration', authenticated: false);
         if (!mounted) return;

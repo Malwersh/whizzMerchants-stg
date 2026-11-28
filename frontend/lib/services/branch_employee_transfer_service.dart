@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../config/app_config.dart';
+import '../config/merchant_auth_routes.dart';
 import 'branch_employee_access.dart';
 import 'wallet_transfer_service.dart';
 
@@ -17,7 +18,7 @@ class BranchEmployeeTransferService {
   void check() {
     final access = current();
     if (revoked ||
-        !AppConfig.isStaging ||
+        (!AppConfig.isStaging && !AppConfig.isProduction) ||
         access == null ||
         access.businessId != expected.businessId ||
         access.token != expected.token ||
@@ -37,9 +38,15 @@ class BranchEmployeeTransferService {
       throw WalletTransferException(
           'العملية غير متاحة.', 'PERMISSION_REQUIRED');
     }
-    const base = String.fromEnvironment('WALLET_API_URL',
+    const stagingBase = String.fromEnvironment('WALLET_API_URL',
         defaultValue:
             'https://z14s5f8oxh.execute-api.us-east-1.amazonaws.com/staging');
+    final base = AppConfig.isProduction
+        ? MerchantAuthRoutes.branchTransfersBase
+        : stagingBase;
+    if (AppConfig.isProduction) {
+      MerchantAuthRoutes.validateProductionEndpoint(base);
+    }
     final uri = Uri.parse('$base/wallet/branch-device/transfers/$action')
         .replace(queryParameters: query);
     final headers = {

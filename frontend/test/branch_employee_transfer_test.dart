@@ -1,3 +1,4 @@
+import 'package:whizz_merchants/config/app_config.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -179,7 +180,7 @@ void main() {
         'Bearer branch:device:secret');
     expect(requests.single.headers['X-Staff-Session'], 'session');
     expect(requests.single.url.path,
-        '/staging/wallet/branch-device/transfers/status');
+        '/${AppConfig.environment}/wallet/branch-device/transfers/status');
     expect(requests.single.url.queryParameters, {'requestId': 'attempt'});
     await expectLater(
         api.call('request'), throwsA(isA<WalletTransferException>()));

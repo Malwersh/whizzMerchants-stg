@@ -102,6 +102,24 @@ class ReviewAccountApi extends AccountApi {
 }
 
 void main() {
+  testWidgets('branch with no wallet does not display a zero wallet balance',
+      (t) async {
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: MerchantFinancialAccount(
+            businessId: 'branch',
+            service: NoWalletAccountApi(),
+            autoRefresh: false,
+          ),
+        ),
+      ),
+    ));
+    await t.pumpAndSettle();
+    expect(find.text('لا يوجد سجل محفظة لهذا الفرع حتى الآن.'), findsOneWidget);
+    expect(find.text('إجمالي المستحقات غير المصروفة · كل الفترات'), findsNothing);
+  });
+
   testWidgets(
       'unverified period is not presented as zero and technical references stay hidden',
       (t) async {
@@ -209,4 +227,12 @@ void main() {
     expect(find.textContaining('43,575'), findsNothing);
     expect(find.text('طلب ORD-212'), findsNothing);
   });
+}
+
+class NoWalletAccountApi extends PersonOnboardingService {
+  @override
+  Future<Map<String, dynamic>> call(String path,
+          {Map<String, dynamic>? body, bool authenticated = true}) async =>
+      {'coverage': 'POSTED_MERCHANT_LEDGER_MOVEMENTS', 'items': [],
+       'amountLabels': {}, 'wallet': null};
 }

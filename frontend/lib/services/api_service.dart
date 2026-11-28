@@ -10,6 +10,7 @@ import 'package:whizz_merchants/config/app_config.dart';
 import 'app_auth_service.dart';
 import '../config/merchant_auth_routes.dart';
 import 'auth_header_builder.dart';
+import 'order_reception_service.dart';
 import 'secure_token_storage.dart';
 import 'token_refresh_service.dart';
 import '../utils/token_validator.dart';
@@ -40,9 +41,15 @@ class ApiService {
         .timeout(const Duration(seconds: 25));
     final data = jsonDecode(response.body) as Map<String, dynamic>;
     if (response.statusCode != 200) {
-      throw Exception(data['code'] == 'MENU_CHANGED'
-          ? 'تغيّرت بيانات الفرع. حدّث الصفحة وأعد المحاولة.'
-          : 'تعذر حفظ أو تحميل تجهيز الفرع. أعد المحاولة.');
+      throw Exception(switch (data['code']) {
+        'MENU_CHANGED' || 'VERSION_OR_STATE_CONFLICT' =>
+          'تغيّرت بيانات الفرع. حدّث الصفحة وأعد المحاولة.',
+        'INVALID_BRANCH_WEBSITE' => 'أدخل رابط موقع يبدأ بـ https:// أو http://.',
+        'WORKING_HOURS_REQUIRED' => 'حدّد ساعات صالحة ليوم عمل واحد على الأقل.',
+        'INVALID_BRANCH_PHOTO' => 'تعذر اعتماد صورة الفرع. أعد رفعها.',
+        'INVALID_BRANCH_PROFILE' => 'تحقق من طول الوصف ورابط الموقع.',
+        _ => 'تعذر حفظ أو تحميل تجهيز الفرع. أعد المحاولة.',
+      });
     }
     return data;
   }
@@ -204,8 +211,12 @@ class ApiService {
   }
 
   Future<List<Map<String, dynamic>>> getUserBusinesses() async {
-    // Use refreshed token if needed
-    final token = await _getValidToken();
+    final headers = AppConfig.isProduction
+        ? await AuthHeaderBuilder.build()
+        : {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ${await _getValidToken()}',
+          };
 
     AppLogger.debug('📡 getUserBusinesses: calling /auth/user-businesses...');
     final response = await http.get(
@@ -214,10 +225,7 @@ class ApiService {
         baseUrl: baseUrl,
         path: 'user-businesses',
       ),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token', // ← LOGIN TOKEN for API auth
-      },
+      headers: headers,
     );
 
     AppLogger.debug('📡 getUserBusinesses: status=${response.statusCode}');
@@ -667,6 +675,7 @@ class ApiService {
       final data = await _productionBranchSetup(businessId);
       final days = List<Map<String, dynamic>>.from(data['hours'] ?? []);
       return {
+        'branchVersion': data['branchVersion'],
         'workingHours': {
           for (final day in days)
             _calendarDays[day['day'] as int]: {
@@ -698,9 +707,12 @@ class ApiService {
 
   /// Update business working hours
   Future<Map<String, dynamic>> updateBusinessWorkingHours(
-      String businessId, Map<String, dynamic> workingHours) async {
+      String businessId, Map<String, dynamic> workingHours,
+      {String? branchVersion}) async {
     if (AppConfig.isProduction) {
-      final current = await _productionBranchSetup(businessId);
+      if (branchVersion == null || branchVersion.isEmpty) {
+        throw StateError('حدّث ساعات العمل قبل الحفظ.');
+      }
       final hours = workingHours['workingHours'] as Map;
       final days = _calendarDays.asMap().entries.map((entry) {
         final row = hours[entry.value] as Map;
@@ -715,7 +727,7 @@ class ApiService {
       }).toList();
       return _productionBranchSetup(businessId, mutation: {
         'action': 'hours',
-        'version': current['branchVersion'],
+        'version': branchVersion,
         'data': days,
       });
     }
@@ -818,6 +830,17 @@ class ApiService {
     String userId,
     bool isOnline,
   ) async {
+    if (AppConfig.isProduction) {
+      final service = OrderReceptionService(businessId);
+      final current = await service.call({'action': 'read_order_reception'});
+      if (current['acceptingOrders'] == isOnline && current['pausedUntil'] == null) return;
+      await service.call({
+        'action': 'set_online',
+        'baseRevision': current['revision'],
+        'online': isOnline,
+      });
+      return;
+    }
     // Use _getValidToken to get valid token
     final token = await _getValidToken();
     final response = await http.put(
@@ -843,6 +866,11 @@ class ApiService {
   /// Get business online status
   Future<Map<String, dynamic>> getBusinessOnlineStatus(
       String businessId) async {
+    if (AppConfig.isProduction) {
+      final data = await OrderReceptionService(businessId)
+          .call({'action': 'read_order_reception'});
+      return {'success': true, 'data': data};
+    }
     final token = await _getValidToken();
     final response = await http.get(
       Uri.parse('$baseUrl/businesses/$businessId/status'),
@@ -905,6 +933,21 @@ class ApiService {
     }
   }
 
+  Future<void> saveBusinessPublicDetails(String businessId,
+      {required DateTime baseVersion, required String description,
+      required String website}) async {
+    final data = {'description': description, 'website': website};
+    if (AppConfig.isProduction) {
+      await _productionBranchSetup(businessId, mutation: {
+        'action': 'profile',
+        'version': baseVersion.toUtc().toIso8601String(),
+        'data': data,
+      });
+      return;
+    }
+    await updateBusinessProfile(businessId, data);
+  }
+
   /// Update business profile information
   Future<Map<String, dynamic>> updateBusinessProfile(
       String businessId, Map<String, dynamic> profileData) async {
@@ -931,9 +974,16 @@ class ApiService {
   /// Update business photo
   Future<Map<String, dynamic>> updateBusinessPhoto(
       String businessId, String photoUrl) async {
-    return await updateBusinessProfile(businessId, {
-      'businessPhotoUrl': photoUrl,
-    });
+    final data = {'businessPhotoUrl': photoUrl};
+    if (AppConfig.isProduction) {
+      final current = await _productionBranchSetup(businessId);
+      return _productionBranchSetup(businessId, mutation: {
+        'action': 'profile',
+        'version': current['branchVersion'],
+        'data': data,
+      });
+    }
+    return updateBusinessProfile(businessId, data);
   }
 
   /// Update business basic information

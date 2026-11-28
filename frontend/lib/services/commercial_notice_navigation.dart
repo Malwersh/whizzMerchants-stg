@@ -153,15 +153,17 @@ class CommercialNoticeNavigation {
       }
       final business = data['businessId'], id = data['sharingId'];
       final kind = data['requestKind'] ?? 'FUNDING';
-      if (!['FUNDING', 'DELIVERY'].contains(kind)) { _pending = null; return; }
+      if (!['AGREEMENT', 'FUNDING', 'DELIVERY'].contains(kind)) { _pending = null; return; }
       if (business is! String || id is! String) { _pending = null; return; }
-      if(merchantFinancialLockEnabled){
+      if(merchantFinancialLockEnabled && kind != 'AGREEMENT'){
         _pending=null;
         await nav.push(MaterialPageRoute(builder:(_)=>CommercialAgreementsScreen(businessId:business,focusSharingId:id,focusRequestKind:kind,service:service)));
         return;
       }
       // Push data is a navigation hint. Only the authenticated server decides visibility and terms.
-      final result = await (service ?? PersonOnboardingService()).call('commercial-agreements?businessId=${Uri.encodeComponent(business)}&view=pending-sharing');
+      final view = kind == 'AGREEMENT' ? '' : '&view=pending-sharing';
+      final result = await (service ?? PersonOnboardingService()).call(
+          'commercial-agreements?businessId=${Uri.encodeComponent(business)}$view');
       final currentToken = await SecureTokenStorage.getAccessToken();
       if (!ownerReady || currentToken == null || JwtDecoder.isExpired(currentToken) || JwtDecoder.decode(currentToken)['sub'] != data['subjectId']) { _pending = null; return; }
       if (_pending != data || !List<dynamic>.from(result['items'] ?? []).any((x) => x['draft']['id'] == id && x['draft']['kind'] == kind)) {

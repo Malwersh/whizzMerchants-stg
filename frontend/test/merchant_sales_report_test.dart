@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:async';
+import 'package:whizz_merchants/config/app_config.dart';
 import 'package:whizz_merchants/services/statement_file_export_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,6 +44,21 @@ class SalesFileExporter extends StatementFileExportService {
     this.filename = filename;
     return pending == null ? true : await pending!.future;
   }
+}
+
+Map<String, dynamic> expectSalesRequest(http.Request request) {
+  if (AppConfig.isProduction) {
+    expect(request.method, 'POST');
+    expect(request.url.path, endsWith('/branch-device/settlements'));
+    final body = jsonDecode(request.body) as Map<String, dynamic>;
+    expect(body['action'], 'wallet_read');
+    expect(body['kind'], 'sales-report');
+    return body['input'] as Map<String, dynamic>;
+  }
+
+  expect(request.method, 'GET');
+  expect(request.url.path, endsWith('/wallet/branch-device/sales-report'));
+  return request.url.queryParameters;
 }
 
 void main() {
@@ -91,8 +107,7 @@ void main() {
         DateTimeRange(start: DateTime(2026, 1, 1), end: DateTime(2026, 1, 2));
     await state.load();
     await tester.pump();
-    expect(requests.single.url.path,
-        endsWith('/wallet/branch-device/sales-report'));
+    expect(expectSalesRequest(requests.single)['format'], 'json');
     expect(requests.single.headers['Authorization'], 'Bearer device');
     expect(find.textContaining('20.098'), findsOneWidget);
     expect(find.text('حفظ ملف CSV'), findsNothing);
@@ -121,7 +136,7 @@ void main() {
     expect(requests, isEmpty);
     await api.read(access(true, export: true), 'sales-report',
         from: '2026-01-01', to: '2026-01-02', exportCsv: true);
-    expect(requests.single.url.queryParameters['format'], 'csv');
+    expect(expectSalesRequest(requests.single)['format'], 'csv');
     expect(requests.single.headers['X-Staff-Session'], 'staff');
   });
   testWidgets(
@@ -155,7 +170,7 @@ void main() {
         DateTimeRange(start: DateTime(2026, 1, 1), end: DateTime(2026, 1, 2));
     final loading = state.load(export: true, saveFile: true);
     await tester.pump();
-    expect(requests.single.url.queryParameters['format'], 'csv');
+    expect(expectSalesRequest(requests.single)['format'], 'csv');
     expect(file.filename, 'branch-sales-report-2026-01-01-2026-01-02.csv');
     expect(find.text('تم حفظ ملف التقرير'), findsNothing);
     file.pending!.complete(true);
