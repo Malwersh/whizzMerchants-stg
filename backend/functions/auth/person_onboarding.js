@@ -22,8 +22,7 @@ async function route({db,cognito,authenticate},event){
   if(input.legalAccepted!==true||!input.legalAcceptance)throw fail('LEGAL_ACCEPTANCE_REQUIRED',409);
   await legal.consent(db,GetCommand,process.env.LEGAL_SETTINGS_TABLE,input.legalAcceptance,'MERCHANT');
   const p=registration(input),attributes=[{Name:'phone_number',Value:p.phoneNumber},{Name:'given_name',Value:p.firstName},{Name:'family_name',Value:p.lastName},{Name:'name',Value:p.firstName+' '+p.lastName}];if(p.email)attributes.push({Name:'email',Value:p.email});
-  try{await cognito.send(new SignUpCommand({ClientId:process.env.COGNITO_CLIENT_ID,Username:p.phoneNumber,Password:randomBytes(24).toString('base64')+'aA1!',UserAttributes:attributes}));}catch(e){if(e.name!=='UsernameExistsException')throw e;}
-  // An existing identity is never edited or re-created by this public endpoint.
+  try{await cognito.send(new SignUpCommand({ClientId:process.env.COGNITO_CLIENT_ID,Username:p.phoneNumber,Password:randomBytes(24).toString('base64')+'aA1!',UserAttributes:attributes}));}catch(e){if(e.name==='UsernameExistsException')throw fail('PHONE_ALREADY_REGISTERED',409);throw e;}
   return {success:true,nextStep:'PHONE_OTP'};
  }
  const identity=await authenticate(event),sub=identity.claims.sub;
