@@ -27,7 +27,7 @@ void main() {
   });
 
   test('empty policy never opens hardcoded business types', () async {
-    final service = OnboardingConfigService(client: MockClient((r) async {
+    final service = OnboardingConfigService(environment: 'staging', client: MockClient((r) async {
       expect(r.url.queryParameters['regionId'], 'najaf');
       return http.Response(jsonEncode(config([])), 200,
           headers: {'content-type': 'application/json; charset=utf-8'});
@@ -50,7 +50,7 @@ void main() {
   test('unavailable or malformed policy cannot imply successful registration',
       () async {
     final service = OnboardingConfigService(
-        client: MockClient((_) async => http.Response('{}', 503)));
+        environment: 'staging', client: MockClient((_) async => http.Response('{}', 503)));
     await expectLater(service.load(), throwsException);
     expect(
         () => OnboardingConfig.fromJson({'types': []}), throwsFormatException);

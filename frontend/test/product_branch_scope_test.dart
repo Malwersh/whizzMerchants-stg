@@ -1,3 +1,4 @@
+import 'helpers/merchant_identity_token.dart';
 import 'dart:convert';
 import 'dart:async';
 import 'package:whizz_merchants/services/merchant_branch_scope.dart';
@@ -10,15 +11,16 @@ import 'package:http/testing.dart';
 import 'package:whizz_merchants/services/product_service.dart';
 
 void main() {
+  final identityToken = merchantIdentityToken('id');
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
     SharedPreferences.setMockInitialValues({'business_id': 'stored-branch'});
-    FlutterSecureStorage.setMockInitialValues({'secure_id_token': 'test-token'});
+    FlutterSecureStorage.setMockInitialValues({'secure_id_token': identityToken});
   });
   test('products use explicit open branch rather than stored branch', () async {
     final client = MockClient((request) async {
       expect(request.url.queryParameters['businessId'], 'open-branch');
-      expect(request.headers['Authorization'], 'Bearer test-token');
+      expect(request.headers['Authorization'], 'Bearer $identityToken');
       return http.Response(jsonEncode({'products': [{'productId':'p'}]}), 200);
     });
     final result = await http.runWithClient(

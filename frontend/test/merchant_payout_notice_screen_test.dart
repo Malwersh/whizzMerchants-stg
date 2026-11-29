@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:convert';
+import 'helpers/merchant_identity_token.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -109,12 +109,8 @@ void main() {
 
   testWidgets('foreground payout notice checks the account and opens the financial gate',
       (t) async {
-    final claims = base64Url.encode(utf8.encode(jsonEncode({
-      'sub': 'owner',
-      'exp': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 300,
-    })));
     FlutterSecureStorage.setMockInitialValues({
-      'secure_access_token': 'e30.$claims.signature',
+      'secure_access_token': merchantIdentityToken('access', subject: 'owner'),
     });
     CommercialNoticeNavigation.ownerReady = true;
     addTearDown(() => CommercialNoticeNavigation.ownerReady = false);

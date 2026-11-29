@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/business.dart';
+import '../config/app_config.dart';
 import '../services/api_service.dart';
 import '../l10n/app_localizations.dart';
 import '../core/design_system/design_system.dart';
@@ -19,6 +20,8 @@ class WorkingHoursSettingsScreen extends ConsumerStatefulWidget {
 class _WorkingHoursSettingsScreenState
     extends ConsumerState<WorkingHoursSettingsScreen> {
   bool _isLoading = false;
+  bool _loadFailed = false;
+  String? _branchVersion;
 
   final Map<String, Map<String, dynamic>> _workingHours = {
     'monday': {'isOpen': true, 'isClosed': false, 'openTime': '09:00', 'closeTime': '21:00'},
@@ -50,6 +53,7 @@ class _WorkingHoursSettingsScreenState
   Future<void> _loadWorkingHours() async {
     setState(() {
       _isLoading = true;
+      _loadFailed = false;
     });
 
     try {
@@ -57,8 +61,14 @@ class _WorkingHoursSettingsScreenState
       final hours =
           await apiService.getBusinessWorkingHours(widget.business.id);
 
-      if (mounted && hours['workingHours'] != null) {
+      final loadedVersion = hours['branchVersion'] as String?;
+      if (hours['workingHours'] is! Map ||
+          (AppConfig.isProduction && (loadedVersion == null || loadedVersion.isEmpty))) {
+        throw StateError('تعذر قراءة ساعات العمل المحفوظة.');
+      }
+      if (mounted) {
         setState(() {
+          _branchVersion = loadedVersion;
           final loadedHours = hours['workingHours'];
 
           for (String day in _daysOrder) {
@@ -96,6 +106,7 @@ class _WorkingHoursSettingsScreenState
       }
     } catch (e) {
       if (mounted) {
+        setState(() => _loadFailed = true);
         showAdaptiveSnackBar(
           context: context,
           message: AppLocalizations.of(context)!
@@ -113,6 +124,7 @@ class _WorkingHoursSettingsScreenState
   }
 
   Future<void> _saveWorkingHours() async {
+    if (_loadFailed) return;
     setState(() {
       _isLoading = true;
     });
@@ -140,7 +152,10 @@ class _WorkingHoursSettingsScreenState
         'workingHours': transformedWorkingHours,
       };
 
-      await apiService.updateBusinessWorkingHours(widget.business.id, data);
+      final saved = await apiService.updateBusinessWorkingHours(
+        widget.business.id, data, branchVersion: _branchVersion,
+      );
+      if (AppConfig.isProduction) _branchVersion = saved['updatedAt'] as String?;
       
       if (mounted) {
         showAdaptiveSnackBar(
@@ -294,6 +309,11 @@ class _WorkingHoursSettingsScreenState
               Expanded(
                 child: _isLoading
                   ? _buildLoadingState(loc)
+                  : _loadFailed
+                    ? Center(child: TextButton(
+                        onPressed: _loadWorkingHours,
+                        child: Text(loc.retry),
+                      ))
                     : SingleChildScrollView(
                         child: Column(
                           children: [
@@ -387,7 +407,7 @@ class _WorkingHoursSettingsScreenState
                       color: Colors.white,
                     )
                   : Icon(Icons.save_rounded, color: Colors.white, size: 20),
-              onPressed: _isLoading ? null : _saveWorkingHours,
+              onPressed: _isLoading || _loadFailed ? null : _saveWorkingHours,
             ),
           ),
         ],

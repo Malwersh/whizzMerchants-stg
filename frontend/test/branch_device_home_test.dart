@@ -127,6 +127,15 @@ void main() {
     expect(find.byType(OrdersPage), findsOneWidget);
     expect(api.orderSessions, contains('individual-1'));
     expect(find.byType(MerchantPayoutsScreen), findsNothing);
+    expect(find.text('المنتجات'), findsNothing);
+    await t.tap(find.byTooltip('قفل مهامي'));
+    await t.pumpAndSettle();
+    expect(find.byType(OrdersPage), findsNothing);
+    expect(find.text('طلبات جديدة: 0'), findsOneWidget);
+    expect(api.calls, contains('lock'));
+    await t.pump(const Duration(seconds: 15));
+    await t.pumpAndSettle();
+    expect(api.orderSessions.last, isNull);
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 1));
   }, skip: !AppConfig.isProduction);
@@ -192,7 +201,7 @@ void main() {
     await t.pumpWidget(const SizedBox());
     await t.pump();
     await t.pump(const Duration(milliseconds: 350));
-  });
+  }, skip: AppConfig.isProduction);
   testWidgets('reception uses original orders with no menu or hours settings',
       (t) async {
     final api = DeviceApi()..role = 'RECEPTION';
@@ -208,7 +217,7 @@ void main() {
     await t.pumpWidget(const SizedBox());
     await t.pump();
     await t.pump(const Duration(milliseconds: 350));
-  });
+  }, skip: AppConfig.isProduction);
   testWidgets('timeout hides tasks while device stays available', (t) async {
     final api = DeviceApi();
     await open(t, api);

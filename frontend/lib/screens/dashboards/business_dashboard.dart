@@ -185,14 +185,15 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
       // Create API service instance
       final apiService = ApiService();
 
-      // Get current user info
-      final user = await apiService.getMerchantDetails();
+      final userId = AppConfig.isProduction
+          ? ''
+          : (await apiService.getMerchantDetails()).id;
 
       if (!mounted || !identical(ref.read(sessionProvider), session)) return;
       // Call API to update online status
       await apiService.updateBusinessOnlineStatus(
         session.businessId!,
-        user.id,
+        userId,
         isOnline,
       );
 
@@ -520,7 +521,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
     final destinations = <String>[
       if (access.canOrders) 'الطلبات',
       if (menu) 'المنتجات',
-      if (wallet && !AppConfig.isProduction) 'المحفظة',
+      if (wallet) 'المحفظة',
       if (AppConfig.isProduction && access.capabilities['readSettlements'] == true)
         'المستحقات والتسويات',
       if (access.capabilities['readDiscounts'] == true) 'الخصومات',

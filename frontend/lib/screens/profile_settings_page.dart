@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import './account_settings_page.dart';
 import './pos_settings_page.dart';
+import 'kitchen_screens_screen.dart';
 import './working_hours_settings_screen.dart';
 import './about_app_screen.dart';
 import '../services/auth_navigation.dart';
@@ -293,6 +294,18 @@ class _ProfileSettingsPageState extends ConsumerState<ProfileSettingsPage> {
               onTap: () {
                 LanguageSettingsBottomDrawer.show(context);
               },
+            ),
+            const SizedBox(height: 12),
+            _buildModernSettingsCard(
+              icon: Icons.connected_tv,
+              title: 'شاشات المطبخ',
+              subtitle: 'ربط شاشة المطبخ بهذا الفرع وإدارة الشاشات المرتبطة',
+              color: theme.colorScheme.secondary,
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => KitchenScreensScreen(
+                  businessId: widget.business.id,
+                ),
+              )),
             ),
             const SizedBox(height: 12),
             _buildModernSettingsCard(

@@ -42,6 +42,13 @@ class ImageUploadService {
   static Future<Map<String, dynamic>> uploadBusinessPhoto(File imageFile,
       {bool isRegistration = false, String? businessId}) async {
     try {
+      if (AppConfig.isProduction && !isRegistration) {
+        return uploadProductImageFromBytes(
+          imageBytes: await imageFile.readAsBytes(),
+          fileName: imageFile.path,
+          businessId: businessId,
+        );
+      }
       String? token;
       Map<String, String> headers = {
         'Content-Type': 'application/json',

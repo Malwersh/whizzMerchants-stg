@@ -1,8 +1,9 @@
-import 'dart:convert';
+import 'helpers/merchant_identity_token.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../lib/services/token_refresh_service.dart';
-String token(int seconds, String use) => '${base64Url.encode(utf8.encode('{}'))}.${base64Url.encode(utf8.encode(jsonEncode({'exp': DateTime.now().millisecondsSinceEpoch ~/ 1000 + seconds, 'token_use': use, 'sub': 'merchant'})))}.signature';
+String token(int seconds, String use) =>
+    merchantIdentityToken(use, seconds: seconds);
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('valid identity is retained without requiring a new login', () async {

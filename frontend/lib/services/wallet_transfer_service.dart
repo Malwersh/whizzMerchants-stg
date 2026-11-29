@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'secure_token_storage.dart';
 import 'token_refresh_service.dart';
 import '../utils/token_validator.dart';
+import '../config/app_config.dart';
 
 class WalletTransferException implements Exception {
   final String message;
@@ -18,6 +19,11 @@ class WalletTransferService {
   WalletTransferService({required this.businessId});
   Future<Map<String, dynamic>> call(String path,
       {Map<String, String>? query, Map<String, dynamic>? body}) async {
+    if (!AppConfig.isStaging) {
+      throw WalletTransferException(
+          'تحويلات المحفظة غير متاحة في هذه البيئة حاليًا.',
+          'WALLET_TRANSFERS_UNAVAILABLE');
+    }
     var token = await SecureTokenStorage.getAccessToken();
     if (token == null || TokenValidator.isTokenExpired(token)) {
       token = (await TokenRefreshService.refreshTokens())?['accessToken'];
