@@ -407,7 +407,8 @@ class AppAuthService {
       final msg = e.message.toLowerCase();
       // PreventUserExistenceErrors makes unknown users surface as a generic failure.
       if (msg.contains('incorrect username') ||
-          msg.contains('user does not exist')) {
+          msg.contains('user does not exist') ||
+          msg.contains('user not found')) {
         throw PhoneAuthException(PhoneAuthError.notRegistered);
       }
       throw PhoneAuthException(PhoneAuthError.sendFailed, e.message);
