@@ -7,6 +7,8 @@ import 'package:whizz_merchants/services/person_onboarding_service.dart';
 
 class FixtureApi extends PersonOnboardingService {
   final calls = <String>[];
+  final bool alreadyRegistered;
+  FixtureApi({this.alreadyRegistered = false});
   @override
   Future<Map<String, dynamic>> call(String path,
       {Map<String, dynamic>? body, bool authenticated = true}) async {
@@ -28,6 +30,7 @@ class FixtureApi extends PersonOnboardingService {
   @override
   Future<bool> verifyPhoneCode(String code) async {
     calls.add('VERIFY_OTP');
+    if (alreadyRegistered) throw const PhoneAlreadyRegisteredException();
     return false;
   }
 }
@@ -71,4 +74,50 @@ void main() {
     expect(find.textContaining('رمز غير صحيح'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('registered phone returns to sign-in with the same number',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final api = FixtureApi(alreadyRegistered: true);
+    String? signInPhone;
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        home: Builder(builder: (context) => TextButton(
+          onPressed: () async {
+            signInPhone = await Navigator.push<String>(context, MaterialPageRoute(
+              builder: (_) => PersonRegistrationScreen(
+                service: api, legalService: FakeLegal(), initialPhone: '07800000000',
+              ),
+            ));
+          },
+          child: const Text('Open registration'),
+        )),
+      ),
+    ));
+    await tester.tap(find.text('Open registration'));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), 'Test');
+    await tester.enterText(fields.at(1), 'Owner');
+    for (var i = 0; i < 2; i++) {
+      await tester.ensureVisible(find.byType(CheckboxListTile).at(i));
+      await tester.tap(find.byType(CheckboxListTile).at(i));
+    }
+    await tester.ensureVisible(find.text('إرسال رمز التحقق'));
+    await tester.pump();
+    await tester.tap(find.text('إرسال رمز التحقق'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '123456');
+    await tester.tap(find.text('تأكيد الهاتف ومتابعة'));
+    await tester.pumpAndSettle();
+    expect(find.text('هذا الرقم لديه حساب'), findsOneWidget);
+    await tester.tap(find.text('تسجيل الدخول'));
+    await tester.pumpAndSettle();
+    expect(signInPhone, '+9647800000000');
+    expect(api.calls, isNot(contains('person-profile:POST')));
+  });
+
 }

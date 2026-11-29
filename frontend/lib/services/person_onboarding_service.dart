@@ -7,6 +7,10 @@ import 'auth_header_builder.dart';
 import 'token_refresh_service.dart';
 import 'app_auth_service.dart';
 
+class PhoneAlreadyRegisteredException implements Exception {
+  const PhoneAlreadyRegisteredException();
+}
+
 class LegalRegistrationException implements Exception {
   final String code;
   LegalRegistrationException(this.code);
@@ -65,6 +69,10 @@ class PersonOnboardingService {
         .timeout(const Duration(seconds: 20));
     final data = Map<String, dynamic>.from(jsonDecode(response.body));
     if (response.statusCode != 200) {
+      if (path == 'person-registration' &&
+          data['code'] == 'PHONE_ALREADY_REGISTERED') {
+        throw const PhoneAlreadyRegisteredException();
+      }
       if (data['code'] == 'PAYOUT_FINANCIAL_UNLOCK_REQUIRED' ||
           data['code'] == 'PAYOUT_FINANCIAL_IDENTITY_CHANGED') {
         MerchantFinancialSessionState.instance.clear();

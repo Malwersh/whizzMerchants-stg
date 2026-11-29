@@ -5,6 +5,7 @@ import '../../legal/application_legal_service.dart';
 import '../../legal/application_legal_bundle.dart';
 import '../../legal/application_legal_consent.dart';
 import 'auth_surface.dart';
+import 'phone_account_sheet.dart';
 import 'dart:async';
 import '../../providers/login_intent_provider.dart';
 import 'package:flutter/material.dart';
@@ -16,7 +17,9 @@ import '../../providers/auth_provider_riverpod.dart';
 class PersonRegistrationScreen extends ConsumerStatefulWidget {
   final PersonOnboardingService? service;
   final ApplicationLegalService? legalService;
-  const PersonRegistrationScreen({super.key, this.service, this.legalService});
+  final String? initialPhone;
+  const PersonRegistrationScreen(
+      {super.key, this.service, this.legalService, this.initialPhone});
   @override
   ConsumerState<PersonRegistrationScreen> createState() =>
       _PersonRegistrationScreenState();
@@ -49,6 +52,7 @@ class _PersonRegistrationScreenState
   @override
   void initState() {
     super.initState();
+    _phone.text = widget.initialPhone ?? '';
     _load();
   }
 
@@ -116,6 +120,7 @@ class _PersonRegistrationScreenState
         _countdown();
       }
     } catch (e) {
+      if (mounted && await _handleExistingAccount(e)) return;
       if (mounted && e is LegalRegistrationException) {
         setState(() {
           _legalConsent = null;
@@ -169,6 +174,7 @@ class _PersonRegistrationScreenState
       ref.read(authProviderRiverpod.notifier).setAuthenticated();
       Navigator.of(context).popUntil((route) => route.isFirst);
     } catch (e) {
+      if (mounted && await _handleExistingAccount(e)) return;
       if (mounted && e is LegalRegistrationException)
         setState(() {
           _legalConsent = null;
@@ -186,6 +192,28 @@ class _PersonRegistrationScreenState
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<bool> _handleExistingAccount(Object error) async {
+    if (error is! PhoneAlreadyRegisteredException &&
+        !(error is MerchantEnrollmentException &&
+            error.code == 'PHONE_ALREADY_REGISTERED')) return false;
+    _timer?.cancel();
+    setState(() {
+      _code.clear();
+      _sent = false;
+      _verified = false;
+      _seconds = 0;
+    });
+    final signIn = await showPhoneAccountSheet(
+      context,
+      title: 'هذا الرقم لديه حساب',
+      message: 'سجّل الدخول بالرقم نفسه للمتابعة.',
+      action: 'تسجيل الدخول',
+      icon: Icons.login,
+    );
+    if (mounted && signIn) Navigator.pop(context, _e164 ?? _phone.text);
+    return true;
   }
 
   String _enrollmentMessage(String code) =>

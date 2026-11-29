@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'person_registration_screen.dart';
+import 'phone_account_sheet.dart';
 import '../../providers/login_intent_provider.dart';
 import '../../l10n/app_localizations.dart';
 import '../../providers/language_provider_riverpod.dart';
@@ -15,7 +16,8 @@ import '../../services/app_auth_service.dart';
 import '../../core/design_system/design_system.dart';
 
 class AuthScreen extends ConsumerStatefulWidget {
-  const AuthScreen({super.key});
+  final String? initialPhone;
+  const AuthScreen({super.key, this.initialPhone});
 
   @override
   ConsumerState<AuthScreen> createState() => _AuthScreenState();
@@ -39,6 +41,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    _phoneController.text = widget.initialPhone ?? '';
 
     // Note: Token validation and clearing is handled by SessionProvider
     // We don't automatically clear tokens here to allow proper persistence
@@ -203,10 +206,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
               TextButton(
                 onPressed: _isBusy || _codeSent
                     ? null
-                    : () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                            builder: (_) => const PersonRegistrationScreen())),
+                    : _openRegistration,
                 style: TextButton.styleFrom(
                     foregroundColor: WhizzColors.secondary),
                 child: const Text('أول مرة؟ إنشاء حساب موظف'),
@@ -441,8 +441,26 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     });
   }
 
+  Future<void> _openRegistration({String? phone}) async {
+    final signInPhone = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PersonRegistrationScreen(initialPhone: phone),
+      ),
+    );
+    if (!mounted || signInPhone == null) return;
+    _resendTimer?.cancel();
+    _phoneController.text = signInPhone;
+    _otpController.clear();
+    setState(() {
+      _codeSent = false;
+      _resendSeconds = 0;
+      _phoneE164 = null;
+    });
+    _tabController.animateTo(0);
+  }
+
   Future<void> _sendCode({bool isResend = false}) async {
-    final loc = AppLocalizations.of(context)!;
     if (!isResend && !_loginFormKey.currentState!.validate()) return;
 
     final phone = isResend
@@ -465,11 +483,19 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
         _showError('Unexpected step: ${AppAuthService.lastSignInStep}');
       }
     } on PhoneAuthException catch (e) {
-      _showError(
-        e.error == PhoneAuthError.notRegistered
-            ? loc.phoneNotRegistered
-            : 'OTP send failed: ${e.detail ?? e.error}',
+      if (!mounted) return;
+      if (e.error != PhoneAuthError.notRegistered) {
+        _showError(AppLocalizations.of(context)!.otpSendFailed);
+        return;
+      }
+      final create = await showPhoneAccountSheet(
+        context,
+        title: 'رقم الهاتف غير مسجّل',
+        message: 'أنشئ حسابًا بهذا الرقم للمتابعة.',
+        action: 'إنشاء حساب',
+        icon: Icons.person_add_outlined,
       );
+      if (mounted && create) await _openRegistration(phone: phone);
     } catch (e) {
       _showError('OTP error: $e');
     } finally {
@@ -545,12 +571,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
               child: InkWell(
                 onTap: () {
                   selectLoginIntent(ref, LoginIntent.owner);
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const PersonRegistrationScreen(),
-                    ),
-                  );
+                  _openRegistration();
                 },
                 borderRadius: BorderRadius.circular(
                   AppDimensions.borderRadiusLG,
