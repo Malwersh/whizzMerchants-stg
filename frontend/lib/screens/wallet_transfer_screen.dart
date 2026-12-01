@@ -1,4 +1,5 @@
 import 'auth/auth_surface.dart';
+import '../config/app_config.dart';
 import '../widgets/merchant_financial_gate.dart';
 import '../widgets/wallet_transfer_gate.dart';
 import '../widgets/transfer_verification_sheet.dart';
@@ -563,7 +564,9 @@ class WalletTransferScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final child = _UnlockedWalletTransferScreen(businessId: businessId);
-    if (!merchantFinancialLockEnabled) return AuthSurface(child: child);
+    if (!AppConfig.isProduction && !merchantFinancialLockEnabled) {
+      return AuthSurface(child: child);
+    }
     return AuthSurface(
       child: MerchantFinancialGate(branchId: businessId, child: child),
     );

@@ -15,15 +15,36 @@ class WalletTransferException implements Exception {
 }
 
 class WalletTransferService {
+  static const _productionBase = String.fromEnvironment(
+      'MERCHANT_OWNER_TRANSFER_API_URL',
+      defaultValue:
+          'https://44rmfvjxp8.execute-api.us-east-1.amazonaws.com/production');
   final String businessId;
   WalletTransferService({required this.businessId});
-  Future<Map<String, dynamic>> call(String path,
-      {Map<String, String>? query, Map<String, dynamic>? body}) async {
-    if (!AppConfig.isStaging) {
+  static Uri get endpoint {
+    if (!AppConfig.isStaging &&
+        (!AppConfig.isProduction || _productionBase.isEmpty)) {
       throw WalletTransferException(
           'تحويلات المحفظة غير متاحة في هذه البيئة حاليًا.',
           'WALLET_TRANSFERS_UNAVAILABLE');
     }
+    final endpoint = AppConfig.isProduction
+        ? Uri.parse(_productionBase)
+        : Uri.parse(
+            'https://z14s5f8oxh.execute-api.us-east-1.amazonaws.com/staging');
+    if (AppConfig.isProduction &&
+        (endpoint.scheme != 'https' ||
+            endpoint.host.isEmpty ||
+            endpoint.path != '/production')) {
+      throw WalletTransferException('خدمة تحويل المالك غير متاحة حاليًا.',
+          'WALLET_TRANSFERS_UNAVAILABLE');
+    }
+    return endpoint;
+  }
+
+  Future<Map<String, dynamic>> call(String path,
+      {Map<String, String>? query, Map<String, dynamic>? body}) async {
+    final transferEndpoint = endpoint;
     var token = await SecureTokenStorage.getAccessToken();
     if (token == null || TokenValidator.isTokenExpired(token)) {
       token = (await TokenRefreshService.refreshTokens())?['accessToken'];
@@ -32,8 +53,8 @@ class WalletTransferService {
       throw WalletTransferException(
           'يرجى تسجيل الدخول مجددًا', 'REAUTH_REQUIRED');
     }
-    final uri = Uri.parse(
-            'https://z14s5f8oxh.execute-api.us-east-1.amazonaws.com/staging/wallet/transfers/$path')
+    final uri = transferEndpoint
+        .replace(path: '${transferEndpoint.path}/wallet/transfers/$path')
         .replace(queryParameters: {...?query, 'businessId': businessId});
     final headers = {
       'Authorization': 'Bearer $token',
