@@ -16,6 +16,7 @@ import '../providers/auth_provider_riverpod.dart';
 import '../providers/session_provider.dart';
 import 'dashboards/business_dashboard.dart';
 import 'merchant_wallet_accounts_screen.dart';
+import 'wallet_transfer_screen.dart';
 import 'delete_account_screen.dart';
 
 class MerchantBusinessesScreen extends ConsumerStatefulWidget {
@@ -26,7 +27,8 @@ class MerchantBusinessesScreen extends ConsumerStatefulWidget {
 }
 
 class _MerchantBusinessesScreenState
-    extends ConsumerState<MerchantBusinessesScreen> with WidgetsBindingObserver {
+    extends ConsumerState<MerchantBusinessesScreen>
+    with WidgetsBindingObserver {
   List<Map<String, dynamic>>? _businesses;
   String? _error, _draftError;
   bool _opening = false;
@@ -99,8 +101,8 @@ class _MerchantBusinessesScreenState
       var response = await api.call('person-profile');
       if (AppConfig.isProduction && response['profile'] == null) {
         if (!mounted) return;
-        await Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => const PersonProfileScreen()));
+        await Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const PersonProfileScreen()));
         if (!mounted) return;
         response = await api.call('person-profile');
         if (response['profile'] == null) return;
@@ -237,7 +239,8 @@ class _MerchantBusinessesScreenState
                   IconButton(
                     tooltip: 'طلبات نقل الملكية',
                     icon: const Icon(Icons.swap_horiz_rounded),
-                    onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                    onPressed: () =>
+                        Navigator.of(context).push(MaterialPageRoute(
                       builder: (_) => const OwnershipTransferScreen(),
                     )),
                   ),
@@ -320,19 +323,35 @@ class _MerchantBusinessesScreenState
                                     if (AppConfig.isProduction &&
                                         b['status'] == 'approved')
                                       IconButton(
-                                        icon: const Icon(Icons.handshake_outlined),
+                                        icon: const Icon(
+                                            Icons.handshake_outlined),
                                         tooltip: 'الاتفاقيات التجارية',
-                                        onPressed: () => Navigator.of(context).push(
+                                        onPressed: () =>
+                                            Navigator.of(context).push(
                                           MaterialPageRoute(
-                                            builder: (_) => CommercialAgreementsScreen(
-                                              businessId: (b['businessId'] ?? b['id']) as String,
-                                              businessName: (b['businessName'] ?? b['name']) as String?,
+                                            builder: (_) =>
+                                                CommercialAgreementsScreen(
+                                              businessId: (b['businessId'] ??
+                                                  b['id']) as String,
+                                              businessName:
+                                                  (b['businessName'] ??
+                                                      b['name']) as String?,
                                               branchNames: {
-                                                for (final row in _businesses ?? const <Map<String, dynamic>>[])
-                                                  if ((row['businessId'] ?? row['id']) is String &&
-                                                      (row['businessName'] ?? row['name']) is String)
-                                                    (row['businessId'] ?? row['id']) as String:
-                                                        (row['businessName'] ?? row['name']) as String,
+                                                for (final row in _businesses ??
+                                                    const <Map<String,
+                                                        dynamic>>[])
+                                                  if ((row['businessId'] ??
+                                                              row['id'])
+                                                          is String &&
+                                                      (row['businessName'] ??
+                                                              row['name'])
+                                                          is String)
+                                                    (row['businessId'] ??
+                                                                row['id'])
+                                                            as String:
+                                                        (row['businessName'] ??
+                                                                row['name'])
+                                                            as String,
                                               },
                                             ),
                                           ),
@@ -341,6 +360,22 @@ class _MerchantBusinessesScreenState
                                     const Icon(Icons.chevron_left)
                                   ]),
                               onTap: _opening ? null : () => _open(b))),
+                      if ((b['businessId'] ?? b['id'])
+                          case final String branchId
+                          when branchId.isNotEmpty && b['status'] == 'approved')
+                        OutlinedButton.icon(
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  WalletTransferScreen(businessId: branchId),
+                            ),
+                          ),
+                          icon:
+                              const Icon(Icons.account_balance_wallet_outlined),
+                          label: Text(
+                            'تحويل رصيد محفظة ${b['businessName'] ?? b['name'] ?? 'الفرع'}',
+                          ),
+                        ),
                     ],
                     const SizedBox(height: 16),
                     FilledButton.icon(
