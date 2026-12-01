@@ -123,7 +123,21 @@ class _MerchantWalletAccountsScreenState
                                   ? 'صاحب المطعم'
                                   : 'موظف مالي'),
                               trailing: a['isOwner'] == true
-                                  ? const Icon(Icons.chevron_left)
+                                  ? AppConfig.isProduction
+                                      ? IconButton(
+                                          tooltip: 'تحويل رصيد المحفظة',
+                                          icon: const Icon(Icons.swap_horiz),
+                                          onPressed: () => Navigator.push(
+                                            context,
+                                            MaterialPageRoute(
+                                              builder: (_) =>
+                                                  WalletTransferScreen(
+                                                businessId: a['businessId'],
+                                              ),
+                                            ),
+                                          ),
+                                        )
+                                      : const Icon(Icons.chevron_left)
                                   : PopupMenuButton<String>(
                                       onSelected: (_) async {
                                         await Navigator.of(context).push(
