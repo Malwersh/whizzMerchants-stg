@@ -42,6 +42,8 @@ class MerchantEnrollmentService {
   Future<Map<String, dynamic>> legal() => _request('legal');
   Future<Map<String, dynamic>> send(String phone) =>
       _request('send', {'phone': phone});
+  Future<Map<String, dynamic>> entryRoles(String phone) =>
+      _request('send', {'phone': phone, 'action': 'entry_roles'});
   Future<Map<String, dynamic>> verify(
           {required String phone,
           required String sessionId,

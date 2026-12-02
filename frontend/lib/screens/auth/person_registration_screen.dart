@@ -11,6 +11,7 @@ import '../../providers/login_intent_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../services/person_onboarding_service.dart';
+import '../../services/merchant_entry_service.dart';
 import '../../services/app_auth_service.dart';
 import '../../providers/auth_provider_riverpod.dart';
 
@@ -45,6 +46,8 @@ class _PersonRegistrationScreenState
   Map<String, dynamic>? _ack;
   bool _accepted = false, _busy = false, _sent = false, _verified = false;
   String? _error, _e164;
+  LoginIntent _role = LoginIntent.owner;
+  bool _usingExistingIdentity = false;
   Timer? _timer;
   int _seconds = 0;
   ApplicationLegalBundle? _legalConsent;
@@ -103,17 +106,40 @@ class _PersonRegistrationScreenState
     try {
       if (!resend) {
         _e164 = AppAuthService.normalizeIraqiPhone(_phone.text);
-        await _api.call('person-registration', authenticated: false, body: {
-          'firstName': _first.text.trim(),
-          'lastName': _last.text.trim(),
-          'phoneNumber': _e164,
-          'email': _email.text.trim(),
-          'acknowledgementVersion': _ack!['acknowledgementVersion'],
-          'legalAccepted': true,
-          'legalAcceptance': _legalConsent!.pin
-        });
+        _role = ref.read(loginIntentProvider) ?? LoginIntent.owner;
       }
-      final sent = await _api.startPhoneSignIn(_e164!);
+      final phone = _e164!;
+      final roles =
+          await ref.read(merchantEntryServiceProvider).forPhone(phone);
+      if (!mounted) return;
+      if (roles.recovery)
+        throw const MerchantEnrollmentException('ACCOUNT_RECOVERY_REQUIRED');
+      if (!resend && roles.allows(_role)) {
+        await _handleExistingAccount(const PhoneAlreadyRegisteredException());
+        return;
+      }
+      if (_role == LoginIntent.employee && !roles.invitation) {
+        setState(
+            () => _error = 'تحتاج دعوة سارية من مالك الفرع لإنشاء حساب موظف.');
+        return;
+      }
+      if (!resend) {
+        _usingExistingIdentity = roles.hasIdentity;
+        if (!_usingExistingIdentity) {
+          await _api.call('person-registration', authenticated: false, body: {
+            'firstName': _first.text.trim(),
+            'lastName': _last.text.trim(),
+            'phoneNumber': phone,
+            'email': _email.text.trim(),
+            'acknowledgementVersion': _ack!['acknowledgementVersion'],
+            'legalAccepted': true,
+            'legalAcceptance': _legalConsent!.pin
+          });
+        }
+      }
+      final sent = _usingExistingIdentity
+          ? await AppAuthService.startPhoneSignIn(phone)
+          : await _api.startPhoneSignIn(phone);
       if (!sent) throw Exception('تعذر إرسال رمز التحقق.');
       if (mounted) {
         setState(() => _sent = true);
@@ -153,7 +179,8 @@ class _PersonRegistrationScreenState
     });
     try {
       if (!_verified) {
-        if (_api is ProductionPersonOnboardingService) {
+        if (!_usingExistingIdentity &&
+            _api is ProductionPersonOnboardingService) {
           await _api.call('person-registration', authenticated: false, body: {
             'firstName': _first.text.trim(),
             'lastName': _last.text.trim(),
@@ -161,15 +188,21 @@ class _PersonRegistrationScreenState
             'legalAcceptance': _legalConsent!.pin,
           });
         }
-        final success = await _api.verifyPhoneCode(_code.text.trim());
+        final code = _code.text.trim();
+        final success = _usingExistingIdentity
+            ? (await AppAuthService.confirmPhoneCode(code)).success
+            : await _api.verifyPhoneCode(code);
         if (!success) throw Exception('رمز غير صحيح أو منتهي.');
         _verified = true;
       }
       await _api.call('person-profile', body: {
         'acknowledgementVersion': _ack!['acknowledgementVersion'],
         'legalAccepted': true,
-        'legalAcceptance': _legalConsent!.pin
+        'legalAcceptance': _legalConsent!.pin,
+        'registrationRole': _role.name,
       });
+      if (!mounted) return;
+      await selectLoginIntent(ref, _role);
       if (!mounted) return;
       ref.read(authProviderRiverpod.notifier).setAuthenticated();
       Navigator.of(context).popUntil((route) => route.isFirst);
@@ -207,7 +240,9 @@ class _PersonRegistrationScreenState
     });
     final signIn = await showPhoneAccountSheet(
       context,
-      title: 'هذا الرقم لديه حساب',
+      title: _role == LoginIntent.owner
+          ? 'لديك حساب مالك بالفعل'
+          : 'هذا الرقم مسجّل كموظف',
       message: 'سجّل الدخول بالرقم نفسه للمتابعة.',
       action: 'تسجيل الدخول',
       icon: Icons.login,
@@ -221,7 +256,8 @@ class _PersonRegistrationScreenState
         'ENROLLMENT_UNAVAILABLE':
             'إنشاء الحسابات غير متاح حاليًا. حاول لاحقًا.',
         'TRY_LATER': 'انتظر قليلًا قبل إعادة إرسال الرمز.',
-        'CHALLENGE_USED': 'استُخدم هذا الرمز. اطلب رمزًا جديدًا لإكمال التسجيل.',
+        'CHALLENGE_USED':
+            'استُخدم هذا الرمز. اطلب رمزًا جديدًا لإكمال التسجيل.',
         'CHALLENGE_EXPIRED': 'انتهت صلاحية الرمز. اطلب رمزًا جديدًا.',
         'INVALID_CODE': 'رمز التحقق غير صحيح. راجعه وحاول مجددًا.',
         'ACCOUNT_RECOVERY_REQUIRED':

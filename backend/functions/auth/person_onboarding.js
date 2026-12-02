@@ -1,9 +1,11 @@
 'use strict';
-const {SignUpCommand}=require('@aws-sdk/client-cognito-identity-provider');
+const {SignUpCommand,AdminGetUserCommand}=require('@aws-sdk/client-cognito-identity-provider');
 const {GetCommand,QueryCommand,TransactWriteCommand}=require('@aws-sdk/lib-dynamodb');
 const {randomBytes,randomUUID}=require('node:crypto');
 const legal=require('./customer-legal-contract-344');
+const roles=require('./merchant_login_roles');
 const TABLE='staging-MerchantPlatform';
+const LIFECYCLE='staging-AccountDeletion';
 const ACK_VERSION='personal-account-2026-10-14';
 const ACK_TEXT='أوافق على إنشاء حساب شخصي بالهاتف لإدارة أنشطتي، وأفهم أن توثيق الرقم لا يعني اعتماد النشاط أو إثبات ملكيته.';
 const fail=(code,status=400)=>Object.assign(Error(code),{status});
@@ -17,8 +19,18 @@ function registration(input){
 }
 async function route({db,cognito,authenticate},event){
  const method=event.httpMethod,path=event.path;let input={};try{input=JSON.parse(event.body||'{}');if(!input||Array.isArray(input)||typeof input!=='object')throw Error();}catch(_){throw fail('INVALID_JSON');}
+ const readRole=()=>roles.createRoleReader({db,GetCommand,QueryCommand,platform:TABLE,lifecycle:LIFECYCLE,branches:'WhizzMerchants_Businesses',
+  ownsBranch:async sub=>(await require('./merchant_business_list').listOwnedBusinesses(db,sub)).some(b=>!b.isDeleted&&!b.deletedAt)});
  if(method==='GET'&&path==='/auth/person-registration')return {acknowledgementVersion:ACK_VERSION,acknowledgementText:ACK_TEXT};
  if(method==='POST'&&path==='/auth/person-registration'){
+  if(input.action==='entry_roles'){
+   if(Object.keys(input).some(k=>!['action','phoneNumber'].includes(k)))throw fail('UNKNOWN_FIELD');
+   const number=phone(input.phoneNumber);
+   let user;
+   try{user=await cognito.send(new AdminGetUserCommand({UserPoolId:'us-east-1_gtCR3ndzT',Username:number}));}
+   catch(e){if(e.name!=='UserNotFoundException')throw e;}
+   return {roles:await readRole()(number,user)};
+  }
   if(input.legalAccepted!==true||!input.legalAcceptance)throw fail('LEGAL_ACCEPTANCE_REQUIRED',409);
   await legal.consent(db,GetCommand,process.env.LEGAL_SETTINGS_TABLE,input.legalAcceptance,'MERCHANT');
   const p=registration(input),attributes=[{Name:'phone_number',Value:p.phoneNumber},{Name:'given_name',Value:p.firstName},{Name:'family_name',Value:p.lastName},{Name:'name',Value:p.firstName+' '+p.lastName}];if(p.email)attributes.push({Name:'email',Value:p.email});
@@ -40,16 +52,29 @@ async function route({db,cognito,authenticate},event){
  if(path==='/auth/branch-assets')return require('./onboarding_assets').route({db,sub},event,input);
  if(path.startsWith('/auth/branch-drafts'))return require('./onboarding_drafts').route({db,sub,phone},event,input);
  const current=(await db.send(new GetCommand({TableName:TABLE,Key:key,ConsistentRead:true}))).Item;
+ if(method==='GET'&&path==='/auth/person-profile'&&event.queryStringParameters?.view==='entry_roles'){
+  return {roles:await readRole()(phone(roles.attributes(identity.user).phone_number),identity.user)};
+ }
  if(method==='GET'&&path==='/auth/person-profile'){const c=(await db.send(new GetCommand({TableName:TABLE,Key:{pk:key.pk,sk:'CONTACT_CHANGE'},ConsistentRead:true}))).Item;return {profile:current||null,challenge:c&&!['DONE','FAILED'].includes(c.stage)?{requestId:c.requestId,scope:c.scope,businessId:c.businessId,stage:c.stage,expiresAt:c.expiresAt,maskedPhone:c.target.replace(/\d(?=\d{4})/g,'*')}:null};}
  if(method==='POST'&&path==='/auth/person-profile'&&input.action)return require('./person_profile_changes').route({db,cognito,sub,current,identity,phone,input});
  if(method==='POST'&&path==='/auth/person-profile'){
-  if(Object.keys(input).some(k=>!['acknowledgementVersion','legalAccepted','legalAcceptance'].includes(k))||input.acknowledgementVersion!==ACK_VERSION)throw fail('ACKNOWLEDGEMENT_REQUIRED');
-  if(current)return {profile:current};
+  if(Object.keys(input).some(k=>!['acknowledgementVersion','legalAccepted','legalAcceptance','registrationRole'].includes(k))||input.acknowledgementVersion!==ACK_VERSION)throw fail('ACKNOWLEDGEMENT_REQUIRED');
+  const role=roles.registrationRole(input);
+  if(current&&(!role||role==='employee'||current.ownerEnrollment))return {profile:current};
+  if(role==='employee'&&!(await readRole()(phone(roles.attributes(identity.user).phone_number),identity.user)).invitation)throw fail('EMPLOYEE_INVITATION_REQUIRED',403);
   if(input.legalAccepted!==true||!input.legalAcceptance)throw fail('LEGAL_ACCEPTANCE_REQUIRED',409);
   const legalConsent=await legal.consent(db,GetCommand,process.env.LEGAL_SETTINGS_TABLE,input.legalAcceptance,'MERCHANT');
+  const now=new Date().toISOString();
+  if(current){
+   const profile={...current,...roles.ownerEnrollment(legal.pin(legalConsent.bundle),now),updatedAt:now,version:current.version+1};
+   try{await db.send(new TransactWriteCommand({TransactItems:[legalConsent.condition,{ConditionCheck:{TableName:LIFECYCLE,Key:lifecycle,ConditionExpression:'attribute_not_exists(pk)'}},{Put:{TableName:TABLE,Item:profile,ConditionExpression:'subjectId=:sub AND #v=:v AND attribute_not_exists(ownerEnrollment)',ExpressionAttributeNames:{'#v':'version'},ExpressionAttributeValues:{':sub':sub,':v':current.version}}}]}));}catch(e){if(e.name==='TransactionCanceledException')throw fail('VERSION_OR_STATE_CONFLICT',409);throw e;}
+   return {profile};
+  }
   const attrs=Object.fromEntries((identity.user.UserAttributes||[]).map(a=>[a.Name,a.Value]));
   const profile={...key,subjectId:sub,legalAcceptance:{schemaVersion:1,subjectId:sub,acceptedAt:new Date().toISOString(),...legal.pin(legalConsent.bundle),documentSnapshot:legalConsent.bundle},name:attrs.name||[attrs.given_name,attrs.family_name].filter(Boolean).join(' '),phoneNumber:phone(attrs.phone_number),...(attrs.email?{email:attrs.email}:{}),acknowledgementVersion:ACK_VERSION,acknowledgementText:ACK_TEXT,acknowledgedAt:new Date().toISOString(),createdAt:new Date().toISOString(),version:1};
-  try{await db.send(new TransactWriteCommand({TransactItems:[legalConsent.condition,{ConditionCheck:{TableName:'staging-AccountDeletion',Key:lifecycle,ConditionExpression:'attribute_not_exists(pk)'}},{Put:{TableName:TABLE,Item:profile,ConditionExpression:'attribute_not_exists(pk)'}}]}));}catch(e){if(e.name==='TransactionCanceledException')throw fail('VERSION_OR_STATE_CONFLICT',409);throw e;}
+  if(role==='employee')profile.registrationRole=role;
+  if(role==='owner')Object.assign(profile,roles.ownerEnrollment(legal.pin(legalConsent.bundle),now));
+  try{await db.send(new TransactWriteCommand({TransactItems:[legalConsent.condition,{ConditionCheck:{TableName:LIFECYCLE,Key:lifecycle,ConditionExpression:'attribute_not_exists(pk)'}},{Put:{TableName:TABLE,Item:profile,ConditionExpression:'attribute_not_exists(pk)'}}]}));}catch(e){if(e.name==='TransactionCanceledException')throw fail('VERSION_OR_STATE_CONFLICT',409);throw e;}
   return {profile};
  }
  throw fail('NOT_FOUND',404);
