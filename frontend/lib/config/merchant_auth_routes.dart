@@ -77,8 +77,8 @@ class MerchantAuthRoutes {
       if (path == 'kitchen-screens') {
         return Uri.parse('$kitchenDisplayBase/auth/kitchen-screens');
       }
-      if (path == 'person-profile') {
-        return Uri.parse('$profileBase/auth/person-profile');
+      if (path == 'person-profile' || path == 'person-profile?view=entry_roles') {
+        return Uri.parse('$profileBase/auth/$path');
       }
       if (const {'order-cancellation', 'order-returns'}.contains(path)) {
         return Uri.parse('$orderCancellationBase/auth/$path');

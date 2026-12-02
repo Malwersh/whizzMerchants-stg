@@ -4,6 +4,20 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whizz_merchants/screens/auth/person_registration_screen.dart';
 import 'package:whizz_merchants/services/person_onboarding_service.dart';
+import 'package:whizz_merchants/services/merchant_entry_service.dart';
+
+class FixtureEntry extends MerchantEntryService {
+  final bool owner;
+  FixtureEntry({this.owner = false});
+
+  @override
+  Future<MerchantEntryRoles> forPhone(String phone) async => MerchantEntryRoles(
+        hasIdentity: owner,
+        owner: owner,
+        employee: false,
+        invitation: false,
+      );
+}
 
 class FixtureApi extends PersonOnboardingService {
   final calls = <String>[];
@@ -45,6 +59,9 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     final api = FixtureApi();
     await tester.pumpWidget(ProviderScope(
+        overrides: [
+          merchantEntryServiceProvider.overrideWithValue(FixtureEntry())
+        ],
         child: MaterialApp(
             home: PersonRegistrationScreen(
                 service: api, legalService: FakeLegal()))));
@@ -84,17 +101,26 @@ void main() {
     final api = FixtureApi(alreadyRegistered: true);
     String? signInPhone;
     await tester.pumpWidget(ProviderScope(
+      overrides: [
+        merchantEntryServiceProvider
+            .overrideWithValue(FixtureEntry(owner: true))
+      ],
       child: MaterialApp(
-        home: Builder(builder: (context) => TextButton(
-          onPressed: () async {
-            signInPhone = await Navigator.push<String>(context, MaterialPageRoute(
-              builder: (_) => PersonRegistrationScreen(
-                service: api, legalService: FakeLegal(), initialPhone: '07800000000',
-              ),
-            ));
-          },
-          child: const Text('Open registration'),
-        )),
+        home: Builder(
+            builder: (context) => TextButton(
+                  onPressed: () async {
+                    signInPhone = await Navigator.push<String>(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => PersonRegistrationScreen(
+                            service: api,
+                            legalService: FakeLegal(),
+                            initialPhone: '07800000000',
+                          ),
+                        ));
+                  },
+                  child: const Text('Open registration'),
+                )),
       ),
     ));
     await tester.tap(find.text('Open registration'));
@@ -110,14 +136,11 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('إرسال رمز التحقق'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), '123456');
-    await tester.tap(find.text('تأكيد الهاتف ومتابعة'));
-    await tester.pumpAndSettle();
-    expect(find.text('هذا الرقم لديه حساب'), findsOneWidget);
+    expect(find.text('لديك حساب مالك بالفعل'), findsOneWidget);
+    expect(api.calls, isNot(contains('SEND_OTP')));
     await tester.tap(find.text('تسجيل الدخول'));
     await tester.pumpAndSettle();
     expect(signInPhone, '+9647800000000');
     expect(api.calls, isNot(contains('person-profile:POST')));
   });
-
 }

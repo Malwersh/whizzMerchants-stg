@@ -13,6 +13,7 @@ import '../../l10n/app_localizations.dart';
 import '../../providers/language_provider_riverpod.dart';
 import '../../providers/auth_provider_riverpod.dart';
 import '../../services/app_auth_service.dart';
+import '../../services/merchant_entry_service.dart';
 import '../../core/design_system/design_system.dart';
 
 class AuthScreen extends ConsumerStatefulWidget {
@@ -204,9 +205,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                   'تحقق من هاتفك للوصول إلى دعواتك وعضوياتك. لن تحتاج إلى إنشاء نشاط.',
                   style: TextStyle(color: Colors.black87)),
               TextButton(
-                onPressed: _isBusy || _codeSent
-                    ? null
-                    : _openRegistration,
+                onPressed: _isBusy || _codeSent ? null : _openRegistration,
                 style: TextButton.styleFrom(
                     foregroundColor: WhizzColors.secondary),
                 child: const Text('أول مرة؟ إنشاء حساب موظف'),
@@ -470,6 +469,14 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
 
     setState(() => _isBusy = true);
     try {
+      final intent = ref.read(loginIntentProvider) ?? LoginIntent.owner;
+      final roles =
+          await ref.read(merchantEntryServiceProvider).forPhone(phone);
+      if (!mounted) return;
+      if (!roles.allows(intent)) {
+        await _showEntryOptions(phone, intent, roles);
+        return;
+      }
       final sent = await AppAuthService.startPhoneSignIn(phone);
       if (!mounted) return;
       if (sent) {
@@ -496,11 +503,54 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
         icon: Icons.person_add_outlined,
       );
       if (mounted && create) await _openRegistration(phone: phone);
-    } catch (e) {
-      _showError('OTP error: $e');
+    } catch (_) {
+      if (mounted) _showError('تعذر التحقق من الحساب. أعد المحاولة.');
     } finally {
       if (mounted) setState(() => _isBusy = false);
     }
+  }
+
+  Future<void> _showEntryOptions(
+      String phone, LoginIntent intent, MerchantEntryRoles roles) async {
+    if (roles.recovery) {
+      _showError('تعذر التحقق من حالة الحساب. تواصل مع الدعم أو أعد المحاولة.');
+      return;
+    }
+    final alternative =
+        intent == LoginIntent.owner ? LoginIntent.employee : LoginIntent.owner;
+    final switchRole = roles.allows(alternative);
+    final canRegister = intent == LoginIntent.owner || roles.invitation;
+    if (!switchRole && !canRegister) {
+      _showError('تحتاج دعوة سارية أو عضوية فعّالة للدخول كموظف.');
+      return;
+    }
+    final employee = alternative == LoginIntent.employee;
+    final confirmed = await showPhoneAccountSheet(
+      context,
+      title: switchRole
+          ? (employee ? 'هذا الرقم مسجّل كموظف' : 'هذا الرقم مسجّل كمالك')
+          : (roles.hasIdentity
+              ? 'تسجيل المالك غير مكتمل'
+              : 'رقم الهاتف غير مسجّل'),
+      message: switchRole
+          ? (employee
+              ? 'استخدم مسار الموظف للوصول إلى دعواتك وفروعك.'
+              : 'استخدم مسار مالك النشاط للوصول إلى أنشطتك.')
+          : 'أكمل إنشاء الحساب بهذا الرقم للمتابعة.',
+      action: switchRole
+          ? (employee ? 'الدخول كموظف' : 'الدخول كمالك')
+          : (intent == LoginIntent.owner
+              ? 'إنشاء حساب مالك'
+              : 'إنشاء حساب موظف'),
+      icon: switchRole ? Icons.login : Icons.person_add_outlined,
+    );
+    if (!mounted || !confirmed) return;
+    if (switchRole) {
+      _phoneController.text = phone;
+      await selectLoginIntent(ref, alternative);
+      return;
+    }
+    await _openRegistration(phone: phone);
   }
 
   Future<void> _verifyCode() async {
@@ -516,8 +566,31 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
 
       if (response.success) {
         _resendTimer?.cancel();
-        await selectLoginIntent(
-            ref, ref.read(loginIntentProvider) ?? LoginIntent.owner);
+        final intent = ref.read(loginIntentProvider) ?? LoginIntent.owner;
+        MerchantEntryRoles roles;
+        try {
+          roles = await ref.read(merchantEntryServiceProvider).forSession();
+        } catch (_) {
+          await AppAuthService.signOut();
+          if (mounted) {
+            setState(() => _codeSent = false);
+            _showError('تعذر التحقق من صلاحية الدخول. أعد المحاولة.');
+          }
+          return;
+        }
+        if (!mounted) return;
+        if (!roles.allows(intent)) {
+          final phone = _phoneE164!;
+          await AppAuthService.signOut();
+          if (!mounted) return;
+          setState(() {
+            _codeSent = false;
+            _otpController.clear();
+          });
+          await _showEntryOptions(phone, intent, roles);
+          return;
+        }
+        await selectLoginIntent(ref, intent);
         if (!mounted) return;
         ref.read(authProviderRiverpod.notifier).setAuthenticated();
         return;
