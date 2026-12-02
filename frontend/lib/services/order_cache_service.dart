@@ -19,6 +19,7 @@ class OrderCacheService {
         'status': order.status.name,
         'driverId': order.driverId,
         'driverName': order.driverName,
+        'driverPhotoVersion': order.driverPhotoUrl?.hashCode,
         'driverPhone': order.driverPhone,
         'exceptionCancellation': order.exceptionCancellation,
         'driverReplacementSearch': order.driverReplacementSearch,
@@ -102,6 +103,8 @@ class OrderCacheService {
     final statusChanged = cached['status'] != newOrder.status.name;
     final driverChanged = cached['driverId'] != newOrder.driverId;
     final driverNameChanged = cached['driverName'] != newOrder.driverName;
+    final driverPhotoChanged =
+        cached['driverPhotoVersion'] != newOrder.driverPhotoUrl?.hashCode;
     final vehicleChanged = cached['vehicleType'] != newOrder.vehicleType;
     final updatedAtChanged =
         cached['updatedAt'] != newOrder.updatedAt?.toIso8601String();
@@ -118,6 +121,7 @@ class OrderCacheService {
         statusChanged ||
         driverChanged ||
         driverNameChanged ||
+        driverPhotoChanged ||
         vehicleChanged ||
         updatedAtChanged;
 

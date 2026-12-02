@@ -529,10 +529,29 @@ class OrderCard extends ConsumerWidget {
                       SizedBox(height: GoldenRatio.md),
 
                       // معلومات السائق
-                      _buildDriverInfoRow(
-                        icon: Icons.person,
-                        label: 'السائق',
-                        value: order.driverName!,
+                      Row(
+                        children: [
+                          if (order.driverPhotoUrl != null) ...[
+                            ClipOval(
+                              child: Image.network(
+                                order.driverPhotoUrl!,
+                                width: 44,
+                                height: 44,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) =>
+                                    const SizedBox.shrink(),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                          ],
+                          Expanded(
+                            child: _buildDriverInfoRow(
+                              icon: Icons.person,
+                              label: 'السائق',
+                              value: order.driverName!,
+                            ),
+                          ),
+                        ],
                       ),
 
                       if (order.vehicleType != null)
