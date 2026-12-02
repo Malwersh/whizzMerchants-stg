@@ -20,6 +20,7 @@ import 'providers/language_provider_riverpod.dart';
 import 'screens/auth/auth_screen.dart';
 import 'screens/splash_screen.dart'; // ✅ إضافة SplashScreen
 import 'services/app_auth_service.dart';
+import 'services/merchant_entry_service.dart';
 import 'services/push_notifications_service.dart';
 import 'config/app_config.dart';
 
@@ -134,6 +135,7 @@ class AuthGate extends ConsumerWidget {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted || !rootNavigator.mounted) return;
         ref.read(loginIntentProvider.notifier).state = null;
+        ref.invalidate(merchantSessionRolesProvider);
         ref.invalidate(businessProvider);
         clearProtectedRoutes(rootNavigator);
       });
@@ -219,10 +221,30 @@ class AuthGate extends ConsumerWidget {
       if (selectedIntent == null && savedIntent.isLoading) {
         return const Scaffold(body: Center(child: CircularProgressIndicator()));
       }
-      if ((selectedIntent ?? savedIntent.valueOrNull) == LoginIntent.employee) {
-        return const EmployeeHomeScreen();
-      }
-      return const MerchantBusinessesScreen();
+      final preferred = selectedIntent ?? savedIntent.valueOrNull ?? LoginIntent.owner;
+      return ref.watch(merchantSessionRolesProvider).when(
+        data: (roles) {
+          final alternative = preferred == LoginIntent.owner
+              ? LoginIntent.employee
+              : LoginIntent.owner;
+          final intent = roles.allows(preferred)
+              ? preferred
+              : (roles.allows(alternative) ? alternative : null);
+          return switch (intent) {
+            LoginIntent.employee => const EmployeeHomeScreen(),
+            LoginIntent.owner => const MerchantBusinessesScreen(),
+            null => Scaffold(body: Center(child: TextButton(
+              onPressed: () => ref.read(authProviderRiverpod.notifier).signOut(),
+              child: const Text('الحساب غير مؤهّل لهذا المسار. العودة لتسجيل الدخول'),
+            ))),
+          };
+        },
+        loading: () => const Scaffold(body: Center(child: CircularProgressIndicator())),
+        error: (_, __) => Scaffold(body: Center(child: TextButton(
+          onPressed: () => ref.invalidate(merchantSessionRolesProvider),
+          child: const Text('تعذر التحقق من صلاحية الدخول. إعادة المحاولة'),
+        ))),
+      );
     }
     return const AuthScreen();
   }
