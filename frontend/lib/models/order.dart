@@ -128,6 +128,7 @@ class Order {
 
   // 🚗 معلومات السائق (عند التعيين)
   String? driverId; // معرف السائق
+  String? driverPhotoUrl;
   String? driverName; // اسم السائق
   String? driverPhone; // رقم هاتف السائق
   String? vehicleType; // نوع المركبة
@@ -165,6 +166,7 @@ class Order {
     // Driver information
     this.driverId,
     this.driverName,
+    this.driverPhotoUrl,
     this.driverPhone,
     this.vehicleType,
     this.vehiclePlate,
@@ -247,6 +249,7 @@ class Order {
       deliveryInstructions: json['deliveryInstructions']?.toString(),
       // Parse driver information
       driverId: json['driverId'],
+      driverPhotoUrl: json['driverPhotoUrl'] as String?,
       driverName: json['driverName'] ?? json['driver_name'],
       driverPhone: json['driverPhone'] ?? json['driver_phone'],
       vehicleType: json['vehicleType'] ?? json['vehicle_type'],
@@ -492,6 +495,7 @@ class Order {
     // 🚗 Driver fields
     String? driverId,
     String? driverName,
+    String? driverPhotoUrl,
     String? driverPhone,
     String? vehicleType,
     String? vehiclePlate,
@@ -540,6 +544,7 @@ class Order {
       // 🚗 Preserve driver information
       driverId: driverId ?? this.driverId,
       driverName: driverName ?? this.driverName,
+      driverPhotoUrl: driverPhotoUrl ?? this.driverPhotoUrl,
       driverPhone: driverPhone ?? this.driverPhone,
       vehicleType: vehicleType ?? this.vehicleType,
       vehiclePlate: vehiclePlate ?? this.vehiclePlate,
