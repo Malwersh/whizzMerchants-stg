@@ -1,4 +1,3 @@
-import '../services/notification_sound_policy.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../models/order.dart';
@@ -27,14 +26,12 @@ class _MerchantOrderAttentionState extends State<MerchantOrderAttention>
   StreamSubscription<Map<String, dynamic>>? _push;
   StreamSubscription<Order>? _socket;
   StreamSubscription<Map<String, dynamic>>? _updates;
-  Timer? _timer;
   StreamSubscription<bool>? _connection;
   bool _refreshQueued = false;
   final _shown = <String>{};
   final _resolved = <String>{};
   bool _busy = false, _foreground = true, _hasSnapshot = false;
   List<Order> _pending = [];
-  DateTime? _lastReminder;
   @override
   void initState() {
     super.initState();
@@ -72,21 +69,10 @@ class _MerchantOrderAttentionState extends State<MerchantOrderAttention>
       _resolved.add(id);
       _pending.removeWhere((o) => o.id == id);
       _shown.add(id);
-      if (_pending.isEmpty) _lastReminder = null;
     });
     _refresh();
     _connection = RealtimeOrderService().connectionStream.listen((connected) {
       if (connected) _refresh();
-    });
-    // This timer only reminds about the local snapshot; it never fetches orders.
-    _timer = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (!_foreground || _pending.isEmpty) return;
-      if (_lastReminder == null ||
-          DateTime.now().difference(_lastReminder!).inSeconds >=
-              NotificationSoundPolicy.reminderSeconds) {
-        _lastReminder = DateTime.now();
-        unawaited(AudioNotificationService().playPendingOrderReminder());
-      }
     });
   }
 
@@ -96,7 +82,7 @@ class _MerchantOrderAttentionState extends State<MerchantOrderAttention>
     if (_foreground) _refresh();
   }
 
-  Future<void> _refresh({bool remind = false}) async {
+  Future<void> _refresh() async {
     if (!_foreground) return;
     if (_busy) {
       _refreshQueued = true;
@@ -123,22 +109,10 @@ class _MerchantOrderAttentionState extends State<MerchantOrderAttention>
       if (!_hasSnapshot) {
         _hasSnapshot = true;
         _shown.addAll(_pending.map((o) => o.id));
-        _lastReminder = DateTime.now();
       } else {
         for (final order in _pending) {
           if (!_shown.contains(order.id)) _receive(order.id);
         }
-      }
-      if (_pending.isEmpty) {
-        _lastReminder = null;
-        return;
-      }
-      if (remind &&
-          (_lastReminder == null ||
-              DateTime.now().difference(_lastReminder!).inSeconds >=
-                  NotificationSoundPolicy.reminderSeconds)) {
-        _lastReminder = DateTime.now();
-        await AudioNotificationService().playPendingOrderReminder();
       }
     } catch (_) {
       _pending = [];
@@ -153,7 +127,6 @@ class _MerchantOrderAttentionState extends State<MerchantOrderAttention>
 
   void _receive(String id) {
     if (!_foreground || !mounted || !_shown.add(id)) return;
-    _lastReminder = DateTime.now();
     _show(id);
     unawaited(AudioNotificationService().playNewOrderSoundOnce(id));
     _refresh();
@@ -182,7 +155,6 @@ class _MerchantOrderAttentionState extends State<MerchantOrderAttention>
     _socket?.cancel();
     _updates?.cancel();
     _connection?.cancel();
-    _timer?.cancel();
     _pending = [];
     super.dispose();
   }
