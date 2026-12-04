@@ -1,6 +1,8 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/utils/app_logger.dart';
+import '../utils/token_validator.dart';
+import '../config/app_config.dart';
 
 /// Professional secure token storage using encrypted storage
 /// This replaces the insecure SharedPreferences approach for sensitive data
@@ -125,6 +127,12 @@ class SecureTokenStorage {
   }
 
   /// Store business ID securely
+  static Future<void> clearBusinessId() async {
+    await _secureStorage.delete(key: _businessIdKey);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('business_id');
+  }
+
   static Future<void> setBusinessId(String businessId) async {
     try {
       if (businessId.isEmpty) {
@@ -201,6 +209,7 @@ class SecureTokenStorage {
   static Future<String?> getAccessToken() async {
     try {
       final token = await _secureStorage.read(key: _accessTokenKey);
+      if (!TokenValidator.matchesProductionIdentity(token, 'access')) return null;
       if (token != null && token.isNotEmpty) {
         await updateLastActivity();
       }
@@ -215,6 +224,7 @@ class SecureTokenStorage {
   static Future<String?> getIdToken() async {
     try {
       final token = await _secureStorage.read(key: _idTokenKey);
+      if (!TokenValidator.matchesProductionIdentity(token, 'id')) return null;
       if (token != null && token.isNotEmpty) {
         await updateLastActivity();
       }
@@ -228,6 +238,7 @@ class SecureTokenStorage {
   /// Get refresh token
   static Future<String?> getRefreshToken() async {
     try {
+      if (AppConfig.isProduction && await getAccessToken() == null) return null;
       return await _secureStorage.read(key: _refreshTokenKey);
     } catch (e) {
       AppLogger.error('❌ Error reading refresh token: $e');
