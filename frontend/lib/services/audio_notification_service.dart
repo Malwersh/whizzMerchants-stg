@@ -87,12 +87,6 @@ class AudioNotificationService {
     });
   }
 
-  Future<void> playPendingOrderReminder() async {
-    final seconds = NotificationSoundPolicy.reminderSeconds.clamp(30, 300);
-    if (!_orderCadence.ready(Duration(seconds: seconds))) return;
-    await playNewOrderSound();
-  }
-
   /// Play new order notification sound with IMMEDIATE priority
   Future<void> playNewOrderSound() async { await _playNewOrderCue(); }
 
