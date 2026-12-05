@@ -438,7 +438,7 @@ class _LocationSettingsFullBottomDrawerState
                       'البلد',
                       'المحافظة',
                       'القضاء',
-                      'المنطقة أو الحي'
+                      'الناحية'
                     ][level],
                     border: const OutlineInputBorder()),
                 items: [
@@ -456,7 +456,7 @@ class _LocationSettingsFullBottomDrawerState
                         'البلد',
                         'المحافظة',
                         'القضاء',
-                        'المنطقة أو الحي'
+                        'الناحية'
                       ][level]}'
                     : null,
                 onChanged:
@@ -477,11 +477,11 @@ class _LocationSettingsFullBottomDrawerState
             ],
             _buildModernTextField(
                 controller: _streetController,
-                label: 'العنوان التفصيلي',
+                label: 'الحي أو المنطقة',
                 icon: Icons.streetview,
                 color: Colors.grey.shade600,
                 validator: (value) => value == null || value.trim().isEmpty
-                    ? 'أدخل العنوان التفصيلي'
+                    ? 'أدخل الحي أو المنطقة'
                     : null),
           ],
         ],

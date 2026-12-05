@@ -3535,9 +3535,13 @@ Resources:
           ORDER_EVENTS_TOPIC_ARN: !Ref OrderEventsTopic
           TIMEOUT_LOGS_TABLE: !Sub 'order-receiver-timeout-logs-${Stage}'
           BUSINESSES_TABLE: WhizzMerchants_Businesses
+          CUSTOMER_FAVORITES_TABLE: WizzUser_favorites_staging
       Policies:
         - Version: "2012-10-17"
           Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/WizzUser_favorites_staging/index/businessId-userId-index"
             - Effect: Allow
               Action: dynamodb:PutItem
               Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-MerchantPlatform"
