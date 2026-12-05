@@ -8,6 +8,29 @@ import 'app_auth_service.dart';
 import '../core/exceptions/auth_exceptions.dart';
 import 'token_refresh_service.dart'; // added
 
+class MerchantAnalytics {
+  const MerchantAnalytics({
+    required this.orderCount,
+    required this.orderingCustomerCount,
+    required this.orderValueIqd,
+    required this.favoriteCustomerCount,
+  });
+
+  final int orderCount;
+  final int orderingCustomerCount;
+  final num orderValueIqd;
+  final int favoriteCustomerCount;
+
+  factory MerchantAnalytics.fromJson(Map<String, dynamic> json) {
+    return MerchantAnalytics(
+      orderCount: json['orderCount'] as int,
+      orderingCustomerCount: json['orderingCustomerCount'] as int,
+      orderValueIqd: json['orderValueIqd'] as num,
+      favoriteCustomerCount: json['favoriteCustomerCount'] as int,
+    );
+  }
+}
+
 class OrderService {
   final String baseUrl = AppConfig.baseUrl;
   String get _ordersBase =>
@@ -32,6 +55,41 @@ class OrderService {
     } catch (_) {
       return null;
     }
+  }
+
+  Future<MerchantAnalytics> getMerchantAnalytics(
+    String businessId, {
+    required DateTime from,
+    required DateTime to,
+  }) async {
+    final uri = Uri.parse(
+      '$_ordersBase/merchant/orders/${Uri.encodeComponent(businessId)}',
+    ).replace(queryParameters: {
+      'view': 'analytics',
+      'from': from.toUtc().toIso8601String(),
+      'to': to.toUtc().toIso8601String(),
+    });
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final token = await _getToken(orderApi: true);
+      if (token == null) throw AuthTokenExpiredException('Auth token missing');
+      final response = await http
+          .get(uri, headers: {'Authorization': 'Bearer $token'})
+          .timeout(const Duration(seconds: 18));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        if (data['success'] == true && data['analytics'] is Map) {
+          return MerchantAnalytics.fromJson(
+            data['analytics'] as Map<String, dynamic>,
+          );
+        }
+      }
+      if (response.statusCode == 401 && attempt == 0) {
+        await TokenRefreshService.refreshTokens();
+        continue;
+      }
+      throw ServerException('Merchant analytics: ${response.statusCode}');
+    }
+    throw AuthTokenExpiredException('Could not refresh merchant session');
   }
 
   Future<List<Order>> getMerchantOrders(String? businessId,

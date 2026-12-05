@@ -320,10 +320,8 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
         return ProductsManagementScreen(business: business);
       case 2:
         final analytics = AnalyticsPage(
-          business: business,
-          orders: _orders,
-          onNavigateToOrders: () => _onNavigate(0),
-          onOrderUpdated: _onOrderUpdated,
+          key: ValueKey(business.id),
+          businessId: business.id,
         );
         return merchantFinancialLockEnabled
             ? MerchantFinancialGate(branchId: business.id, child: analytics)

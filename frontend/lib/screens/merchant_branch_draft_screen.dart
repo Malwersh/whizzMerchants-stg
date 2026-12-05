@@ -483,7 +483,7 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
                                       'البلد',
                                       'المحافظة',
                                       'القضاء',
-                                      'المنطقة أو الحي'
+                                      'الناحية'
                                     ][level],
                                     border: const OutlineInputBorder()),
                                 items: [
@@ -547,7 +547,7 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
                                   _type == null ? 'اختر نوع النشاط' : null),
                           const SizedBox(height: 16)
                         ],
-                        _field(_address, 'العنوان التفصيلي', lines: 2),
+                        _field(_address, 'الحي أو المنطقة', lines: 2),
                         IraqiPhoneField(
                             controller: _phone, enabled: _editable && !_busy),
                         _field(_description, 'الوصف — اختياري', lines: 3),
