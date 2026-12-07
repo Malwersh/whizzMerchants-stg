@@ -214,8 +214,16 @@ class _MerchantBusinessesScreenState
       if (!mounted) return;
       final session = ref.read(sessionProvider);
       if (!session.isAuthenticated || session.businessId != id) return;
-      await Navigator.of(context)
-          .push(MaterialPageRoute(builder: (_) => const BusinessDashboard()));
+      final reviewReadiness = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => const BusinessDashboard(canReviewReadiness: true),
+        ),
+      );
+      if (!mounted) return;
+      if (reviewReadiness == true &&
+          identical(ref.read(sessionProvider), session)) {
+        await _readiness(b);
+      }
       if (mounted) await _loadBusinesses();
     } finally {
       if (mounted) setState(() => _opening = false);

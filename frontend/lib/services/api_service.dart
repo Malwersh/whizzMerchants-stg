@@ -11,6 +11,7 @@ import 'app_auth_service.dart';
 import '../config/merchant_auth_routes.dart';
 import 'auth_header_builder.dart';
 import 'order_reception_service.dart';
+import 'person_onboarding_service.dart' show BranchReceptionUnavailable;
 import 'secure_token_storage.dart';
 import 'token_refresh_service.dart';
 import '../utils/token_validator.dart';
@@ -843,21 +844,28 @@ class ApiService {
     }
     // Use _getValidToken to get valid token
     final token = await _getValidToken();
-    final response = await http.put(
-      Uri.parse('$baseUrl/businesses/$businessId/status'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
-      body: jsonEncode({
-        'userId': userId,
-        'status': isOnline ? 'online' : 'offline',
-        'source': 'flutter_app'
-      }),
-    );
+    final response = await http
+        .put(
+          Uri.parse('$baseUrl/businesses/$businessId/status'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+          body: jsonEncode({
+            'userId': userId,
+            'status': isOnline ? 'online' : 'offline',
+            'source': 'flutter_app',
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
 
     if (response.statusCode != 200) {
       final errorData = jsonDecode(response.body);
+      if (isOnline &&
+          response.statusCode == 409 &&
+          errorData['code'] == 'BRANCH_NOT_READY') {
+        throw const BranchReceptionUnavailable();
+      }
       throw Exception(
           'Failed to update business status: ${errorData['message'] ?? errorData['error'] ?? response.body}');
     }
