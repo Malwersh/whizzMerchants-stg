@@ -1,10 +1,15 @@
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:whizz_merchants/services/merchant_places_service.dart';
+import 'package:whizz_merchants/config/app_config.dart';
+import 'package:whizz_merchants/config/merchant_auth_routes.dart';
+import 'helpers/merchant_identity_token.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test(
       'Iraqi search and chosen place share a session and return precise coordinates',
       () async {
@@ -55,4 +60,56 @@ void main() {
     await expectLater(service.search('النجف'), throwsException);
     service.dispose();
   });
+
+  test('search and place selection use the authenticated API for the current environment',
+      () async {
+    final token = merchantIdentityToken('id');
+    FlutterSecureStorage.setMockInitialValues({'secure_id_token': token});
+    final requests = <Uri>[];
+    final service = MerchantPlacesService(client: MockClient((request) async {
+      expect(request.headers['Authorization'], 'Bearer $token');
+      requests.add(request.url);
+      return http.Response(
+        jsonEncode(request.url.queryParameters.containsKey('query')
+            ? {
+                'suggestions': [
+                  {
+                    'placeId': 'najaf',
+                    'title': 'النجف',
+                    'subtitle': 'النجف، العراق'
+                  }
+                ]
+              }
+            : {
+                'place': {
+                  'latitude': 31.99,
+                  'longitude': 44.33,
+                  'formattedAddress': 'النجف، العراق'
+                }
+              }),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    }));
+    addTearDown(service.dispose);
+
+    final results = await service.search('النجف');
+    final point = await service.details(results.single.id);
+    final expectedRoute = MerchantAuthRoutes.resolve(
+        environment: AppConfig.environment,
+        baseUrl: AppConfig.baseUrl,
+        path: 'branch-drafts');
+    expect(requests.every((uri) => uri.host == expectedRoute.host), isTrue);
+    expect(requests.every((uri) => uri.path.endsWith('/auth/branch-drafts')),
+        isTrue);
+    expect(
+        requests
+            .every((uri) => uri.queryParameters['view'] == 'location-search'),
+        isTrue);
+    expect(requests[0].queryParameters['query'], 'النجف');
+    expect(requests[1].queryParameters['placeId'], 'najaf');
+    expect(results.single.label, 'النجف');
+    expect(point.latitude, 31.99);
+    expect(point.longitude, 44.33);
+  }, skip: !AppConfig.isStaging && !AppConfig.isProduction);
 }

@@ -8,7 +8,7 @@ import '../services/product_service.dart';
 import '../services/product_import_columns.dart';
 import '../services/product_import_template.dart';
 import '../services/image_upload_service.dart';
-import 'package:image/image.dart' as img;
+import '../services/merchant_image_preparation.dart';
 import '../services/xlsx_csv_decoder.dart';
 import '../services/product_import_report.dart';
 
@@ -255,34 +255,27 @@ class _ProductImportScreenState extends State<ProductImportScreen> {
         final file = result.files[i];
         if (!names.add(file.name))
           throw FormatException('اسم صورة مكرر: ${file.name}');
-        final bytes = file.bytes;
-        if (bytes == null || bytes.length > 5 * 1024 * 1024)
-          throw FormatException(
-              'الصورة غير صالحة أو أكبر من 5 MB: ${file.name}');
-        final decoder = img.findDecoderForData(bytes);
-        final info = decoder?.startDecode(bytes);
-        if (info == null || info.width * info.height > 20000000)
-          throw FormatException('أبعاد الصورة غير صالحة: ${file.name}');
-        final decoded = decoder?.decodeFrame(0);
-        if (decoded == null)
-          throw FormatException('تعذر قراءة الصورة: ${file.name}');
-        final resized = decoded.width > 1600 || decoded.height > 1600
-            ? img.copyResize(decoded,
-                width: decoded.width >= decoded.height ? 1600 : null,
-                height: decoded.height > decoded.width ? 1600 : null)
-            : decoded;
-        final prepared =
-            Uint8List.fromList(img.encodeJpg(resized, quality: 85));
-        if (mounted)
-          setState(
-              () => progress = 'رفع الصور ${i + 1} / ${result.files.length}');
+        final PreparedMerchantImage prepared;
+        try {
+          final bytes = file.bytes;
+          if (bytes == null)
+            throw const FormatException('تعذّرت قراءة الصورة.');
+          prepared = await MerchantImagePreparation.prepare(bytes);
+        } on FormatException catch (e) {
+          throw FormatException('${file.name} — ${e.message}');
+        }
+        if (!mounted) return;
+        setState(
+            () => progress = 'رفع الصور ${i + 1} / ${result.files.length}');
         final upload = await ImageUploadService.uploadProductImageFromBytes(
-            imageBytes: prepared,
-            fileName: 'product.jpg',
+            imageBytes: prepared.bytes,
+            fileName: prepared.fileName,
             businessId: widget.businessId);
-        if (upload['success'] != true)
-          throw StateError(
-              'تعذر رفع ${file.name}. أعد اختيار الصور لإكمال الرفع.');
+        if (upload['success'] != true) {
+          final message =
+              upload['message'] as String? ?? ImageUploadService.uploadError;
+          throw FormatException('${file.name} — $message');
+        }
         imageUrls[file.name] = upload['imageUrl'] as String;
       }
       if (mounted)
@@ -290,6 +283,8 @@ class _ProductImportScreenState extends State<ProductImportScreen> {
           job = null;
           selected.clear();
         });
+    } on FormatException catch (e) {
+      if (mounted) setState(() => error = e.message);
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
     } finally {

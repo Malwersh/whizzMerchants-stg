@@ -98,6 +98,48 @@ abstract class AppLocalizations {
     Locale('en')
   ];
 
+  /// No description provided for @merchantAuthWelcome.
+  ///
+  /// In en, this message translates to:
+  /// **'Welcome'**
+  String get merchantAuthWelcome;
+
+  /// No description provided for @merchantAuthSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to your account or start registering your business'**
+  String get merchantAuthSubtitle;
+
+  /// No description provided for @merchantAppName.
+  ///
+  /// In en, this message translates to:
+  /// **'Merchant App'**
+  String get merchantAppName;
+
+  /// No description provided for @merchantLoginOwner.
+  ///
+  /// In en, this message translates to:
+  /// **'Business owner'**
+  String get merchantLoginOwner;
+
+  /// No description provided for @merchantLoginEmployee.
+  ///
+  /// In en, this message translates to:
+  /// **'Employee'**
+  String get merchantLoginEmployee;
+
+  /// No description provided for @merchantEmployeeLoginHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with your phone number to see your invitations and branches.'**
+  String get merchantEmployeeLoginHint;
+
+  /// No description provided for @merchantCreateEmployeeAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Create an employee account'**
+  String get merchantCreateEmployeeAccount;
+
   /// No description provided for @appTitle.
   ///
   /// In en, this message translates to:

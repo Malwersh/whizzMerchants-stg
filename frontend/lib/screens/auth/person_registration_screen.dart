@@ -1,4 +1,5 @@
 import '../../config/app_config.dart';
+import '../../core/design_system/design_system.dart';
 import '../../services/production_person_onboarding_service.dart';
 import '../../services/merchant_enrollment_service.dart';
 import '../../legal/application_legal_service.dart';
@@ -268,127 +269,289 @@ class _PersonRegistrationScreenState
       }[code] ??
       'تعذر إكمال التسجيل. حاول مجددًا.';
 
-  Widget _field(TextEditingController controller, String label,
-          {TextInputType? keyboard, bool optional = false}) =>
-      Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: TextFormField(
-              controller: controller,
-              keyboardType: keyboard,
-              decoration: InputDecoration(
-                  labelText: label, border: const OutlineInputBorder()),
-              validator: (v) {
-                if (!optional && (v == null || v.trim().isEmpty))
-                  return 'هذا الحقل مطلوب';
-                if (controller == _phone &&
-                    AppAuthService.normalizeIraqiPhone(v ?? '') == null)
-                  return 'أدخل رقم هاتف عراقيًا صحيحًا';
-                if (controller == _email &&
-                    v != null &&
-                    v.trim().isNotEmpty &&
-                    !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(v.trim()))
-                  return 'تحقق من البريد الإلكتروني';
-                return null;
-              }));
+  InputDecoration _inputDecoration(String label, IconData icon) {
+    const border = Color(0xFFD8E1EF);
+    return InputDecoration(
+      labelText: label,
+      prefixIcon: Icon(icon, color: WhizzColors.secondary, size: 21),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      filled: true,
+      fillColor: const Color(0xFFF7F9FC),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: WhizzColors.secondary, width: 2),
+      ),
+    );
+  }
+
+  Widget _field(
+    TextEditingController controller,
+    String label,
+    IconData icon, {
+    required String autofillHint,
+    TextInputType? keyboard,
+    bool optional = false,
+  }) {
+    return TextFormField(
+      controller: controller,
+      keyboardType: keyboard,
+      textDirection: keyboard == null ? null : TextDirection.ltr,
+      textAlign: TextAlign.right,
+      textInputAction: TextInputAction.next,
+      autofillHints: [autofillHint],
+      textCapitalization:
+          keyboard == null ? TextCapitalization.words : TextCapitalization.none,
+      decoration: _inputDecoration(label, icon),
+      validator: (value) {
+        final text = (value ?? '').trim();
+        if (!optional && text.isEmpty) return 'هذا الحقل مطلوب';
+        if (controller == _phone &&
+            AppAuthService.normalizeIraqiPhone(text) == null) {
+          return 'أدخل رقم هاتف عراقيًا صحيحًا';
+        }
+        if (controller == _email &&
+            text.isNotEmpty &&
+            !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(text)) {
+          return 'تحقق من البريد الإلكتروني';
+        }
+        return null;
+      },
+    );
+  }
+
+  Widget _details(BuildContext context, {required bool employee}) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                color: WhizzColors.primary.withValues(alpha: .18),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(
+                _sent ? Icons.sms_outlined : Icons.person_add_alt_1_outlined,
+                color: WhizzColors.secondary,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                _sent ? 'رقم الهاتف' : 'بيانات الحساب',
+                style: theme.textTheme.titleLarge?.copyWith(
+                  color: WhizzColors.secondary,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (_sent) ...[
+          Text('أدخل الرمز المرسل إلى رقمك.',
+              style: theme.textTheme.bodyMedium),
+          Text(
+            _e164 ?? '',
+            textDirection: TextDirection.ltr,
+            textAlign: TextAlign.right,
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: WhizzColors.secondary,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          if (!_verified) ...[
+            const SizedBox(height: 20),
+            TextField(
+              controller: _code,
+              keyboardType: TextInputType.number,
+              autofillHints: const [AutofillHints.oneTimeCode],
+              maxLength: 6,
+              textDirection: TextDirection.ltr,
+              decoration: _inputDecoration('رمز التحقق', Icons.lock_outline),
+            ),
+          ],
+        ] else ...[
+          Text(
+            employee
+                ? 'استخدم رقم الهاتف الذي وصلتك عليه دعوة الفرع.'
+                : 'أنشئ حسابك الشخصي لإدارة أنشطتك وفروعك.',
+            style: theme.textTheme.bodyMedium,
+          ),
+          const SizedBox(height: 20),
+          _field(_first, 'الاسم الأول', Icons.person_outline,
+              autofillHint: AutofillHints.givenName),
+          const SizedBox(height: 12),
+          _field(_last, 'اسم العائلة', Icons.person_outline,
+              autofillHint: AutofillHints.familyName),
+          const SizedBox(height: 12),
+          _field(_phone, 'رقم الهاتف', Icons.phone_outlined,
+              autofillHint: AutofillHints.telephoneNumber,
+              keyboard: TextInputType.phone),
+          if (!AppConfig.isProduction) ...[
+            const SizedBox(height: 12),
+            _field(_email, 'البريد الإلكتروني — اختياري', Icons.mail_outline,
+                autofillHint: AutofillHints.email,
+                keyboard: TextInputType.emailAddress,
+                optional: true),
+          ],
+        ],
+      ],
+    );
+  }
+
+  Widget _consentsAndActions(BuildContext context) {
+    final theme = Theme.of(context);
+    final canSend =
+        !_busy && _accepted && _ack != null && _legalConsent != null;
+    final String buttonLabel;
+    if (_sent) {
+      buttonLabel = _busy
+          ? 'جارٍ التحقق…'
+          : _verified
+              ? 'متابعة'
+              : 'تأكيد الهاتف ومتابعة';
+    } else {
+      buttonLabel = _busy ? 'جارٍ إرسال الرمز…' : 'إرسال رمز التحقق';
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: const Color(0xFFF1F5FA),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFD8E1EF)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'الموافقات والسياسات',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: WhizzColors.secondary,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                ApplicationLegalConsent(
+                  key: ValueKey('merchant-legal-$_legalEpoch'),
+                  service: _legalService,
+                  enabled: !_busy,
+                  collapsibleDocuments: true,
+                  onChanged: (bundle) => setState(() => _legalConsent = bundle),
+                ),
+                if (!_sent && _ack != null) ...[
+                  const Divider(height: 1),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _accepted,
+                    onChanged: _busy
+                        ? null
+                        : (value) => setState(() => _accepted = value ?? false),
+                    title: Text(_ack!['acknowledgementText'] as String,
+                        style: theme.textTheme.bodyMedium),
+                  ),
+                ],
+                if (!_sent && _ack == null)
+                  TextButton(
+                    onPressed: _load,
+                    child: const Text('تحميل معلومات التسجيل'),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (_error != null) ...[
+          Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+          const SizedBox(height: 12),
+        ],
+        FilledButton.icon(
+          onPressed:
+              _sent ? (_busy ? null : _verify) : (canSend ? _send : null),
+          style: FilledButton.styleFrom(
+            minimumSize: const Size.fromHeight(52),
+            shape: const StadiumBorder(),
+          ),
+          label: Text(buttonLabel),
+          icon: Icon(_sent ? Icons.check : Icons.sms_outlined, size: 20),
+        ),
+        if (_sent && !_verified)
+          TextButton(
+            onPressed: _busy || _seconds > 0 ? null : () => _send(resend: true),
+            child: Text(_seconds > 0
+                ? 'إعادة الإرسال بعد $_seconds ثانية'
+                : 'إعادة إرسال الرمز'),
+          ),
+      ],
+    );
+  }
+
   @override
-  Widget build(BuildContext context) => AuthSurface(
+  Widget build(BuildContext context) {
+    final employee = ref.watch(loginIntentProvider) == LoginIntent.employee;
+    return AuthSurface(
       child: Directionality(
-          textDirection: TextDirection.rtl,
-          child: Scaffold(
-              appBar: AppBar(
-                  title: Text(_sent
-                      ? 'تأكيد رقم الهاتف'
-                      : (ref.watch(loginIntentProvider) == LoginIntent.employee
-                          ? 'إنشاء حساب موظف'
-                          : 'إنشاء حساب المالك'))),
-              body: SingleChildScrollView(
-                  padding: const EdgeInsets.all(24),
-                  child: Form(
+        textDirection: TextDirection.rtl,
+        child: Scaffold(
+          appBar: AppBar(
+            centerTitle: true,
+            title: Text(_sent
+                ? 'تأكيد رقم الهاتف'
+                : employee
+                    ? 'إنشاء حساب موظف'
+                    : 'إنشاء حساب المالك'),
+          ),
+          body: SafeArea(
+            top: false,
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: (constraints.maxHeight - 32)
+                          .clamp(0.0, double.infinity),
+                      maxWidth: 480,
+                    ),
+                    child: Form(
                       key: _form,
-                      child: Column(
+                      child: AutofillGroup(
+                        child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                                _sent
-                                    ? 'أدخل الرمز المرسل إلى $_e164'
-                                    : (ref.watch(loginIntentProvider) ==
-                                            LoginIntent.employee
-                                        ? 'أنشئ حسابك الشخصي بالرقم المدعو، ثم أكد انضمامك إلى الفرع. لا تحتاج إلى إنشاء نشاط.'
-                                        : 'أنشئ حسابك الشخصي أولًا، ثم أضف أنشطتك وفروعك.'),
-                                style: Theme.of(context).textTheme.titleLarge),
-                            const SizedBox(height: 24),
-                            ApplicationLegalConsent(
-                                key: ValueKey('merchant-legal-$_legalEpoch'),
-                                service: _legalService,
-                                enabled: !_busy,
-                                onChanged: (b) =>
-                                    setState(() => _legalConsent = b)),
-                            if (!_sent) ...[
-                              _field(_first, 'الاسم الأول'),
-                              _field(_last, 'اسم العائلة'),
-                              _field(_phone, 'رقم الهاتف',
-                                  keyboard: TextInputType.phone),
-                              if (!AppConfig.isProduction)
-                                _field(_email, 'البريد الإلكتروني — اختياري',
-                                    keyboard: TextInputType.emailAddress,
-                                    optional: true),
-                              if (_ack != null)
-                                CheckboxListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    value: _accepted,
-                                    onChanged: _busy
-                                        ? null
-                                        : (v) => setState(
-                                            () => _accepted = v ?? false),
-                                    title: Text(_ack!['acknowledgementText']
-                                        as String)),
-                              if (_ack == null)
-                                TextButton(
-                                    onPressed: _load,
-                                    child: const Text('تحميل معلومات التسجيل')),
-                              FilledButton(
-                                  onPressed: _busy ||
-                                          !_accepted ||
-                                          _ack == null ||
-                                          _legalConsent == null
-                                      ? null
-                                      : () => _send(),
-                                  child: Text(_busy
-                                      ? 'جارٍ إرسال الرمز…'
-                                      : 'إرسال رمز التحقق')),
-                            ] else ...[
-                              if (!_verified)
-                                TextField(
-                                    controller: _code,
-                                    keyboardType: TextInputType.number,
-                                    maxLength: 6,
-                                    textDirection: TextDirection.ltr,
-                                    decoration: const InputDecoration(
-                                        labelText: 'رمز التحقق',
-                                        border: OutlineInputBorder())),
-                              FilledButton(
-                                  onPressed: _busy ? null : _verify,
-                                  child: Text(_busy
-                                      ? 'جارٍ التحقق…'
-                                      : _verified
-                                          ? 'متابعة'
-                                          : 'تأكيد الهاتف ومتابعة')),
-                              if (!_verified)
-                                TextButton(
-                                    onPressed: _busy || _seconds > 0
-                                        ? null
-                                        : () => _send(resend: true),
-                                    child: Text(_seconds > 0
-                                        ? 'إعادة الإرسال بعد $_seconds ثانية'
-                                        : 'إعادة إرسال الرمز')),
-                            ],
-                            if (_error != null)
-                              Padding(
-                                  padding: const EdgeInsets.only(top: 16),
-                                  child: Text(_error!,
-                                      style: TextStyle(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .error))),
-                          ]))))));
+                            _details(context, employee: employee),
+                            Padding(
+                              padding: const EdgeInsets.only(top: 24),
+                              child: _consentsAndActions(context),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

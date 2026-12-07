@@ -1,4 +1,5 @@
 import 'application_legal_344_test.dart' show FakeLegal;
+import 'package:whizz_merchants/legal/application_legal_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -50,6 +51,65 @@ class FixtureApi extends PersonOnboardingService {
 }
 
 void main() {
+  testWidgets(
+      'phone-sized registration puts the expandable policies below the fields',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(375, 680));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final legal = FakeLegal();
+    final documents = (await legal.load()).documents;
+    final api = FixtureApi();
+
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(1.35)),
+          child: child!,
+        ),
+        home: PersonRegistrationScreen(service: api, legalService: legal),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    final fields = find.byType(TextFormField);
+    final consents = find.text('الموافقات والسياسات');
+    expect(tester.getTopLeft(consents).dy,
+        greaterThan(tester.getBottomLeft(fields.last).dy));
+    final toggle = find.text('قراءة السياسات والشروط');
+    final firstDocument = find.text(documents.first['title'] as String);
+    expect(firstDocument.hitTestable(), findsNothing);
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    for (final document in documents) {
+      expect(find.text(document['title'] as String), findsOneWidget);
+    }
+    final documentTile = tester.widget<ListTile>(
+      find.ancestor(of: firstDocument, matching: find.byType(ListTile)),
+    );
+    expect((documentTile.trailing as Icon).icon, Icons.chevron_right);
+    await tester.ensureVisible(firstDocument);
+    await tester.tap(firstDocument);
+    await tester.pumpAndSettle();
+    expect(find.byType(ApplicationLegalScreen), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widgetList<CheckboxListTile>(find.byType(CheckboxListTile))
+          .map((tile) => tile.value),
+      [false, false],
+    );
+    final send = find.ancestor(
+      of: find.text('إرسال رمز التحقق'),
+      matching: find.bySubtype<FilledButton>(),
+    );
+    expect(tester.widget<FilledButton>(send).onPressed, isNull);
+    expect(api.calls, ['person-registration:GET']);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
       'personal details lead to OTP; wrong OTP never creates profile or opens activity entry',
       (tester) async {

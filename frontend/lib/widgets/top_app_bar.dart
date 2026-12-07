@@ -12,7 +12,7 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
   final String title;
   final String? businessId;
   final bool isOnline;
-  final Future<void> Function(bool) onToggleStatus;
+  final Future<void> Function(bool)? onToggleStatus;
   final VoidCallback? onReturnOrder;
   final Function(int)? onNavigate;
   final bool showToggle;
@@ -134,13 +134,15 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
                   child: isIOS
                       ? CupertinoSwitch(
                           value: isOnline,
-                          onChanged: _handleToggle,
+                          onChanged:
+                              onToggleStatus == null ? null : _handleToggle,
                           activeTrackColor: theme.colorScheme.primary,
                           inactiveTrackColor: theme.colorScheme.secondary,
                         )
                       : Switch.adaptive(
                           value: isOnline,
-                          onChanged: _handleToggle,
+                          onChanged:
+                              onToggleStatus == null ? null : _handleToggle,
                           activeColor: theme.colorScheme.primary,
                           activeTrackColor: theme.colorScheme.secondary
                               .withValues(alpha: 0.5),
@@ -175,7 +177,7 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
   void _handleToggle(bool? value) async {
     if (value != null) {
       try {
-        await onToggleStatus(value);
+        await onToggleStatus?.call(value);
       } catch (e) {
         // Error handling is done in the callback
         debugPrint('Toggle error: $e');
