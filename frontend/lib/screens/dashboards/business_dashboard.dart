@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import '../order_reception_settings_page.dart';
 import '../../widgets/merchant_order_attention.dart';
 import '../../widgets/commercial_requests_banner.dart';
@@ -61,7 +59,6 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
   bool _updatingOnlineStatus = false;
   List<Order> _orders = [];
   bool _loadingOrders = false;
-  Timer? _ownerAccessTimer;
 
   final OrderService _orderService = OrderService();
   final AppState _appState = AppState();
@@ -73,8 +70,6 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
     _appState.addListener(_onAppStateChanged);
     WidgetsBinding.instance.addObserver(this);
     CommercialNoticeNavigation.ownershipChanges.addListener(_refreshOwnerAccess);
-    _ownerAccessTimer =
-        Timer.periodic(const Duration(seconds: 30), (_) => _refreshOwnerAccess());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _initializeData();
     });
@@ -83,7 +78,6 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
   @override
   void dispose() {
     if (widget.employeeAccess == null) {
-      _ownerAccessTimer?.cancel();
       WidgetsBinding.instance.removeObserver(this);
       CommercialNoticeNavigation.ownershipChanges.removeListener(_refreshOwnerAccess);
       _appState.removeListener(_onAppStateChanged);

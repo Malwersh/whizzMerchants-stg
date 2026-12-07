@@ -117,11 +117,41 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
   }
 
   Future<void> _editBranchPhone(Business business) async {
-    await Navigator.push(
-        context,
-        MaterialPageRoute(
-            builder: (_) => PersonProfileScreen(businessId: business.id)));
-    if (mounted) ref.read(businessRefreshProvider)();
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => PersonProfileScreen(
+        businessId: business.id,
+        onBranchPhoneChanged: _refreshSelectedBranch,
+      ),
+    ));
+  }
+
+  bool get _hasSelectedBranch {
+    final session = ref.read(sessionProvider);
+    return session.isAuthenticated && session.businessId == widget.business.id;
+  }
+
+  void _refreshSelectedBranch() {
+    if (mounted && _hasSelectedBranch) ref.read(businessRefreshProvider)();
+  }
+
+  Future<void> _refreshBranchDetails() async {
+    if (!_hasSelectedBranch) return;
+    try {
+      await ref.refresh(businessProvider.future);
+    } catch (_) {
+      // The account view displays the provider's error state.
+    }
+  }
+
+  void _refreshIfBranchVersionChanged(String version) {
+    if (!_hasSelectedBranch) return;
+    final shown = ref.read(businessProvider).valueOrNull;
+    final updatedAt = DateTime.tryParse(version);
+    if (shown?.id == widget.business.id &&
+        updatedAt != null &&
+        updatedAt != shown?.updatedAt) {
+      _refreshSelectedBranch();
+    }
   }
 
   Future<void> _pickImage() async {
@@ -555,76 +585,75 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
                         ),
                       ],
                     ),
-                    child: SingleChildScrollView(
-                      padding: EdgeInsets.all(
-                          ResponsiveHelper.getResponsivePadding(context)),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // Main Content
-                          Consumer(
-                            builder: (context, ref, child) {
-                              // Watch both providers: enhanced for richer data, regular as fallback
-                              final enhancedBusinessAsync =
-                                  ref.watch(enhancedBusinessProvider);
-                              final businessAsyncValue =
-                                  ref.watch(businessProvider);
+                    child: RefreshIndicator(
+                      color: WhizzColors.secondary,
+                      onRefresh: _refreshBranchDetails,
+                      child: SingleChildScrollView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: EdgeInsets.all(
+                            ResponsiveHelper.getResponsivePadding(context)),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // Main Content
+                            Consumer(
+                              builder: (context, ref, child) {
+                                final businessAsync = ref.watch(businessProvider);
 
-                              return enhancedBusinessAsync.when(
-                                data: (enhancedBusiness) {
-                                  // Use enhanced business data if available
-                                  final business = enhancedBusiness ??
-                                      businessAsyncValue.value;
-                                  if (business == null) {
-                                    return _buildErrorStateWithMessage(
-                                        l10n,
-                                        theme,
-                                        l10n.noBusinessFoundForThisAccount);
-                                  }
+                                return businessAsync.when(
+                                  data: (business) {
+                                    if (business == null ||
+                                        business.id != widget.business.id) {
+                                      return _buildErrorStateWithMessage(
+                                          l10n,
+                                          theme,
+                                          l10n.noBusinessFoundForThisAccount);
+                                    }
 
-                                  // Update controllers with fresh business data
-                                  if (_businessNameController.text !=
-                                      business.name) {
-                                    _businessNameController.text =
-                                        business.name;
-                                  }
-                                  if (_ownerNameController.text !=
-                                      (business.ownerName ?? '')) {
-                                    _ownerNameController.text =
-                                        business.ownerName ?? '';
-                                  }
-                                  if (_addressController.text !=
-                                      _formatAddress(business.address)) {
-                                    _addressController.text =
-                                        _formatAddress(business.address);
-                                  }
-                                  if (!_isEditing && _descriptionController.text !=
-                                      (business.description ?? '')) {
-                                    _descriptionController.text =
-                                        business.description ?? '';
-                                  }
-                                  if (!_isEditing && _websiteController.text !=
-                                      (business.website ?? '')) {
-                                    _websiteController.text =
-                                        business.website ?? '';
-                                  }
-                                  if (_phoneController.text !=
-                                      (business.phone ?? '')) {
-                                    _phoneController.text =
-                                        business.phone ?? '';
-                                  }
+                                    // Update controllers with fresh business data
+                                    if (_businessNameController.text !=
+                                        business.name) {
+                                      _businessNameController.text =
+                                          business.name;
+                                    }
+                                    if (_ownerNameController.text !=
+                                        (business.ownerName ?? '')) {
+                                      _ownerNameController.text =
+                                          business.ownerName ?? '';
+                                    }
+                                    if (_addressController.text !=
+                                        _formatAddress(business.address)) {
+                                      _addressController.text =
+                                          _formatAddress(business.address);
+                                    }
+                                    if (!_isEditing && _descriptionController.text !=
+                                        (business.description ?? '')) {
+                                      _descriptionController.text =
+                                          business.description ?? '';
+                                    }
+                                    if (!_isEditing && _websiteController.text !=
+                                        (business.website ?? '')) {
+                                      _websiteController.text =
+                                          business.website ?? '';
+                                    }
+                                    if (_phoneController.text !=
+                                        (business.phone ?? '')) {
+                                      _phoneController.text =
+                                          business.phone ?? '';
+                                    }
 
-                                  return _buildAccountContentWithBusiness(
-                                      l10n, theme, business);
-                                },
-                                loading: () => _buildLoadingState(),
-                                error: (error, stack) =>
-                                    _buildErrorStateWithMessage(l10n, theme,
-                                        'Error loading account: $error'),
-                              );
-                            },
-                          ),
-                        ],
+                                    return _buildAccountContentWithBusiness(
+                                        l10n, theme, business);
+                                  },
+                                  loading: () => _buildLoadingState(),
+                                  error: (error, stack) =>
+                                      _buildErrorStateWithMessage(l10n, theme,
+                                          'Error loading account: $error'),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -1132,7 +1161,11 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
           subtitle: const Text('الاسم والموقع يتغيران بعد الموافقة'),
           children: [
             MerchantBusinessChangesScreen(
-                businessId: business.id, embedded: true)
+              key: ValueKey(business.id),
+              businessId: business.id,
+              embedded: true,
+              onBranchVersion: _refreshIfBranchVersionChanged,
+            ),
           ]),
       ListTile(
           leading: const Icon(Icons.location_on_outlined),
