@@ -458,11 +458,9 @@ class _MerchantBusinessesScreenState
                               when branchId.isNotEmpty &&
                                   b['status'] == 'approved')
                             OutlinedButton.icon(
-                              onPressed: () => Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => WalletTransferScreen(
-                                      businessId: branchId),
-                                ),
+                              onPressed: () => WalletTransferScreen.open(
+                                context,
+                                businessId: branchId,
                               ),
                               icon: const Icon(
                                   Icons.account_balance_wallet_outlined),

@@ -147,10 +147,10 @@ class _MerchantOwnerBranchesScreenState
                                     child: const Text('المستحقات والتسويات'),
                                   ),
                                   OutlinedButton(
-                                    onPressed: () => _open(WalletTransferScreen(
+                                    onPressed: () => WalletTransferScreen.open(
+                                      context,
                                       businessId: branch.id,
-                                      requireFinancialVerification: true,
-                                    )),
+                                    ),
                                     child: const Text('تحويل رصيد المحفظة'),
                                   ),
                                 ],

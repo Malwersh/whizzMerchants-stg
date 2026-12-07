@@ -127,14 +127,10 @@ class _MerchantWalletAccountsScreenState
                                       ? IconButton(
                                           tooltip: 'تحويل رصيد المحفظة',
                                           icon: const Icon(Icons.swap_horiz),
-                                          onPressed: () => Navigator.push(
+                                          onPressed: () =>
+                                              WalletTransferScreen.open(
                                             context,
-                                            MaterialPageRoute(
-                                              builder: (_) =>
-                                                  WalletTransferScreen(
-                                                businessId: a['businessId'],
-                                              ),
-                                            ),
+                                            businessId: a['businessId'],
                                           ),
                                         )
                                       : const Icon(Icons.chevron_left)
@@ -156,13 +152,20 @@ class _MerchantWalletAccountsScreenState
                                                 'مغادرة المطعم وإزالة صلاحياتي'))
                                       ],
                                     ),
-                              onTap: () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                      builder: (_) => AppConfig.isProduction
-                                          ? MerchantPayoutsScreen(
-                                              businessId: a['businessId'])
-                                          : WalletTransferScreen(
-                                              businessId: a['businessId'])))))
+                              onTap: () {
+                                final branchId = a['businessId'] as String;
+                                if (AppConfig.isProduction) {
+                                  Navigator.of(context).push(MaterialPageRoute(
+                                    builder: (_) => MerchantPayoutsScreen(
+                                      businessId: branchId,
+                                    ),
+                                  ));
+                                } else {
+                                  WalletTransferScreen.open(
+                                    context,
+                                    businessId: branchId,
+                                  );
+                                }
+                              }))
                   ]))));
 }

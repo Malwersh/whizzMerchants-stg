@@ -418,9 +418,10 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
           IconButton(
               tooltip: 'محفظة المطعم',
               icon: const Icon(Icons.account_balance_wallet_outlined),
-              onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) =>
-                      WalletTransferScreen(businessId: widget.business.id)))),
+              onPressed: () => WalletTransferScreen.open(
+                context,
+                businessId: widget.business.id,
+              )),
           TextButton(
             onPressed: () => _navigateToLogin(),
             style: TextButton.styleFrom(
