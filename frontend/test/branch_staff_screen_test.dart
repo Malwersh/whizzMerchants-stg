@@ -90,7 +90,7 @@ void main() {
         MaterialApp(home: BranchStaffScreen(businessId: 'b', service: api)));
     await t.pumpAndSettle();
     await t.enterText(
-        find.widgetWithText(TextField, 'هاتف الموظف'), '07811111111');
+        find.widgetWithText(TextField, 'هاتف الموظف'), '٠٧٨١١١١١١١١');
     await t.scrollUntilVisible(
         find.text('اختيار نوع الموظف وإرسال الدعوة'), 200,
         scrollable: find
@@ -120,7 +120,7 @@ void main() {
         MaterialApp(home: BranchStaffScreen(businessId: 'b', service: api)));
     await t.pumpAndSettle();
     await t.enterText(
-        find.widgetWithText(TextField, 'هاتف الموظف'), '07811111111');
+        find.widgetWithText(TextField, 'هاتف الموظف'), '٠٧٨١١١١١١١١');
     await t.scrollUntilVisible(
         find.text('اختيار نوع الموظف وإرسال الدعوة'), 200,
         scrollable: find
@@ -138,7 +138,7 @@ void main() {
     await t.pumpAndSettle();
     expect(api.requests.single['action'], 'invite');
     expect(api.requests.single['businessId'], 'b');
-    expect(api.requests.single['phoneNumber'], '07811111111');
+    expect(api.requests.single['phoneNumber'], '+9647811111111');
     expect(api.requests.single.containsKey('subjectId'), false);
     expect(api.requests.single['requestId'], isNotEmpty);
   });

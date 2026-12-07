@@ -5,8 +5,6 @@
     "confirmationCode",
     "confirmationCodeHint",
     "confirmAccount",
-    "resendCode",
-    "resendCodeIn",
     "backToSignUp",
     "confirmationCodeRequired",
     "confirmationCodeLength",

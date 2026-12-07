@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import '../../widgets/merchant_financial_gate.dart';
 import '../order_reception_settings_page.dart';
 import '../../widgets/merchant_order_attention.dart';
 import '../../widgets/commercial_requests_banner.dart';
@@ -16,7 +15,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../orders_page.dart';
 import '../products_management_screen.dart';
-import '../analytics_page.dart';
 import '../discount_management_page.dart';
 import '../profile_settings_page.dart';
 import '../../models/business.dart';
@@ -166,6 +164,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
     debugPrint('🔄 Tab changed to index: $index - validating session...');
     final sessionNotifier = ref.read(sessionProvider.notifier);
     await sessionNotifier.onAppResumed();
+    if (!mounted) return;
 
     setState(() {
       _selectedIndex = index;
@@ -319,16 +318,6 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
       case 1:
         return ProductsManagementScreen(business: business);
       case 2:
-        final analytics = AnalyticsPage(
-          business: business,
-          orders: _orders,
-          onNavigateToOrders: () => _onNavigate(0),
-          onOrderUpdated: _onOrderUpdated,
-        );
-        return merchantFinancialLockEnabled
-            ? MerchantFinancialGate(branchId: business.id, child: analytics)
-            : analytics;
-      case 3:
         return Localizations.override(
           context: context,
           locale: const Locale('ar'),
@@ -342,7 +331,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
             ),
           ),
         );
-      case 4:
+      case 3:
         return ProfileSettingsPage(
           business: business,
           orders: _orders,
@@ -353,6 +342,10 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
   }
 
   Widget _buildMobileLayout(Business business) {
+    final loc = AppLocalizations.of(context)!;
+    final products = Localizations.localeOf(context).languageCode == 'ar'
+        ? 'المنتجات'
+        : loc.products;
     return Scaffold(
       appBar: TopAppBar(
         businessId: business.id,
@@ -373,7 +366,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
           color: WhizzColors.white,
           border: Border(
             top: BorderSide(
-              color: Theme.of(context).colorScheme.secondary.withOpacity(0.1),
+              color: Theme.of(context).colorScheme.secondary.withValues(alpha: 0.1),
               width: 2,
             ),
           ),
@@ -386,84 +379,20 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
           elevation: 0,
           selectedItemColor: WhizzColors.secondary,
           unselectedItemColor: WhizzColors.grey600,
-          showSelectedLabels: false,
-          showUnselectedLabels: false,
+          selectedFontSize: 12,
+          unselectedFontSize: 12,
           items: [
-            BottomNavigationBarItem(
-              icon: Icon(
-                Icons.shopping_bag_outlined,
-                color: _selectedIndex == 0
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
+            for (final (icon, activeIcon, label) in [
+              (Icons.shopping_bag_outlined, Icons.shopping_bag, loc.orders),
+              (Icons.inventory_2_outlined, Icons.inventory_2, products),
+              (Icons.local_offer_outlined, Icons.local_offer, loc.discounts),
+              (Icons.settings_outlined, Icons.settings, loc.settings),
+            ])
+              BottomNavigationBarItem(
+                icon: Icon(icon),
+                activeIcon: Icon(activeIcon),
+                label: label,
               ),
-              activeIcon: Icon(
-                Icons.shopping_bag_outlined,
-                color: _selectedIndex == 0
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              label: '',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(
-                Icons.inventory_2_outlined,
-                color: _selectedIndex == 1
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              activeIcon: Icon(
-                Icons.inventory_2_outlined,
-                color: _selectedIndex == 1
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              label: '',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(
-                Icons.analytics_outlined,
-                color: _selectedIndex == 2
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              activeIcon: Icon(
-                Icons.analytics_outlined,
-                color: _selectedIndex == 2
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              label: '',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(
-                Icons.local_offer_outlined,
-                color: _selectedIndex == 3
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              activeIcon: Icon(
-                Icons.local_offer_outlined,
-                color: _selectedIndex == 3
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              label: '',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(
-                Icons.settings_outlined,
-                color: _selectedIndex == 4
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              activeIcon: Icon(
-                Icons.settings_outlined,
-                color: _selectedIndex == 4
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              label: '',
-            ),
           ],
         ),
       ),

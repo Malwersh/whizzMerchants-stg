@@ -485,19 +485,9 @@ class _ModernSidebarState extends ConsumerState<ModernSidebar>
 
         _buildMenuItem(
           context: context,
-          icon: Icons.analytics,
-          title: localizations.analytics,
-          onTap: () => _navigateAndClose(2),
-          colorScheme: colorScheme,
-        ),
-
-        const SizedBox(height: GoldenRatio.sm),
-
-        _buildMenuItem(
-          context: context,
           icon: Icons.local_offer,
           title: localizations.discounts,
-          onTap: () => _navigateAndClose(3),
+          onTap: () => _navigateAndClose(2),
           colorScheme: colorScheme,
         ),
 
@@ -507,7 +497,7 @@ class _ModernSidebarState extends ConsumerState<ModernSidebar>
           context: context,
           icon: Icons.settings,
           title: localizations.settings,
-          onTap: () => _navigateAndClose(4),
+          onTap: () => _navigateAndClose(3),
           colorScheme: colorScheme,
         ),
 

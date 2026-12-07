@@ -40,7 +40,6 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
   late TextEditingController _descriptionController;
   late TextEditingController _websiteController;
   late TextEditingController _phoneController;
-  File? _image;
   final ImagePicker _picker = ImagePicker();
 
   final Map<String, String> _typeLabels = {};
@@ -138,7 +137,7 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
                   title: Text(AppLocalizations.of(context)!.chooseFromGallery),
                   onTap: () async {
                     Navigator.pop(context);
-                    await _pickImageFromGallery();
+                    await _pickBusinessImage(ImageSource.gallery);
                   },
                 ),
                 ListTile(
@@ -146,7 +145,7 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
                   title: Text(AppLocalizations.of(context)!.takePhoto),
                   onTap: () async {
                     Navigator.pop(context);
-                    await _pickImageFromCamera();
+                    await _pickBusinessImage(ImageSource.camera);
                   },
                 ),
               ],
@@ -166,89 +165,56 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
     }
   }
 
-  Future<void> _pickImageFromGallery() async {
+  Future<void> _pickBusinessImage(ImageSource source) async {
     try {
-      final pickedFile = await _picker.pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 1920,
-        maxHeight: 1920,
-        imageQuality: 95,
-      );
+      final pickedFile = await _picker.pickImage(source: source);
 
-      if (pickedFile != null) {
-        setState(() {
-          _image = File(pickedFile.path);
-        });
-        await _uploadBusinessPhoto();
+      if (pickedFile != null && mounted) {
+        await _uploadBusinessPhoto(File(pickedFile.path));
       }
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
         final loc = AppLocalizations.of(context)!;
         showAdaptiveSnackBar(
           context: context,
-          message: loc.errorSelectingImage(e.toString()),
+          message: loc.errorPickingImage,
           type: AdaptiveSnackBarType.error,
         );
       }
     }
   }
 
-  Future<void> _pickImageFromCamera() async {
-    try {
-      final pickedFile = await _picker.pickImage(
-        source: ImageSource.camera,
-        maxWidth: 1920,
-        maxHeight: 1920,
-        imageQuality: 95,
-      );
-
-      if (pickedFile != null) {
-        setState(() {
-          _image = File(pickedFile.path);
-        });
-        await _uploadBusinessPhoto();
-      }
-    } catch (e) {
-      if (mounted) {
-        final loc = AppLocalizations.of(context)!;
-        showAdaptiveSnackBar(
-          context: context,
-          message: loc.errorTakingPhoto(e.toString()),
-          type: AdaptiveSnackBarType.error,
-        );
-      }
-    }
-  }
-
-  Future<void> _uploadBusinessPhoto() async {
-    if (_image == null) return;
+  Future<void> _uploadBusinessPhoto(File image) async {
 
     setState(() {
       _isSaving = true;
     });
 
+    var uploaded = false;
+    var saved = false;
     try {
       final selectedBusiness =
           ref.read(businessProvider).value ?? widget.business;
-      final result = await ImageUploadService.uploadBusinessPhoto(_image!,
+      final result = await ImageUploadService.uploadBusinessPhoto(image,
           businessId: selectedBusiness.id);
+      if (!mounted ||
+          ref.read(sessionProvider).businessId != selectedBusiness.id) {
+        return;
+      }
 
-      if (result['success']) {
-        final newImageUrl = result['imageUrl'];
-
-        // Persist the new photo URL on the business profile
-        if (!mounted || ref.read(sessionProvider).businessId != selectedBusiness.id) {
-          return;
-        }
+      if (result['success'] == true) {
+        uploaded = true;
+        final newImageUrl = result['imageUrl'] as String;
         await ApiService().updateBusinessPhoto(selectedBusiness.id, newImageUrl);
-        if (!mounted || ref.read(sessionProvider).businessId != selectedBusiness.id) {
+        saved = true;
+        if (!mounted ||
+            ref.read(sessionProvider).businessId != selectedBusiness.id) {
           return;
         }
 
         // Update the business object with the new photo URL
         setState(() {
           widget.business.businessPhotoUrl = newImageUrl;
-          _isSaving = false;
         });
 
         // Keep the cached session business data in sync: businessProvider is
@@ -263,6 +229,7 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
               .setSessionWithBusinessData(selectedBusiness.id, updatedData);
         }
 
+        if (!mounted) return;
         // Refresh providers so the new photo loads from the backend
         ref.invalidate(businessProvider);
         ref.invalidate(enhancedBusinessProvider);
@@ -277,36 +244,30 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
           );
         }
       } else {
-        setState(() {
-          _isSaving = false;
-          _image = null; // Clear the selected image on failure
-        });
-
-        if (mounted) {
-          final loc = AppLocalizations.of(context)!;
-          showAdaptiveSnackBar(
-            context: context,
-            message: loc.failedToUploadPhoto(result['message'].toString()),
-            type: AdaptiveSnackBarType.error,
-            duration: const Duration(seconds: 3),
-          );
-        }
-      }
-    } catch (e) {
-      setState(() {
-        _isSaving = false;
-        _image = null; // Clear the selected image on error
-      });
-
-      if (mounted) {
-        final loc = AppLocalizations.of(context)!;
         showAdaptiveSnackBar(
           context: context,
-          message: loc.errorUploadingPhoto(e.toString()),
+          message: result['message'] as String? ?? ImageUploadService.uploadError,
           type: AdaptiveSnackBarType.error,
-          duration: const Duration(seconds: 3),
+          duration: const Duration(seconds: 5),
         );
       }
+    } catch (_) {
+      if (mounted) {
+        showAdaptiveSnackBar(
+          context: context,
+          message: switch ((saved, uploaded)) {
+            (true, _) => 'حُفظت الصورة. حدّث الصفحة لعرضها.',
+            (_, true) =>
+              'رُفعت الصورة، لكن تعذّر تأكيد حفظها في بيانات الفرع. حدّث الصفحة.',
+            _ => ImageUploadService.uploadError,
+          },
+          type:
+              saved ? AdaptiveSnackBarType.success : AdaptiveSnackBarType.error,
+          duration: const Duration(seconds: 5),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
     }
   }
 
@@ -457,9 +418,10 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
           IconButton(
               tooltip: 'محفظة المطعم',
               icon: const Icon(Icons.account_balance_wallet_outlined),
-              onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) =>
-                      WalletTransferScreen(businessId: widget.business.id)))),
+              onPressed: () => WalletTransferScreen.open(
+                context,
+                businessId: widget.business.id,
+              )),
           TextButton(
             onPressed: () => _navigateToLogin(),
             style: TextButton.styleFrom(
@@ -711,7 +673,9 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'بيانات النشاط',
+                  Localizations.localeOf(context).languageCode == 'ar'
+                      ? 'بيانات الفرع'
+                      : 'Branch details',
                   style: TextStyle(
                     fontSize:
                         ResponsiveHelper.getResponsiveFontSize(context, 24),

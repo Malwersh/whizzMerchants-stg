@@ -269,6 +269,9 @@ class PersonOnboardingService {
                 'تحقق من ساعات العمل: وقت الإغلاق بعد الفتح والفترات لا تتداخل.',
             'REGISTRATION_CLOSED':
                 'التسجيل غير متاح لهذا النوع أو المنطقة حاليًا. تبقى المسودة محفوظة.',
+            'ADDRESS_SEARCH_UNAVAILABLE': 'تعذّر تحميل نتائج البحث. أعد المحاولة.',
+            'INVALID_ADDRESS_SEARCH': 'تحقّق من اسم العنوان ثم أعد البحث.',
+            'PLACE_NOT_FOUND': 'لم أجد هذا العنوان. اختر نتيجة أخرى.',
             'ASSET_UNAVAILABLE': 'المرفق غير متاح. أعد رفعه ثم حاول مجددًا.',
             'ASSET_SIZE_LIMIT': 'الحد الأقصى للمرفق 3 ميغابايت.',
             'UNSUPPORTED_ASSET_FORMAT':

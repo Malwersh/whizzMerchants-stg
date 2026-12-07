@@ -9,6 +9,28 @@ class AppLocalizationsAr extends AppLocalizations {
   AppLocalizationsAr([String locale = 'ar']) : super(locale);
 
   @override
+  String get merchantAuthWelcome => 'مرحبًا بك';
+
+  @override
+  String get merchantAuthSubtitle => 'ادخل إلى حسابك أو ابدأ بتسجيل نشاطك';
+
+  @override
+  String get merchantAppName => 'تطبيق التاجر';
+
+  @override
+  String get merchantLoginOwner => 'مالك النشاط';
+
+  @override
+  String get merchantLoginEmployee => 'موظف';
+
+  @override
+  String get merchantEmployeeLoginHint =>
+      'سجّل الدخول برقم هاتفك لعرض دعواتك والفروع التي تعمل بها.';
+
+  @override
+  String get merchantCreateEmployeeAccount => 'إنشاء حساب موظف';
+
+  @override
   String get appTitle => 'WIZZ';
 
   @override
@@ -169,11 +191,11 @@ class AppLocalizationsAr extends AppLocalizations {
   String get confirmAccount => 'Confirm Account';
 
   @override
-  String get resendCode => 'Resend Code';
+  String get resendCode => 'إعادة إرسال الرمز';
 
   @override
   String resendCodeIn(Object seconds) {
-    return 'Resend Code in ${seconds}s';
+    return 'إعادة الإرسال بعد $seconds ثانية';
   }
 
   @override
