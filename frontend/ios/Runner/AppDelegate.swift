@@ -14,6 +14,8 @@ import FirebaseMessaging
   private var statementExportChannel: FlutterMethodChannel?
   private var statementExportResult: FlutterResult?
   private var statementExportDirectory: URL?
+  private var mapsChannel: FlutterMethodChannel?
+  private var mapsReady = false
 
 
   override func application(
@@ -30,23 +32,10 @@ import FirebaseMessaging
       else { return nil }
       return parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"' ").union(.whitespaces))
     }.first
-    let mapsReady: Bool
     if let mapsKey = mapsKey, !mapsKey.isEmpty {
       mapsReady = GMSServices.provideAPIKey(mapsKey)
     } else {
       mapsReady = false
-    }
-    if let registrar = registrar(forPlugin: "MerchantMapsConfiguration") {
-      FlutterMethodChannel(
-        name: "com.whizz.merchants/maps",
-        binaryMessenger: registrar.messenger()
-      ).setMethodCallHandler { call, result in
-        if call.method == "isConfigured" {
-          result(mapsReady)
-        } else {
-          result(FlutterMethodNotImplemented)
-        }
-      }
     }
     // Register for remote notifications
     if #available(iOS 10.0, *) {
@@ -92,6 +81,17 @@ import FirebaseMessaging
     // Register plugins (Firebase will be auto-configured by plugin)
     GeneratedPluginRegistrant.register(with: appFlutterEngine)
     if let soundRegistrar = appFlutterEngine.registrar(forPlugin: "NotificationSoundFiles") { NotificationSoundFiles.register(with: soundRegistrar) }
+    mapsChannel = FlutterMethodChannel(
+      name: "com.whizz.merchants/maps",
+      binaryMessenger: appFlutterEngine.binaryMessenger
+    )
+    mapsChannel?.setMethodCallHandler { [weak self] call, result in
+      if call.method == "isConfigured" {
+        result(self?.mapsReady ?? false)
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
     print("✅ Flutter plugins registered")
     
     // Set up Flutter Method Channel for FCM communication
