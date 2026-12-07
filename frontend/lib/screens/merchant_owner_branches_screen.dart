@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/design_system/design_system.dart';
 import '../services/api_service.dart';
+import '../widgets/branch_team_panel.dart';
 import 'auth/auth_surface.dart';
 import 'branch_staff_screen.dart';
 import 'merchant_payouts_screen.dart';
@@ -73,10 +74,13 @@ class _MerchantOwnerBranchesScreenState
       child: Directionality(
         textDirection: TextDirection.rtl,
         child: Scaffold(
-          backgroundColor: WhizzColors.grey50,
+          backgroundColor:
+              Color.alphaBlend(WhizzColors.borderLight, Colors.white),
           appBar: AppBar(
             title:
                 Text(widget.finance ? 'محافظ الفروع' : 'فرق الفروع والدعوات'),
+            centerTitle: true,
+            scrolledUnderElevation: 0,
             actions: [
               IconButton(
                 tooltip: 'تحديث',
@@ -91,12 +95,17 @@ class _MerchantOwnerBranchesScreenState
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.all(20),
               children: [
-                Text('فروعك المعتمدة', style: textTheme.titleLarge),
-                const SizedBox(height: 8),
-                Text(widget.finance
-                    ? 'اختر فرعًا لعرض مستحقاته أو تحويل رصيد محفظته.'
-                    : 'اختر فرعًا لإدارة دعوات الموظفين وصلاحياتهم وأجهزة العمل.'),
-                const SizedBox(height: 16),
+                if (_branches.isNotEmpty && !_loading && !_failed) ...[
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(start: 4),
+                    child: Text('فروعك المعتمدة',
+                        style: textTheme.titleMedium?.copyWith(
+                          color: WhizzColors.secondary,
+                          fontWeight: FontWeight.w700,
+                        )),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 if (_loading)
                   const LinearProgressIndicator()
                 else if (_failed) ...[
@@ -107,7 +116,13 @@ class _MerchantOwnerBranchesScreenState
                     child: const Text('إعادة المحاولة'),
                   ),
                 ] else if (_branches.isEmpty)
-                  const Text('لا توجد فروع معتمدة مرتبطة بحساب المالك.'),
+                  const BranchTeamPanel(
+                    child: BranchTeamHeading(
+                      icon: Icons.storefront_outlined,
+                      title: 'لا توجد فروع معتمدة',
+                      description: 'ستظهر فروعك هنا بعد اعتمادها.',
+                    ),
+                  ),
                 if (!_loading && !_failed)
                   for (final branch in _branches)
                     Card(
@@ -121,8 +136,15 @@ class _MerchantOwnerBranchesScreenState
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           ListTile(
-                            leading: const Icon(Icons.storefront_outlined),
-                            title: Text(branch.name),
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 8),
+                            title: BranchTeamHeading(
+                              icon: Icons.storefront_outlined,
+                              title: branch.name,
+                              description: widget.finance
+                                  ? null
+                                  : 'الموظفون والأجهزة وسجل النشاط',
+                            ),
                             trailing: widget.finance
                                 ? null
                                 : const Icon(Icons.chevron_left),

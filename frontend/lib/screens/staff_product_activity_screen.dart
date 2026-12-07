@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../core/design_system/design_system.dart';
+import '../widgets/branch_team_panel.dart';
 import '../services/person_onboarding_service.dart';
 import 'auth/auth_surface.dart';
 
@@ -88,6 +90,7 @@ class _ActivityState extends State<StaffProductActivityScreen> {
               Text('أدخل معرف المنتج أو الفرع أو الطلب كاملًا دون مسافات.')));
       return;
     }
+    FocusManager.instance.primaryFocus?.unfocus();
     reference = value.isEmpty ? null : value;
     load(reset: true);
   }
@@ -305,26 +308,31 @@ class _ActivityState extends State<StaffProductActivityScreen> {
         'السعر: ${product['price']} د.ع',
       event['result'] == 'SUCCEEDED' ? 'تم التنفيذ' : 'نتيجة غير متاحة',
     ];
-    return Card(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: BranchTeamPanel(
+        padding: EdgeInsets.zero,
         child: ListTile(
-      leading: Icon(discount
-          ? Icons.local_offer_outlined
-          : finance
-              ? Icons.account_balance_wallet_outlined
-              : hours
-                  ? Icons.schedule
-                  : order
-                      ? Icons.receipt_long_outlined
-                      : status
-                          ? Icons.power_settings_new
-                          : event['action'] == 'MENU_PRODUCT_CREATED'
-                              ? Icons.add_circle_outline
-                              : event['action'] == 'MENU_PRODUCT_UPDATED'
-                                  ? Icons.edit_outlined
-                                  : Icons.delete_outline),
-      title: Text(actions[event['action']] ?? 'إجراء غير معروف'),
-      subtitle: Text(details.where((value) => value.isNotEmpty).join('\n')),
-    ));
+          leading: Icon(discount
+              ? Icons.local_offer_outlined
+              : finance
+                  ? Icons.account_balance_wallet_outlined
+                  : hours
+                      ? Icons.schedule
+                      : order
+                          ? Icons.receipt_long_outlined
+                          : status
+                              ? Icons.power_settings_new
+                              : event['action'] == 'MENU_PRODUCT_CREATED'
+                                  ? Icons.add_circle_outline
+                                  : event['action'] == 'MENU_PRODUCT_UPDATED'
+                                      ? Icons.edit_outlined
+                                      : Icons.delete_outline),
+          title: Text(actions[event['action']] ?? 'إجراء غير معروف'),
+          subtitle: Text(details.where((value) => value.isNotEmpty).join('\n')),
+        ),
+      ),
+    );
   }
 
   @override
@@ -332,57 +340,93 @@ class _ActivityState extends State<StaffProductActivityScreen> {
       child: Directionality(
           textDirection: TextDirection.rtl,
           child: Scaffold(
-              appBar: AppBar(title: const Text('سجل نشاط الموظفين')),
+              backgroundColor: const Color(0xFFF2F5F9),
+              appBar: AppBar(
+                centerTitle: true,
+                title: const Text('سجل نشاط الموظفين'),
+              ),
               body: ListView(padding: const EdgeInsets.all(16), children: [
-                const Text(
-                    'يشمل السجل تغييرات المنتجات وحالات الطلبات والاستقبال وساعات العمل، والخصومات والاطلاع المالي وتجهيز التصدير من جلسات الموظفين. بقية الأنشطة غير مشمولة بعد.'),
-                DropdownButtonFormField<String>(
-                  initialValue: selection,
-                  decoration: const InputDecoration(labelText: 'نوع العملية'),
-                  items: actions.entries
-                      .map((entry) => DropdownMenuItem(
-                          value: entry.key, child: Text(entry.value)))
-                      .toList(),
-                  onChanged: busy
-                      ? null
-                      : (value) {
-                          if (value == null || value == selection) return;
-                          setState(() => selection = value);
-                          load(reset: true);
-                        },
+                BranchTeamPanel(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const BranchTeamHeading(
+                        icon: Icons.history,
+                        title: 'بحث في السجل',
+                        description:
+                            'عمليات المنتجات والطلبات وساعات العمل والخصومات والإجراءات المالية المسجّلة للموظفين.',
+                      ),
+                      const SizedBox(height: 14),
+                      DropdownButtonFormField<String>(
+                        initialValue: selection,
+                        isExpanded: true,
+                        decoration: branchTeamInput(label: 'نوع العملية'),
+                        items: actions.entries
+                            .map((entry) => DropdownMenuItem(
+                                value: entry.key,
+                                child: Text(entry.value,
+                                    overflow: TextOverflow.ellipsis)))
+                            .toList(),
+                        onChanged: busy
+                            ? null
+                            : (value) {
+                                if (value == null || value == selection) return;
+                                setState(() => selection = value);
+                                load(reset: true);
+                              },
+                      ),
+                      TextButton.icon(
+                          onPressed: busy ? null : choosePeriod,
+                          icon: const Icon(Icons.date_range),
+                          label: Text(period == null
+                              ? 'اختيار الفترة (UTC)'
+                              : '${day(period!.start)} — ${day(period!.end)} (UTC)')),
+                      if (period != null)
+                        TextButton(
+                            onPressed: busy
+                                ? null
+                                : () {
+                                    setState(() => period = null);
+                                    load(reset: true);
+                                  },
+                            child: const Text('إلغاء الفترة')),
+                      TextField(
+                        controller: referenceInput,
+                        enabled: !busy,
+                        textDirection: TextDirection.ltr,
+                        maxLength: 150,
+                        decoration: branchTeamInput(
+                          label: 'معرف المنتج أو الفرع أو الطلب',
+                          helper: 'استخدم المعرّف الكامل للبحث',
+                          icon: Icons.search,
+                        ).copyWith(counterText: ''),
+                        onSubmitted: busy ? null : (_) => applyReference(),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        alignment: WrapAlignment.spaceBetween,
+                        children: [
+                          FilledButton(
+                            onPressed: busy ? null : applyReference,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: WhizzColors.secondary,
+                              foregroundColor: Colors.white,
+                            ),
+                            child: const Text('تطبيق البحث'),
+                          ),
+                          TextButton.icon(
+                            onPressed: busy ? null : () => load(reset: true),
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('تحديث السجل'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-                TextButton.icon(
-                    onPressed: busy ? null : choosePeriod,
-                    icon: const Icon(Icons.date_range),
-                    label: Text(period == null
-                        ? 'اختيار الفترة (UTC)'
-                        : '${day(period!.start)} — ${day(period!.end)} (UTC)')),
-                if (period != null)
-                  TextButton(
-                      onPressed: busy
-                          ? null
-                          : () {
-                              setState(() => period = null);
-                              load(reset: true);
-                            },
-                      child: const Text('إلغاء الفترة')),
-                TextField(
-                  controller: referenceInput,
-                  enabled: !busy,
-                  textDirection: TextDirection.ltr,
-                  maxLength: 150,
-                  decoration: const InputDecoration(
-                      labelText: 'معرف المنتج أو الفرع أو الطلب',
-                      helperText:
-                          'بحث بالمعرف الكامل؛ ليس باسم المنتج أو الموظف'),
-                  onSubmitted: busy ? null : (_) => applyReference(),
-                ),
-                TextButton(
-                    onPressed: busy ? null : applyReference,
-                    child: const Text('تطبيق البحث')),
-                TextButton(
-                    onPressed: busy ? null : () => load(reset: true),
-                    child: const Text('تحديث السجل')),
+                const SizedBox(height: 14),
                 if (busy) const LinearProgressIndicator(),
                 if (error != null)
                   Text(error!,
@@ -393,7 +437,12 @@ class _ActivityState extends State<StaffProductActivityScreen> {
                     error == null &&
                     events.isEmpty &&
                     cursor == null)
-                  const Text('لا توجد عمليات مسجلة.'),
+                  const BranchTeamPanel(
+                    child: BranchTeamHeading(
+                      icon: Icons.manage_search,
+                      title: 'لا توجد عمليات مسجلة.',
+                    ),
+                  ),
                 for (final event in events) eventCard(event),
                 if (cursor != null)
                   TextButton(

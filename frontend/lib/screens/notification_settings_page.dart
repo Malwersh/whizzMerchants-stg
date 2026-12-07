@@ -154,7 +154,6 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
                         ),
                       ),
                     _panel(
-                      background: WhizzColors.secondary,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
@@ -164,9 +163,8 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
                                 : Icons.notifications_none_outlined,
                             title: 'إذن الإشعارات',
                             description: status,
-                            onDark: true,
                           ),
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 12),
                           Wrap(
                             spacing: 8,
                             runSpacing: 8,
@@ -178,18 +176,14 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
                                   style: FilledButton.styleFrom(
                                     backgroundColor: WhizzColors.primary,
                                     foregroundColor: WhizzColors.secondary,
-                                    disabledBackgroundColor: Colors.white24,
-                                    disabledForegroundColor: Colors.white70,
                                   ),
                                   child: const Text('السماح بالإشعارات'),
                                 ),
                               FilledButton.tonalIcon(
                                 onPressed: _busy ? null : _openSettings,
                                 style: FilledButton.styleFrom(
-                                  backgroundColor: Colors.white,
+                                  backgroundColor: WhizzColors.borderLight,
                                   foregroundColor: WhizzColors.secondary,
-                                  disabledBackgroundColor: Colors.white24,
-                                  disabledForegroundColor: Colors.white70,
                                 ),
                                 icon: const Icon(Icons.settings_outlined),
                                 label: const Text('فتح إعدادات الهاتف'),
@@ -278,24 +272,29 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
                     ),
                     const SizedBox(height: 12),
                     _panel(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
                       child: const Column(
                         children: [
-                          _NotificationRow(
+                          _NotificationCategory(
                             icon: Icons.shopping_bag_outlined,
                             title: 'الطلبات',
-                            description: 'الطلبات الجديدة وتحديثات حالتها.',
+                            summary: 'وصول الطلبات الجديدة',
+                            details:
+                                'يرتبط وصول إشعار الطلب الجديد بإعدادات الفرع والأجهزة المخوّلة. مفتاح الصوت هنا يتحكم بتنبيه الطلب الجديد داخل التطبيق، وتبقى التنبيهات المرئية عند كتمه.',
                           ),
-                          SizedBox(height: 16),
-                          _NotificationRow(
+                          _NotificationCategory(
                             icon: Icons.handshake_outlined,
                             title: 'المشاركات التجارية',
-                            description: 'طلبات الموافقة على تمويل الخصومات.',
+                            summary: 'الاتفاقيات وعروض التمويل',
+                            details:
+                                'تشمل الاتفاقية التجارية الواردة من الإدارة وطلبات المشاركة في تمويل خصم أو عرض توصيل. تظهر الطلبات للمخوّلين بمراجعتها في الفرع المعني.',
                           ),
-                          SizedBox(height: 16),
-                          _NotificationRow(
+                          _NotificationCategory(
                             icon: Icons.account_balance_wallet_outlined,
-                            title: 'المحفظة',
-                            description: 'التحديثات المالية المرتبطة بحسابك.',
+                            title: 'المحفظة والمستحقات',
+                            summary: 'حالة الصرف والتحديثات المالية',
+                            details:
+                                'تصل تحديثات طلبات الصرف والمراجعات المالية إلى الجهاز الذي فُعّلت عليه التنبيهات المالية. تُعرض التفاصيل والمبالغ داخل التطبيق بعد التحقق.',
                           ),
                         ],
                       ),
@@ -312,12 +311,11 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
 
   Widget _panel({
     required Widget child,
-    Color background = Colors.white,
     EdgeInsetsGeometry padding = const EdgeInsets.all(16),
   }) =>
       DecoratedBox(
         decoration: BoxDecoration(
-          color: background,
+          color: Colors.white,
           borderRadius: AppDimensions.borderRadiusXLValue,
           boxShadow: [
             BoxShadow(
@@ -336,45 +334,43 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
       );
 }
 
-TextStyle? _notificationTitle(BuildContext context, {bool onDark = false}) =>
+TextStyle? _notificationTitle(BuildContext context) =>
     Theme.of(context).textTheme.titleMedium?.copyWith(
-          color: onDark ? Colors.white : WhizzColors.secondary,
+          color: WhizzColors.secondary,
           fontWeight: FontWeight.w700,
         );
 
 TextStyle? _notificationDescription(BuildContext context,
         {bool onDark = false}) =>
     Theme.of(context).textTheme.bodyMedium?.copyWith(
-          color: onDark ? Colors.white : Colors.black54,
+          color: Colors.black54,
         );
 
 class _NotificationRow extends StatelessWidget {
   final IconData icon;
   final String title;
   final String description;
-  final bool onDark;
 
   const _NotificationRow({
     required this.icon,
     required this.title,
     required this.description,
-    this.onDark = false,
   });
 
   @override
   Widget build(BuildContext context) => Row(
         children: [
-          _NotificationIcon(icon, onDark: onDark),
+          _NotificationIcon(icon),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: _notificationTitle(context, onDark: onDark)),
+                Text(title, style: _notificationTitle(context)),
                 const SizedBox(height: 3),
                 Text(
                   description,
-                  style: _notificationDescription(context, onDark: onDark),
+                  style: _notificationDescription(context),
                 ),
               ],
             ),
@@ -385,18 +381,55 @@ class _NotificationRow extends StatelessWidget {
 
 class _NotificationIcon extends StatelessWidget {
   final IconData icon;
-  final bool onDark;
 
-  const _NotificationIcon(this.icon, {this.onDark = false});
+  const _NotificationIcon(this.icon);
 
   @override
   Widget build(BuildContext context) => Container(
         width: 44,
         height: 44,
         decoration: BoxDecoration(
-          color: onDark ? WhizzColors.primary : WhizzColors.borderPrimary,
+          color: WhizzColors.borderPrimary,
           borderRadius: AppDimensions.borderRadiusMDValue,
         ),
         child: Icon(icon, color: WhizzColors.secondary, size: 22),
+      );
+}
+
+class _NotificationCategory extends StatelessWidget {
+  const _NotificationCategory({
+    required this.icon,
+    required this.title,
+    required this.summary,
+    required this.details,
+  });
+
+  final IconData icon;
+  final String title;
+  final String summary;
+  final String details;
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+        leading: _NotificationIcon(icon),
+        tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+        shape: const Border(),
+        collapsedShape: const Border(),
+        title: Text(title, style: _notificationTitle(context)),
+        subtitle: Text(summary, style: _notificationDescription(context)),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: WhizzColors.borderLight,
+              borderRadius: AppDimensions.borderRadiusMDValue,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(details, style: _notificationDescription(context)),
+            ),
+          ),
+        ],
       );
 }

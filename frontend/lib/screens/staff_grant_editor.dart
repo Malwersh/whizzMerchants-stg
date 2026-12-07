@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../core/design_system/design_system.dart';
+import '../widgets/branch_team_panel.dart';
+import 'auth/auth_surface.dart';
+
 /// Selects a complete centrally managed job type. The server builds its snapshot.
 class StaffGrantEditor extends StatefulWidget {
   final Map<String, dynamic> policy;
@@ -52,59 +56,99 @@ class _StaffGrantEditorState extends State<StaffGrantEditor> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: const Text('اختيار نوع الموظف'),
-        content: SizedBox(
-            width: 480,
-            child: SingleChildScrollView(
-                child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  const Text(
-                      'اختر نوع الموظف لهذا الفرع. يحصل الموظف على حزمة عمل النوع كاملة، دون تحديد كل إجراء على حدة.'),
-                  DropdownButtonFormField<String>(
-                      initialValue: roleId,
-                      isExpanded: true,
-                      decoration:
-                          const InputDecoration(labelText: 'نوع الموظف'),
-                      items: roles
-                          .map((r) => DropdownMenuItem<String>(
-                              value: r['id'] as String,
-                              child: Text(r['nameAr'] as String)))
-                          .toList(),
-                      onChanged: (v) => setState(() => roleId = v)),
-                  if (roles.isEmpty)
-                    const Text(
-                        'لا توجد أنواع موظفين متاحة. أعد المحاولة بعد تجهيزها من المنصة.'),
-                  if (selected != null) ...[
-                    const SizedBox(height: 12),
-                    Text((selected!['description'] as String?)
-                                ?.trim()
-                                .isNotEmpty ==
-                            true
-                        ? selected!['description'] as String
-                        : 'صلاحيات هذا النوع تحددها المنصة المركزية.'),
-                    if (!ready(selected!))
-                      const Text(
-                          'هذا النوع غير جاهز للتعيين حاليًا. تحتاج حزمة عمله إلى تجهيز أو إتاحة من المنصة.'),
-                  ],
-                  if (widget.initialGrant != null)
-                    const Text(
-                        'الحفظ يعيد تعيين حزمة النوع الحالية كاملة وقد يضيف أو يسحب صلاحيات مقارنة بالتعيين السابق، وينهي جلسة الموظف السابقة. تعديل القالب وحده لا يغير تعيينًا قائمًا.'),
-                ]))),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('إلغاء')),
-          FilledButton(
-              onPressed: selected == null || !ready(selected!)
-                  ? null
-                  : () => Navigator.pop(context, <String, dynamic>{
-                        'roleId': roleId,
-                        'expectedPolicyVersion': widget.policy['version']
-                      }),
-              child: const Text('اعتماد النوع')),
-        ],
-      );
+  Widget build(BuildContext context) {
+    final role = selected;
+    final description = role?['description']?.toString().trim();
+    return Material(
+      color: Colors.transparent,
+      child: AuthSurface(
+        child: Directionality(
+          textDirection: TextDirection.rtl,
+          child: SafeArea(
+            top: false,
+            minimum: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const BranchTeamHeading(
+                          icon: Icons.badge_outlined,
+                          title: 'اختيار نوع الموظف',
+                          description:
+                              'يُمنح الموظف صلاحيات النوع المحددة في المنصة المركزية.',
+                        ),
+                        const SizedBox(height: 16),
+                        if (roles.isEmpty)
+                          const Text('لا توجد أنواع موظفين متاحة لهذا الفرع.')
+                        else
+                          DropdownButtonFormField<String>(
+                            initialValue: roleId,
+                            isExpanded: true,
+                            decoration: branchTeamInput(label: 'نوع الموظف'),
+                            items: roles
+                                .map((entry) => DropdownMenuItem<String>(
+                                      value: entry['id'] as String,
+                                      child: Text(entry['nameAr'] as String,
+                                          overflow: TextOverflow.ellipsis),
+                                    ))
+                                .toList(),
+                            onChanged: (value) =>
+                                setState(() => roleId = value),
+                          ),
+                        if (role != null) ...[
+                          const SizedBox(height: 12),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: WhizzColors.borderLight,
+                              borderRadius: AppDimensions.borderRadiusMDValue,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Text(
+                                ready(role)
+                                    ? description == null || description.isEmpty
+                                        ? 'هذا النوع متاح للتعيين.'
+                                        : description
+                                    : 'هذا النوع غير جاهز للتعيين. تحتاج صلاحياته إلى تجهيز في المنصة.',
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (widget.initialGrant != null) ...[
+                          const SizedBox(height: 12),
+                          const Text(
+                              'عند الحفظ تُطبّق صلاحيات النوع الحالي وتُنهى جلسة الموظف السابقة.'),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48)),
+                  onPressed: role == null || !ready(role)
+                      ? null
+                      : () => Navigator.pop(context, <String, dynamic>{
+                            'roleId': roleId,
+                            'expectedPolicyVersion': widget.policy['version'],
+                          }),
+                  child: const Text('اعتماد النوع'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('إلغاء'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
