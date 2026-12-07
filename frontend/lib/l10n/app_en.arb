@@ -1,5 +1,12 @@
 {
   "@@locale": "en",
+  "merchantAuthWelcome": "Welcome",
+  "merchantAuthSubtitle": "Sign in to your account or start registering your business",
+  "merchantAppName": "Merchant App",
+  "merchantLoginOwner": "Business owner",
+  "merchantLoginEmployee": "Employee",
+  "merchantEmployeeLoginHint": "Sign in with your phone number to see your invitations and branches.",
+  "merchantCreateEmployeeAccount": "Create an employee account",
   "appTitle": "WIZZ",
   "welcome": "Welcome",
   "login": "Login",

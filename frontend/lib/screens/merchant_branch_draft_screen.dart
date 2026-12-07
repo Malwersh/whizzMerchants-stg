@@ -1,13 +1,15 @@
 import '../config/app_config.dart';
+import '../core/design_system/design_system.dart';
 import '../widgets/iraqi_phone_field.dart';
 import '../services/app_auth_service.dart';
 import '../services/merchant_places_service.dart';
 import 'merchant_location_picker_screen.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
-import 'package:geolocator/geolocator.dart';
+import '../services/merchant_image_preparation.dart';
 import '../services/onboarding_config_service.dart';
 import '../services/person_onboarding_service.dart';
 
@@ -24,14 +26,14 @@ class MerchantBranchDraftScreen extends StatefulWidget {
 
 class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
   final _form = GlobalKey<FormState>();
+  static const _background = Color(0xFFF4F6FA);
   late final _api = widget.service ?? PersonOnboardingService();
   late final _configService = widget.configService ?? OnboardingConfigService();
   final _name = TextEditingController(),
       _address = TextEditingController(),
       _phone = TextEditingController(),
-      _description = TextEditingController(),
-      _latitude = TextEditingController(),
-      _longitude = TextEditingController();
+      _description = TextEditingController();
+  MerchantLocation? _location;
   Map<String, dynamic>? _draft;
   OnboardingConfig? _config;
   List<Map<String, dynamic>>? _regions;
@@ -55,8 +57,14 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
     _address.text = d['address'] ?? '';
     _phone.text = d['contactPhone'] ?? '';
     _description.text = d['description'] ?? '';
-    _latitude.text = d['latitude']?.toString() ?? '';
-    _longitude.text = d['longitude']?.toString() ?? '';
+    final latitude = _coordinate(d['latitude']?.toString() ?? '');
+    final longitude = _coordinate(d['longitude']?.toString() ?? '');
+    if (latitude != null &&
+        longitude != null &&
+        latitude.abs() <= 90 &&
+        longitude.abs() <= 180) {
+      _location = MerchantLocation(latitude, longitude);
+    }
     _type = d['businessTypeId'];
     _path.addAll(List<String>.from(d['regionPath'] ?? []));
     _hours = d['openingHours'] is List
@@ -73,14 +81,7 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
 
   @override
   void dispose() {
-    for (final c in [
-      _name,
-      _address,
-      _phone,
-      _description,
-      _latitude,
-      _longitude
-    ]) {
+    for (final c in [_name, _address, _phone, _description]) {
       c.dispose();
     }
     super.dispose();
@@ -138,6 +139,7 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
   Future<void> _perform(Future<void> Function() task,
       {bool showError = false}) async {
     if (_busy) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _busy = true;
       _error = null;
@@ -146,11 +148,13 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
       await task();
     } catch (e) {
       if (mounted) {
-        final message = e.toString().replaceFirst('Exception: ', '');
+        final message = e is FormatException
+            ? e.message
+            : e.toString().replaceFirst('Exception: ', '');
         setState(() => _error = message);
         if (showError) {
-          ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(message)));
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(message)));
         }
       }
     } finally {
@@ -185,8 +189,8 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
       'description': _description.text.trim(),
       'regionPath': List<String>.from(_path),
       'openingHours': _hours,
-      'latitude': _coordinate(_latitude.text),
-      'longitude': _coordinate(_longitude.text),
+      'latitude': _location?.latitude,
+      'longitude': _location?.longitude,
       'registrationCertificateAssetId':
           _draft?['registrationCertificateAssetId'],
       'businessPhotoAssetId': _draft?['businessPhotoAssetId']
@@ -196,29 +200,253 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
     return saved;
   }
 
-  Future<bool> _confirm(String title, String text, String accept) async {
+  Future<bool> _confirmDraftUpdate() async {
     if (!mounted) return false;
-    return await showDialog<bool>(
-            context: context,
-            builder: (dialog) => AlertDialog(
-                    title: Text(title),
-                    content: SingleChildScrollView(child: Text(text)),
-                    actions: [
-                      TextButton(
-                          onPressed: () => Navigator.pop(dialog, false),
-                          child: const Text('إلغاء')),
-                      FilledButton(
-                          onPressed: () => Navigator.pop(dialog, true),
-                          child: Text(accept))
-                    ])) ??
+    return await showModalBottomSheet<bool>(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          showDragHandle: true,
+          backgroundColor: WhizzColors.surface,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(AppDimensions.borderRadiusXL),
+            ),
+          ),
+          builder: (sheetContext) {
+            final textTheme = Theme.of(sheetContext).textTheme;
+            return Directionality(
+              textDirection: TextDirection.rtl,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(
+                        AppSpacing.lg,
+                        AppSpacing.xs,
+                        AppSpacing.lg,
+                        AppSpacing.lg,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'تحديث المسودة قبل التقديم',
+                            style: textTheme.titleLarge?.copyWith(
+                              color: WhizzColors.secondary,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.sm),
+                          Text(
+                            'تغيّرت إعدادات التسجيل منذ حفظ المسودة. بيانات فرعك محفوظة. حدّث المسودة لتراجع الاتفاقية الحالية قبل التقديم.',
+                            style: textTheme.bodyLarge?.copyWith(
+                              color: WhizzColors.onSurfaceVariant,
+                              height: 1.55,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  _sheetActions(
+                    sheetContext,
+                    'تحديث ومراجعة الاتفاقية',
+                    cancelLabel: 'رجوع',
+                  ),
+                ],
+              ),
+            );
+          },
+        ) ??
+        false;
+  }
+
+  Widget _sheetActions(
+    BuildContext sheetContext,
+    String action, {
+    required String cancelLabel,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Divider(height: 1, color: WhizzColors.borderPrimary),
+        SafeArea(
+          top: false,
+          minimum: const EdgeInsets.all(AppSpacing.md),
+          child: Row(
+            children: [
+              Expanded(
+                flex: 3,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: WhizzColors.primary,
+                    foregroundColor: WhizzColors.secondary,
+                    minimumSize: const Size(0, 52),
+                    shape: const StadiumBorder(),
+                  ),
+                  onPressed: () => Navigator.pop(sheetContext, true),
+                  child: Text(action, textAlign: TextAlign.center),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: WhizzColors.secondary,
+                    minimumSize: const Size(0, 52),
+                  ),
+                  onPressed: () => Navigator.pop(sheetContext, false),
+                  child: Text(cancelLabel, textAlign: TextAlign.center),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  List<TextSpan> _partnershipParagraphs(String terms, TextStyle? headingStyle) {
+    final versionLine = RegExp(r'^(?:الإصدار|إصدار الاتفاقية)\s*[:：]\s*\S');
+    final heading = RegExp(r'^[0-9٠-٩۰-۹]{1,3}[.)–-]\s+\S');
+    final lines = terms.trim().split(RegExp(r'\r?\n'));
+    final introduction =
+        lines.indexed.where((entry) => entry.$2.trim().isNotEmpty).take(2);
+    for (final (index, line) in introduction) {
+      if (versionLine.hasMatch(line.trim())) {
+        lines.removeAt(index);
+        break;
+      }
+    }
+
+    return [
+      for (final (index, line) in lines.indexed)
+        TextSpan(
+          text: index == lines.length - 1 ? line : '$line\n',
+          style: heading.hasMatch(line.trimLeft()) ? headingStyle : null,
+        ),
+    ];
+  }
+
+  Future<bool> _confirmPartnership(String terms) async {
+    if (!mounted) return false;
+    return await showModalBottomSheet<bool>(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          backgroundColor: Colors.transparent,
+          enableDrag: false,
+          builder: (sheetContext) {
+            final textTheme = Theme.of(sheetContext).textTheme;
+            return Directionality(
+              textDirection: TextDirection.rtl,
+              child: DraggableScrollableSheet(
+                expand: false,
+                initialChildSize: 0.76,
+                minChildSize: 0.48,
+                maxChildSize: 0.95,
+                builder: (context, scrollController) => Material(
+                  color: WhizzColors.surface,
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(AppDimensions.borderRadiusXL),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: SingleChildScrollView(
+                          controller: scrollController,
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: const EdgeInsets.fromLTRB(
+                            AppSpacing.lg,
+                            AppSpacing.sm,
+                            AppSpacing.lg,
+                            AppSpacing.lg,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Center(
+                                child: Container(
+                                  width: 40,
+                                  height: 4,
+                                  decoration: BoxDecoration(
+                                    color: WhizzColors.borderPrimary,
+                                    borderRadius: BorderRadius.circular(2),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: AppSpacing.md),
+                              Center(
+                                child: Image.asset(
+                                  'assets/images/wizz-wordmark-blue.png',
+                                  width: 108,
+                                  height: 40,
+                                  fit: BoxFit.contain,
+                                  excludeFromSemantics: true,
+                                ),
+                              ),
+                              const SizedBox(height: AppSpacing.xs),
+                              Text(
+                                'شركة الانطلاق الخاطف',
+                                textAlign: TextAlign.center,
+                                style: AppTypography.titleSmall.copyWith(
+                                  color: WhizzColors.secondary,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: AppSpacing.md),
+                              Text(
+                                'اتفاقية الشراكة',
+                                textAlign: TextAlign.center,
+                                style: textTheme.headlineSmall?.copyWith(
+                                  color: WhizzColors.secondary,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: AppSpacing.md),
+                              Text.rich(
+                                TextSpan(
+                                  children: _partnershipParagraphs(
+                                    terms,
+                                    textTheme.titleMedium?.copyWith(
+                                      color: WhizzColors.secondary,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                style: textTheme.bodyLarge?.copyWith(
+                                  color: WhizzColors.secondary,
+                                  height: 1.6,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      _sheetActions(
+                        sheetContext,
+                        'أوافق وأقدّم للمراجعة',
+                        cancelLabel: 'إلغاء',
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ) ??
         false;
   }
 
   Future<void> _submit() async {
     await _perform(() async {
       if (_path.length != 4 ||
-          _coordinate(_latitude.text) == null ||
-          _coordinate(_longitude.text) == null ||
+          _location == null ||
           _address.text.trim().isEmpty ||
           _hours.every((r) => r['closed'] == true))
         throw Exception(
@@ -227,11 +455,7 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
       var config =
           await _api.call('branch-drafts/config?draftId=${draft['draftId']}');
       if (config['updateAvailable'] == true) {
-        final yes = await _confirm(
-            'تحديث متطلبات التقديم',
-            'توجد نسخة أحدث لإعدادات التسجيل والاتفاقية. ستُحفظ بيانات المسودة، ثم يعرض نص الاتفاقية قبل التقديم.',
-            'تحديث المسودة');
-        if (!yes) return;
+        if (!await _confirmDraftUpdate()) return;
         final response = await _api.call('branch-drafts/rebase', body: {
           'draftId': draft['draftId'],
           'baseVersion': draft['version'],
@@ -245,8 +469,9 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
       if (config['partnershipReady'] != true)
         throw Exception(
             'اتفاقية الشراكة غير جاهزة حاليًا. حُفظت مسودتك لتكمل التقديم لاحقًا.');
-      if (!await _confirm('اتفاقية الشراكة',
-          config['agreementTextAr'] as String, 'أوافق وأقدّم للمراجعة')) return;
+      if (!await _confirmPartnership(config['agreementTextAr'] as String)) {
+        return;
+      }
       await _api.call('branch-drafts/submit', body: {
         'draftId': draft['draftId'],
         'baseVersion': draft['version'],
@@ -259,33 +484,37 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
   Future<void> _upload(String kind) async {
     await _perform(() async {
       if (!_form.currentState!.validate()) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('أكمل الحقول المطلوبة قبل إرفاق صورة.')));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('أكمل الحقول المطلوبة قبل إرفاق صورة.')));
         return;
       }
-      final selected = await ImagePicker().pickImage(
-          source: ImageSource.gallery,
-          imageQuality: 85,
-          maxWidth: 2000,
-          maxHeight: 2000);
+      final XFile? selected;
+      try {
+        selected = await ImagePicker().pickImage(source: ImageSource.gallery);
+      } on PlatformException {
+        throw const FormatException(
+            'تعذّر فتح مكتبة الصور. تحقق من إذن الوصول إلى الصور في إعدادات الهاتف.');
+      }
       if (selected == null || !mounted) return;
-      final bytes = await selected.readAsBytes();
-      if (bytes.length > 3 * 1024 * 1024)
-        throw Exception('الحد الأقصى للمرفق 3 ميغابايت.');
-      final png = bytes.length > 8 && bytes[0] == 137 && bytes[1] == 80;
-      final jpeg = bytes.length > 3 && bytes[0] == 255 && bytes[1] == 216;
-      if (!png && !jpeg) throw Exception('اختر صورة JPEG أو PNG.');
+      final image = await MerchantImagePreparation.fromFile(selected);
+      if (!mounted) return;
       final draft = await _persist();
       if (!mounted) return;
       final result = await _api.call('branch-assets', body: {
         'draftId': draft['draftId'],
         'assetId': const Uuid().v4(),
         'kind': kind,
-        'contentType': png ? 'image/png' : 'image/jpeg',
-        'base64Data': base64Encode(bytes)
+        'contentType': image.contentType,
+        'base64Data': base64Encode(image.bytes)
       });
-      if (mounted)
-        setState(() => _draft = Map<String, dynamic>.from(result['draft']));
+      if (!mounted) return;
+      setState(() => _draft = Map<String, dynamic>.from(result['draft']));
+      final message = kind == 'REGISTRATION_CERTIFICATE'
+          ? 'تم إرفاق صورة شهادة التسجيل.'
+          : 'تم إرفاق صورة النشاط.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
     }, showError: true);
   }
 
@@ -308,94 +537,92 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
     });
   }
 
-  Widget _asset(String field, String kind, String label) {
+  Widget _asset(String field, String kind, String label, IconData icon) {
     final id = _draft?[field];
-    return Card(
-        child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(label,
-                      style: const TextStyle(fontWeight: FontWeight.bold)),
-                  const Text('JPEG أو PNG، حتى 3 ميغابايت'),
-                  if (id != null)
-                    TextButton(
-                        onPressed: _busy ? null : () => _preview(id as String),
-                        child: const Text('عرض المرفق')),
-                  if (_editable)
-                    Wrap(children: [
-                      TextButton(
-                          onPressed: _busy ? null : () => _upload(kind),
-                          child: Text(
-                              id == null ? 'إرفاق صورة' : 'استبدال المرفق')),
-                      if (id != null)
-                        TextButton(
-                            onPressed: _busy
-                                ? null
-                                : () => _perform(() async {
-                                      final previous = _draft;
-                                      setState(() =>
-                                          _draft = {..._draft!, field: null});
-                                      try {
-                                        await _persist();
-                                      } catch (_) {
-                                        if (mounted)
-                                          setState(() => _draft = previous);
-                                        rethrow;
-                                      }
-                                    }),
-                            child: const Text('إزالة المرفق'))
-                    ])
-                ])));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: AppSpacing.xs,
+      children: [
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(icon, color: WhizzColors.secondary),
+          title: Text(label),
+          subtitle: const Text(
+              'اختر صورة حتى ١٥ ميغابايت. تُصغَّر تلقائيًا عند الرفع.'),
+        ),
+        if (id != null || _editable)
+          Wrap(
+            spacing: AppSpacing.xs,
+            runSpacing: AppSpacing.xs,
+            children: [
+              if (id != null)
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : () => _preview(id as String),
+                  icon: const Icon(Icons.visibility_outlined, size: 18),
+                  label: const Text('عرض المرفق'),
+                ),
+              if (_editable)
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : () => _upload(kind),
+                  icon:
+                      const Icon(Icons.add_photo_alternate_outlined, size: 18),
+                  label: Text(id == null ? 'إرفاق صورة' : 'استبدال المرفق'),
+                ),
+              if (_editable && id != null)
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _perform(() async {
+                            final previous = _draft;
+                            setState(() => _draft = {..._draft!, field: null});
+                            try {
+                              await _persist();
+                            } catch (_) {
+                              if (mounted) setState(() => _draft = previous);
+                              rethrow;
+                            }
+                          }),
+                  child: const Text('إزالة المرفق'),
+                ),
+            ],
+          ),
+      ],
+    );
   }
 
   Future<void> _map() async {
-    final lat = _coordinate(_latitude.text), lng = _coordinate(_longitude.text);
+    FocusManager.instance.primaryFocus?.unfocus();
     final selected = await Navigator.push<MerchantLocation>(
-        context,
-        MaterialPageRoute(
-            builder: (_) => MerchantLocationPickerScreen(
-                initial: lat != null && lng != null
-                    ? MerchantLocation(lat, lng)
-                    : null)));
-    if (selected != null && mounted)
-      setState(() {
-        _latitude.text = selected.latitude.toStringAsFixed(7);
-        _longitude.text = selected.longitude.toStringAsFixed(7);
-        if (_address.text.trim().isEmpty && selected.address != null)
-          _address.text = selected.address!;
-      });
+      context,
+      MaterialPageRoute(
+        builder: (_) => MerchantLocationPickerScreen(initial: _location),
+      ),
+    );
+    if (selected == null || !mounted) return;
+    setState(() {
+      _location = selected;
+      if (_address.text.trim().isEmpty && selected.address != null) {
+        _address.text = selected.address!;
+      }
+    });
   }
 
   Future<void> _gps() async {
     await _perform(() async {
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied)
-        permission = await Geolocator.requestPermission();
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever)
-        throw Exception('اسمح بالوصول إلى الموقع أو حدد النقطة على الخريطة.');
-      final p = await Geolocator.getCurrentPosition(
-              locationSettings:
-                  const LocationSettings(accuracy: LocationAccuracy.high))
-          .timeout(const Duration(seconds: 20));
-      if (mounted)
-        setState(() {
-          _latitude.text = p.latitude.toStringAsFixed(7);
-          _longitude.text = p.longitude.toStringAsFixed(7);
-        });
-    });
+      final location = await MerchantLocation.currentDevice();
+      if (mounted) setState(() => _location = location);
+    }, showError: true);
   }
 
   Future<void> _time(int day, String field) async {
+    FocusManager.instance.primaryFocus?.unfocus();
     final periods = List<Map<String, dynamic>>.from(_hours[day]['periods']);
     final current = (periods.first[field] as String).split(':');
     final time = await showTimePicker(
         context: context,
         initialTime: TimeOfDay(
             hour: int.parse(current[0]), minute: int.parse(current[1])));
-    if (time != null)
+    if (time != null && mounted)
       setState(() {
         periods.first[field] =
             '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
@@ -403,259 +630,435 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
       });
   }
 
-  Widget _field(TextEditingController c, String label,
-          {bool required = false, int lines = 1, TextInputType? keyboard}) =>
-      Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: TextFormField(
-              controller: c,
-              enabled: _editable && !_busy,
-              keyboardType: keyboard,
-              maxLines: lines,
-              decoration: InputDecoration(
-                  labelText: label, border: const OutlineInputBorder()),
-              validator: required
-                  ? ((v) =>
-                      v == null || v.trim().isEmpty ? 'هذا الحقل مطلوب' : null)
-                  : null));
-  @override
-  Widget build(BuildContext context) => Directionality(
-      textDirection: TextDirection.rtl,
-      child: Scaffold(
-          appBar: AppBar(
-              title:
-                  Text(_editable ? 'إعداد النشاط والفرع' : 'حالة طلب النشاط')),
-          body: SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
-              child: Form(
-                  key: _form,
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget _field(
+    TextEditingController controller,
+    String label, {
+    bool required = false,
+    int lines = 1,
+  }) =>
+      TextFormField(
+        controller: controller,
+        enabled: _editable && !_busy,
+        maxLines: lines,
+        textInputAction:
+            lines == 1 ? TextInputAction.next : TextInputAction.newline,
+        onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+        decoration: InputDecoration(labelText: label),
+        validator: required
+            ? (value) =>
+                value == null || value.trim().isEmpty ? 'هذا الحقل مطلوب' : null
+            : null,
+      );
+
+  Widget _section(IconData icon, String title, List<Widget> children) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: WhizzColors.surface,
+        borderRadius: AppDimensions.borderRadiusXLValue,
+        border: Border.all(color: WhizzColors.borderPrimary),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: AppSpacing.sm,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(AppSpacing.xs),
+                  decoration: BoxDecoration(
+                    color: _background,
+                    borderRadius: AppDimensions.borderRadiusMDValue,
+                  ),
+                  child: Icon(icon, color: WhizzColors.secondary, size: 20),
+                ),
+                const SizedBox(width: AppSpacing.xs),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      color: WhizzColors.secondary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _brandField() => DropdownButtonFormField<String>(
+        initialValue: _selectedBrand ?? '',
+        isExpanded: true,
+        decoration: const InputDecoration(labelText: 'العلامة التجارية'),
+        items: [
+          const DropdownMenuItem(
+            value: '',
+            child: Text('إنشاء علامة جديدة'),
+          ),
+          ..._brands.map(
+            (brand) => DropdownMenuItem(
+              value: brand['brandId'] as String,
+              child: Text('فرع جديد — ${brand['name']}',
+                  overflow: TextOverflow.ellipsis),
+            ),
+          ),
+        ],
+        onChanged: _busy
+            ? null
+            : (value) =>
+                setState(() => _selectedBrand = value == '' ? null : value),
+      );
+
+  Widget _regionField(int level) {
+    final labels = ['البلد', 'المحافظة', 'القضاء', 'الناحية'];
+    final options = _regions!
+        .where(
+          (region) =>
+              region['level'] == level &&
+              (level == 0 ||
+                  (_path.length >= level &&
+                      region['parentId'] == _path[level - 1])),
+        )
+        .toList();
+    return DropdownButtonFormField<String>(
+      key: ValueKey('region-$level-${_path.take(level).join('-')}'),
+      initialValue: _path.length > level &&
+              options.any((region) => region['id'] == _path[level])
+          ? _path[level]
+          : null,
+      isExpanded: true,
+      decoration: InputDecoration(labelText: labels[level]),
+      items: [
+        for (final option in options)
+          DropdownMenuItem(
+            value: option['id'] as String,
+            child: Text(option['labelAr'] as String,
+                overflow: TextOverflow.ellipsis),
+          ),
+      ],
+      onChanged: !_editable || _busy || (level > 0 && _path.length < level)
+          ? null
+          : (value) {
+              if (value == null) return;
+              setState(() {
+                if (_path.length > level) {
+                  _path.removeRange(level, _path.length);
+                }
+                _path.add(value);
+                _location = null;
+              });
+              _loadTypes();
+            },
+    );
+  }
+
+  Widget _typeField() {
+    final types = _config!.types;
+    return DropdownButtonFormField<String>(
+      key: ValueKey('type-${_config!.configVersion}-${_path.join('-')}'),
+      initialValue: _type,
+      isExpanded: true,
+      decoration: const InputDecoration(labelText: 'نوع النشاط'),
+      disabledHint: types.isEmpty && _type == null
+          ? Text(_path.length < 4
+              ? 'اختر منطقة العمل أولًا'
+              : 'لا توجد أنواع متاحة لهذه المنطقة')
+          : null,
+      items: [
+        for (final type in types)
+          DropdownMenuItem(
+            value: type['id'] as String,
+            child: Text(type['labelAr'] as String,
+                overflow: TextOverflow.ellipsis),
+          ),
+        if (_type != null && !types.any((type) => type['id'] == _type))
+          DropdownMenuItem(
+            value: _type,
+            child: const Text('النوع المحفوظ — غير متاح للتسجيل الجديد',
+                overflow: TextOverflow.ellipsis),
+          ),
+      ],
+      onChanged:
+          _busy || !_editable ? null : (value) => setState(() => _type = value),
+      validator: (_) => _type == null ? 'اختر نوع النشاط' : null,
+    );
+  }
+
+  Widget _workingDay(int day) {
+    const days = [
+      'الأحد',
+      'الاثنين',
+      'الثلاثاء',
+      'الأربعاء',
+      'الخميس',
+      'الجمعة',
+      'السبت'
+    ];
+    final open = _hours[day]['closed'] != true;
+    return Column(
+      children: [
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(days[day]),
+          subtitle: Text(open ? 'مفتوح' : 'مغلق'),
+          value: open,
+          onChanged: !_editable || _busy
+              ? null
+              : (value) => setState(() => _hours[day] = {
+                    'day': day,
+                    'closed': !value,
+                    'periods': value
+                        ? [
+                            {'open': '09:00', 'close': '23:00'}
+                          ]
+                        : <Map<String, dynamic>>[],
+                  }),
+        ),
+        if (open)
+          Padding(
+            padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+            child: Wrap(
+              spacing: AppSpacing.xs,
+              runSpacing: AppSpacing.xs,
+              children: [
+                for (final field in ['open', 'close'])
+                  OutlinedButton.icon(
+                    onPressed:
+                        _editable && !_busy ? () => _time(day, field) : null,
+                    icon: const Icon(Icons.schedule, size: 18),
+                    label: Column(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (!_editable)
-                          Text('الحالة: ${_draft!['reviewStatus']}'),
-                        if (_draft?['review']?['reason'] != null)
-                          Text(
-                              'ملاحظات المراجعة: ${_draft!['review']['reason']}'),
-                        const Text(
-                            'يمكن حفظ المسودة واستكمالها لاحقًا. لا يستقبل الفرع طلبات قبل مراجعته وتجهيزه.'),
-                        const SizedBox(height: 24),
-                        if (_draft == null && _brands.isNotEmpty) ...[
-                          DropdownButtonFormField<String>(
-                            initialValue: _selectedBrand ?? '',
-                            decoration: const InputDecoration(
-                                labelText: 'العلامة التجارية'),
-                            items: [
-                              const DropdownMenuItem(
-                                  value: '', child: Text('إنشاء علامة جديدة')),
-                              ..._brands.map((b) => DropdownMenuItem(
-                                  value: b['brandId'] as String,
-                                  child: Text('فرع جديد — ${b['name']}'))),
-                            ],
-                            onChanged: _busy
-                                ? null
-                                : (value) => setState(() => _selectedBrand =
-                                    value == '' ? null : value),
-                          ),
-                          const SizedBox(height: 16),
-                        ],
-                        _field(_name, 'اسم النشاط أو الفرع', required: true),
-                        if (_regions == null)
-                          TextButton(
-                              onPressed: _loadRegions,
-                              child: const Text('إعادة تحميل المناطق'))
-                        else
-                          for (var level = 0; level < 4; level++) ...[
-                            DropdownButtonFormField<String>(
-                                key: ValueKey(
-                                    'region-$level-${_path.take(level).join('-')}'),
-                                initialValue: _path.length > level &&
-                                        _regions!.any((r) =>
-                                            r['id'] == _path[level] &&
-                                            r['level'] == level &&
-                                            (level == 0 ||
-                                                r['parentId'] ==
-                                                    _path[level - 1]))
-                                    ? _path[level]
-                                    : null,
-                                decoration: InputDecoration(
-                                    labelText: const [
-                                      'البلد',
-                                      'المحافظة',
-                                      'القضاء',
-                                      'الناحية'
-                                    ][level],
-                                    border: const OutlineInputBorder()),
-                                items: [
-                                  for (final r in _regions!.where((r) =>
-                                      r['level'] == level &&
-                                      (level == 0 ||
-                                          (_path.length >= level &&
-                                              r['parentId'] ==
-                                                  _path[level - 1]))))
-                                    DropdownMenuItem(
-                                        value: r['id'] as String,
-                                        child: Text(r['labelAr'] as String))
-                                ],
-                                onChanged: !_editable ||
-                                        _busy ||
-                                        (level > 0 && _path.length < level)
-                                    ? null
-                                    : (v) {
-                                        if (v == null) return;
-                                        setState(() {
-                                          if (_path.length > level)
-                                            _path.removeRange(
-                                                level, _path.length);
-                                          _path.add(v);
-                                          _latitude.clear();
-                                          _longitude.clear();
-                                        });
-                                        _loadTypes();
-                                      }),
-                            const SizedBox(height: 16)
-                          ],
-                        if (_config == null)
-                          TextButton(
-                              onPressed: _loadTypes,
-                              child: const Text('تحميل أنواع الأنشطة'))
-                        else ...[
-                          DropdownButtonFormField<String>(
-                              key: ValueKey(
-                                  'type-${_config!.configVersion}-${_path.join('-')}'),
-                              initialValue: _type,
-                              decoration: const InputDecoration(
-                                  labelText: 'نوع النشاط',
-                                  border: OutlineInputBorder()),
-                              items: [
-                                for (final t in _config!.types)
-                                  DropdownMenuItem(
-                                      value: t['id'] as String,
-                                      child: Text(t['labelAr'] as String)),
-                                if (_type != null &&
-                                    !_config!.types
-                                        .any((t) => t['id'] == _type))
-                                  DropdownMenuItem(
-                                      value: _type,
-                                      child: const Text(
-                                          'النوع المحفوظ — غير متاح للتسجيل الجديد'))
-                              ],
-                              onChanged: _busy || !_editable
-                                  ? null
-                                  : (v) => setState(() => _type = v),
-                              validator: (_) =>
-                                  _type == null ? 'اختر نوع النشاط' : null),
-                          const SizedBox(height: 16)
-                        ],
-                        _field(_address, 'الحي أو المنطقة', lines: 2),
-                        IraqiPhoneField(
-                            controller: _phone, enabled: _editable && !_busy),
-                        _field(_description, 'الوصف — اختياري', lines: 3),
-                        if (_editable)
-                          Wrap(spacing: 12, children: [
-                            OutlinedButton.icon(
-                                onPressed: _busy ? null : _map,
-                                icon: const Icon(Icons.map_outlined),
-                                label: const Text('تحديد الموقع على الخريطة')),
-                            TextButton(
-                                onPressed: _busy ? null : _gps,
-                                child: const Text('موقعي الحالي'))
+                        Text(field == 'open' ? 'وقت الفتح' : 'وقت الإغلاق'),
+                        Text(_hours[day]['periods'][0][field] as String,
+                            textDirection: TextDirection.ltr),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        if (day < days.length - 1)
+          Divider(height: 1, color: WhizzColors.borderPrimary),
+      ],
+    );
+  }
+
+  String get _statusLabel => switch (_draft?['reviewStatus']) {
+        'PENDING_REVIEW' || 'SUBMITTED' || 'PENDING' => 'بانتظار المراجعة',
+        'NEEDS_INFORMATION' => 'تحتاج إلى استكمال',
+        'APPROVED' => 'معتمد',
+        'REJECTED' => 'مرفوض',
+        'DRAFT' => 'مسودة',
+        _ => 'قيد المتابعة',
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final fieldBorder = OutlineInputBorder(
+      borderRadius: AppDimensions.borderRadiusLGValue,
+      borderSide: BorderSide(color: WhizzColors.borderPrimary),
+    );
+    return Theme(
+      data: theme.copyWith(
+        inputDecorationTheme: InputDecorationThemeData(
+          filled: true,
+          fillColor: _background,
+          contentPadding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.md, vertical: AppSpacing.md),
+          labelStyle: TextStyle(color: WhizzColors.onSurfaceVariant),
+          floatingLabelStyle: const TextStyle(color: WhizzColors.secondary),
+          border: fieldBorder,
+          enabledBorder: fieldBorder,
+          disabledBorder: fieldBorder,
+          focusedBorder: fieldBorder.copyWith(
+            borderSide:
+                const BorderSide(color: WhizzColors.secondary, width: 1.5),
+          ),
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            shape: const StadiumBorder(),
+            minimumSize: const Size(0, AppDimensions.touchTargetRecommended),
+            backgroundColor: WhizzColors.primary,
+            foregroundColor: WhizzColors.secondary,
+            textStyle: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+        ),
+        outlinedButtonTheme: OutlinedButtonThemeData(
+          style: OutlinedButton.styleFrom(
+            shape: const StadiumBorder(),
+            minimumSize: const Size(0, AppDimensions.touchTargetRecommended),
+            foregroundColor: WhizzColors.secondary,
+            side: BorderSide(color: WhizzColors.borderPrimary),
+          ),
+        ),
+        textButtonTheme: TextButtonThemeData(
+          style: TextButton.styleFrom(
+            shape: const StadiumBorder(),
+            foregroundColor: WhizzColors.secondary,
+          ),
+        ),
+      ),
+      child: Directionality(
+        textDirection: TextDirection.rtl,
+        child: Scaffold(
+          backgroundColor: _background,
+          appBar: AppBar(
+            title: Text(_editable ? 'إعداد النشاط والفرع' : 'حالة طلب النشاط'),
+            centerTitle: true,
+            backgroundColor: WhizzColors.surface,
+            foregroundColor: WhizzColors.secondary,
+            surfaceTintColor: Colors.transparent,
+          ),
+          body: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.md, vertical: AppSpacing.md),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 560),
+                  child: Form(
+                    key: _form,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: AppSpacing.md,
+                      children: [
+                        if (!_editable || _draft?['review']?['reason'] != null)
+                          _section(Icons.fact_check_outlined, _statusLabel, [
+                            if (_draft?['review']?['reason']
+                                case final String reason)
+                              Text(reason),
                           ]),
-                        const SizedBox(height: 12),
-                        Row(children: [
-                          Expanded(
-                              child: _field(_latitude, 'خط العرض',
-                                  keyboard:
-                                      const TextInputType.numberWithOptions(
-                                          decimal: true, signed: true))),
-                          const SizedBox(width: 12),
-                          Expanded(
-                              child: _field(_longitude, 'خط الطول',
-                                  keyboard:
-                                      const TextInputType.numberWithOptions(
-                                          decimal: true, signed: true)))
+                        _section(Icons.storefront_outlined, 'بيانات النشاط', [
+                          if (_draft == null && _brands.isNotEmpty)
+                            _brandField(),
+                          _field(_name, 'اسم النشاط أو الفرع', required: true),
+                          IraqiPhoneField(
+                              controller: _phone, enabled: _editable && !_busy),
+                          _field(_description, 'الوصف (اختياري)', lines: 2),
                         ]),
-                        _asset(
+                        _section(Icons.location_on_outlined, 'موقع الفرع', [
+                          if (_regions == null)
+                            OutlinedButton.icon(
+                              onPressed: _busy ? null : _loadRegions,
+                              icon: const Icon(Icons.refresh, size: 18),
+                              label: const Text('إعادة تحميل المناطق'),
+                            )
+                          else
+                            for (var level = 0; level < 4; level++)
+                              _regionField(level),
+                          if (_config == null)
+                            OutlinedButton.icon(
+                              onPressed: _busy ? null : _loadTypes,
+                              icon: const Icon(Icons.refresh, size: 18),
+                              label: const Text('تحميل أنواع الأنشطة'),
+                            )
+                          else
+                            _typeField(),
+                          _field(_address, 'الحي أو المنطقة', lines: 2),
+                          if (_editable)
+                            Wrap(
+                              spacing: AppSpacing.xs,
+                              runSpacing: AppSpacing.xs,
+                              children: [
+                                OutlinedButton.icon(
+                                  onPressed: _busy ? null : _map,
+                                  icon:
+                                      const Icon(Icons.map_outlined, size: 18),
+                                  label: const Text('تحديد الموقع على الخريطة'),
+                                ),
+                                OutlinedButton.icon(
+                                  onPressed: _busy ? null : _gps,
+                                  icon: const Icon(Icons.my_location, size: 18),
+                                  label: const Text('موقعي الحالي'),
+                                ),
+                              ],
+                            ),
+                          if (_location != null)
+                            const ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.location_on_outlined,
+                                  color: WhizzColors.secondary),
+                              title: Text('تم تحديد موقع الفرع'),
+                            ),
+                        ]),
+                        _section(Icons.attach_file, 'المرفقات', [
+                          _asset(
                             'registrationCertificateAssetId',
                             'REGISTRATION_CERTIFICATE',
-                            'شهادة التسجيل — اختياري'),
-                        _asset('businessPhotoAssetId', 'BUSINESS_PHOTO',
-                            'صورة النشاط — اختياري'),
-                        const Text('ساعات العمل',
-                            style: TextStyle(fontWeight: FontWeight.bold)),
-                        for (var day = 0; day < 7; day++)
-                          Card(
-                              child: Column(children: [
-                            SwitchListTile(
-                                title: Text(const [
-                                  'الأحد',
-                                  'الاثنين',
-                                  'الثلاثاء',
-                                  'الأربعاء',
-                                  'الخميس',
-                                  'الجمعة',
-                                  'السبت'
-                                ][day]),
-                                subtitle: Text(_hours[day]['closed'] == true
-                                    ? 'مغلق'
-                                    : 'مفتوح'),
-                                value: _hours[day]['closed'] != true,
-                                onChanged: !_editable || _busy
-                                    ? null
-                                    : (open) => setState(() => _hours[day] = {
-                                          'day': day,
-                                          'closed': !open,
-                                          'periods': open
-                                              ? [
-                                                  {
-                                                    'open': '09:00',
-                                                    'close': '23:00'
-                                                  }
-                                                ]
-                                              : <Map<String, dynamic>>[]
-                                        })),
-                            if (_hours[day]['closed'] != true)
-                              Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceEvenly,
-                                  children: [
-                                    for (final field in ['open', 'close'])
-                                      TextButton(
-                                          onPressed: _editable && !_busy
-                                              ? () => _time(day, field)
-                                              : null,
-                                          child: Text(
-                                              '${field == 'open' ? 'من' : 'إلى'} ${_hours[day]['periods'][0][field]}'))
-                                  ])
-                          ])),
-                        const SizedBox(height: 20),
+                            'شهادة التسجيل (اختياري)',
+                            Icons.description_outlined,
+                          ),
+                          Divider(height: 1, color: WhizzColors.borderPrimary),
+                          _asset(
+                            'businessPhotoAssetId',
+                            'BUSINESS_PHOTO',
+                            'صورة النشاط (اختياري)',
+                            Icons.image_outlined,
+                          ),
+                        ]),
+                        _section(Icons.schedule, 'ساعات العمل', [
+                          Column(children: [
+                            for (var day = 0; day < 7; day++) _workingDay(day),
+                          ]),
+                        ]),
+                        if (_error case final String error)
+                          Text(
+                            error,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: theme.colorScheme.error),
+                          ),
                         if (_editable) ...[
+                          if (_busy) const LinearProgressIndicator(),
                           FilledButton(
-                              onPressed: _busy
-                                  ? null
-                                  : () => _perform(() async {
-                                        await _persist();
-                                        if (mounted)
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(const SnackBar(
-                                                  content:
-                                                      Text('حُفظت المسودة.')));
-                                      }),
-                              child:
-                                  Text(_busy ? 'جارٍ الحفظ…' : 'حفظ المسودة')),
-                          const SizedBox(height: 12),
-                          OutlinedButton(
-                              onPressed: _busy ? null : _submit,
-                              child: const Text(
-                                  'متابعة إلى الاتفاقية وتقديم للمراجعة'))
+                            onPressed: _busy ? null : _submit,
+                            child: const Text(
+                              'متابعة إلى الاتفاقية وتقديم للمراجعة',
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _busy
+                                ? null
+                                : () => _perform(() async {
+                                      await _persist();
+                                      if (mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(const SnackBar(
+                                                content:
+                                                    Text('حُفظت المسودة.')));
+                                      }
+                                    }),
+                            icon: const Icon(Icons.save_outlined, size: 18),
+                            label: const Text('حفظ المسودة'),
+                          ),
+                          const Text(
+                            'يمكنك حفظ المسودة واستكمالها لاحقًا. يبدأ استقبال الطلبات بعد اعتماد الفرع وتجهيزه.',
+                            textAlign: TextAlign.center,
+                            style:
+                                TextStyle(color: WhizzColors.onSurfaceVariant),
+                          ),
                         ],
-                        if (_error != null)
-                          Padding(
-                              padding: const EdgeInsets.only(top: 16),
-                              child: Text(_error!,
-                                  style: TextStyle(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .error))),
-                      ])))));
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

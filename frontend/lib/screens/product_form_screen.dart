@@ -5,13 +5,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:image/image.dart' as img;
 import 'package:uuid/uuid.dart';
 import '../models/product.dart';
 import '../providers/product_provider_riverpod.dart';
 import '../services/image_upload_service.dart';
+import '../services/merchant_image_preparation.dart';
 import '../services/product_service.dart';
 import '../widgets/branch_options_editor.dart';
 import '../widgets/product_operations_theme.dart';
@@ -217,34 +218,32 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
     if (busy || picking) return;
     setState(() => picking = true);
     try {
-      final picked = await ImagePicker().pickImage(
-          source: ImageSource.gallery,
-          maxWidth: 1600,
-          maxHeight: 1600,
-          imageQuality: 85);
+      final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
       if (picked == null) return;
-      final source = await picked.readAsBytes();
-      if (source.isEmpty || source.length > 5 * 1024 * 1024) {
-        throw StateError('اختر صورة أصغر من 5 MB.');
-      }
-      final decoder = img.findDecoderForData(source);
-      final info = decoder?.startDecode(source);
-      if (info == null || info.width * info.height > 20000000) {
-        throw StateError('أبعاد الصورة غير مناسبة.');
-      }
-      final decoded = decoder?.decodeFrame(0);
-      if (decoded == null) throw StateError('تعذر قراءة الصورة.');
-      final bytes = Uint8List.fromList(img.encodeJpg(decoded, quality: 85));
-      if (bytes.length > 3 * 1024 * 1024) throw StateError('اختر صورة أصغر.');
-      if (mounted)
+      final prepared = await MerchantImagePreparation.fromFile(picked);
+      if (mounted) {
         setState(() {
-          imageBytes = bytes;
+          imageBytes = prepared.bytes;
           error = null;
         });
+      }
+    } on FormatException catch (e) {
+      if (mounted) setState(() => error = e.message);
+    } on PlatformException catch (e) {
+      final accessDenied = const {
+        'photo_access_denied',
+        'photo_access_restricted'
+      }.contains(e.code);
+      if (mounted) {
+        setState(() => error = accessDenied
+            ? 'اسمح للتطبيق بالوصول إلى الصور من إعدادات الهاتف.'
+            : 'تعذّر فتح معرض الصور. أعد المحاولة.');
+      }
     } catch (_) {
-      if (mounted)
-        setState(() => error =
-            'تعذر اختيار الصورة. تحقق من صلاحية الوصول للصور وأعد المحاولة.');
+      if (mounted) {
+        setState(() =>
+            error = 'تعذّرت قراءة الصورة. اختر صورة أخرى ثم أعد المحاولة.');
+      }
     } finally {
       if (mounted) setState(() => picking = false);
     }
@@ -276,8 +275,12 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
             imageBytes: imageBytes!,
             fileName: 'product.jpg',
             businessId: branch);
-        if (result['success'] != true)
-          throw StateError('تعذر رفع الصورة. احتُفظ بتعديلاتك؛ أعد المحاولة.');
+        if (!mounted) return;
+        if (result['success'] != true) {
+          setState(() => error =
+              result['message'] as String? ?? ImageUploadService.uploadError);
+          return;
+        }
         imageUrl = result['imageUrl'] as String;
         imageBytes = null;
       }
@@ -439,15 +442,15 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
                             onPressed: busy || picking ? null : pickImage,
                             icon: const Icon(Icons.photo_library_outlined),
                             label: Text(picking
-                                ? 'جارٍ فتح الصور…'
+                                ? 'جارٍ تجهيز الصورة…'
                                 : imageUrl == null && imageBytes == null
                                     ? 'اختيار صورة'
                                     : 'تغيير الصورة')),
-                        if (editing)
-                          const Text(
-                              'تُحفظ الصورة الحالية ما لم تختر صورة بديلة.',
-                              style: TextStyle(
-                                  fontSize: 12, color: Color(0xFF52627A))),
+                        const Text(
+                          'اختر صورة حتى ١٥ ميغابايت. يجهّزها التطبيق للرفع تلقائيًا.',
+                          style:
+                              TextStyle(fontSize: 12, color: Color(0xFF52627A)),
+                        ),
                       ]),
                       section('بيانات المنتج', Icons.restaurant_menu, [
                         TextFormField(

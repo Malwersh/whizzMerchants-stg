@@ -26,6 +26,9 @@ class AuthScreen extends ConsumerStatefulWidget {
 
 class _AuthScreenState extends ConsumerState<AuthScreen>
     with TickerProviderStateMixin {
+  static const _actionRadius =
+      BorderRadius.all(Radius.circular(AppDimensions.borderRadiusFull));
+
   late TabController _tabController;
 
   // Phone OTP login
@@ -96,19 +99,57 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   }
 
   Widget _buildModernHeader() {
+    final localizations = AppLocalizations.of(context)!;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 28, 24, 20),
-      child: Column(children: [
-        Icon(Icons.storefront_outlined, size: 40, color: WhizzColors.secondary),
-        const SizedBox(height: 12),
-        Text('مرحبًا بك في Whizz',
-            style: AppTypography.headlineSmall.copyWith(
-                color: WhizzColors.secondary, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        const Text('ادخل إلى حسابك أو ابدأ تسجيل نشاطك',
+      padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
+      child: Column(
+        children: [
+          Image.asset(
+            'assets/images/wizz-wordmark-blue.png',
+            width: 114,
+            height: 48,
+            fit: BoxFit.contain,
+            excludeFromSemantics: true,
+          ),
+          const SizedBox(height: 7),
+          Text(
+            'شركة الانطلاق الخاطف',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.black87)),
-      ]),
+            style: AppTypography.titleSmall.copyWith(
+              color: WhizzColors.secondary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 18),
+          Text(
+            localizations.merchantAuthWelcome,
+            textAlign: TextAlign.center,
+            style: AppTypography.headlineSmall.copyWith(
+              color: WhizzColors.secondary,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            localizations.merchantAuthSubtitle,
+            textAlign: TextAlign.center,
+            style: AppTypography.bodyMedium.copyWith(
+              color: WhizzColors.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMerchantAppLabel() {
+    return Text(
+      AppLocalizations.of(context)!.merchantAppName,
+      textAlign: TextAlign.center,
+      style: AppTypography.labelLarge.copyWith(
+        color: WhizzColors.onSurfaceVariant,
+        fontWeight: FontWeight.w600,
+      ),
     );
   }
 
@@ -120,7 +161,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
       padding: EdgeInsets.all(AppSpacing.xxs),
       decoration: BoxDecoration(
         color: WhizzColors.surface,
-        borderRadius: BorderRadius.circular(AppDimensions.borderRadiusLG),
+        borderRadius: _actionRadius,
         border: Border.all(color: WhizzColors.borderPrimary, width: 1),
         boxShadow: [
           BoxShadow(
@@ -132,9 +173,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
       ),
       child: TabBar(
         controller: _tabController,
+        onTap: (_) => FocusManager.instance.primaryFocus?.unfocus(),
         indicator: BoxDecoration(
           color: WhizzColors.primary,
-          borderRadius: BorderRadius.circular(AppDimensions.borderRadiusMD),
+          borderRadius: _actionRadius,
           boxShadow: WhizzColors.elevation(2),
         ),
         labelColor: WhizzColors.secondary,
@@ -166,51 +208,151 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
 
   // ===================== Phone OTP login =====================
 
+  Widget _buildLoginRoleSelector(
+    AppLocalizations localizations,
+    LoginIntent intent,
+    Duration transitionDuration,
+  ) {
+    return Container(
+      padding: const EdgeInsets.all(AppSpacing.xxs),
+      decoration: BoxDecoration(
+        color: WhizzColors.surface,
+        borderRadius: _actionRadius,
+        boxShadow: [
+          BoxShadow(
+            color: WhizzColors.shadow.withValues(alpha: 0.07),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Stack(
+        fit: StackFit.passthrough,
+        children: [
+          Positioned.fill(
+            child: AnimatedAlign(
+              duration: transitionDuration,
+              curve: Curves.easeInOutCubic,
+              alignment: intent == LoginIntent.owner
+                  ? AlignmentDirectional.centerStart
+                  : AlignmentDirectional.centerEnd,
+              child: const FractionallySizedBox(
+                widthFactor: 0.5,
+                heightFactor: 1,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: WhizzColors.primary,
+                    borderRadius: _actionRadius,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          SegmentedButton<LoginIntent>(
+            segments: [
+              ButtonSegment(
+                value: LoginIntent.owner,
+                label: Text(localizations.merchantLoginOwner),
+                icon: const Icon(Icons.storefront_outlined),
+              ),
+              ButtonSegment(
+                value: LoginIntent.employee,
+                label: Text(localizations.merchantLoginEmployee),
+                icon: const Icon(Icons.badge_outlined),
+              ),
+            ],
+            selected: {intent},
+            showSelectedIcon: false,
+            onSelectionChanged: _isBusy || _codeSent
+                ? null
+                : (values) => selectLoginIntent(ref, values.single),
+            style: ButtonStyle(
+              side: const WidgetStatePropertyAll(BorderSide.none),
+              foregroundColor:
+                  const WidgetStatePropertyAll(WhizzColors.secondary),
+              backgroundColor: const WidgetStatePropertyAll(Colors.transparent),
+              textStyle: WidgetStatePropertyAll(
+                AppTypography.labelLarge.copyWith(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmployeeSignup(AppLocalizations localizations) {
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpacing.sm),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: WhizzColors.secondary.withValues(alpha: 0.04),
+          borderRadius: AppDimensions.borderRadiusLGValue,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.sm),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                localizations.merchantEmployeeLoginHint,
+                textAlign: TextAlign.center,
+                style: AppTypography.bodyMedium.copyWith(
+                  color: WhizzColors.secondary,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              OutlinedButton.icon(
+                onPressed: _isBusy || _codeSent ? null : _openRegistration,
+                style: OutlinedButton.styleFrom(
+                  shape: const StadiumBorder(),
+                  minimumSize:
+                      const Size(0, AppDimensions.touchTargetRecommended),
+                  side: BorderSide(color: WhizzColors.borderPrimary),
+                  foregroundColor: WhizzColors.secondary,
+                  backgroundColor: WhizzColors.surface,
+                  textStyle: AppTypography.labelLarge.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                icon: const Icon(Icons.person_add_outlined, size: 20),
+                label: Text(
+                  localizations.merchantCreateEmployeeAccount,
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildLoginTab() {
     final localizations = AppLocalizations.of(context)!;
+    final intent = ref.watch(loginIntentProvider) ?? LoginIntent.owner;
+    final transitionDuration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 250);
 
     return SingleChildScrollView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: EdgeInsets.all(AppSpacing.xl),
       child: Form(
         key: _loginFormKey,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SegmentedButton<LoginIntent>(
-              segments: const [
-                ButtonSegment(
-                    value: LoginIntent.owner,
-                    label: Text('مالك النشاط'),
-                    icon: Icon(Icons.storefront_outlined)),
-                ButtonSegment(
-                    value: LoginIntent.employee,
-                    label: Text('موظف'),
-                    icon: Icon(Icons.badge_outlined)),
-              ],
-              selected: {ref.watch(loginIntentProvider) ?? LoginIntent.owner},
-              onSelectionChanged: _isBusy || _codeSent
-                  ? null
-                  : (values) => selectLoginIntent(ref, values.single),
-              style: ButtonStyle(
-                foregroundColor: WidgetStatePropertyAll(WhizzColors.secondary),
-                backgroundColor: WidgetStateProperty.resolveWith((states) =>
-                    states.contains(WidgetState.selected)
-                        ? WhizzColors.primary
-                        : Colors.white),
-              ),
+            _buildLoginRoleSelector(localizations, intent, transitionDuration),
+            AnimatedCrossFade(
+              duration: transitionDuration,
+              sizeCurve: Curves.easeInOutCubic,
+              crossFadeState: intent == LoginIntent.employee
+                  ? CrossFadeState.showSecond
+                  : CrossFadeState.showFirst,
+              firstChild: const SizedBox(width: double.infinity),
+              secondChild: _buildEmployeeSignup(localizations),
             ),
-            if (ref.watch(loginIntentProvider) == LoginIntent.employee) ...[
-              const SizedBox(height: 16),
-              const Text(
-                  'تحقق من هاتفك للوصول إلى دعواتك وعضوياتك. لن تحتاج إلى إنشاء نشاط.',
-                  style: TextStyle(color: Colors.black87)),
-              TextButton(
-                onPressed: _isBusy || _codeSent ? null : _openRegistration,
-                style: TextButton.styleFrom(
-                    foregroundColor: WhizzColors.secondary),
-                child: const Text('أول مرة؟ إنشاء حساب موظف'),
-              ),
-            ],
             SizedBox(height: AppSpacing.lg),
 
             if (!_codeSent) ...[
@@ -220,6 +362,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                 hint: '07XX XXX XXXX',
                 icon: Icons.phone_iphone,
                 keyboardType: TextInputType.phone,
+                onSubmitted: () => _sendCode(),
                 validator: (value) {
                   if (value == null || value.trim().isEmpty) {
                     return localizations.phoneRequired;
@@ -245,6 +388,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                 hint: '••••••',
                 icon: Icons.sms_outlined,
                 keyboardType: TextInputType.number,
+                onSubmitted: _verifyCode,
                 validator: (value) {
                   if (value == null ||
                       !RegExp(r'^\d{6}$').hasMatch(value.trim())) {
@@ -287,9 +431,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
               width: double.infinity,
               decoration: BoxDecoration(
                 color: WhizzColors.secondary,
-                borderRadius: BorderRadius.circular(
-                  AppDimensions.borderRadiusLG,
-                ),
+                borderRadius: _actionRadius,
                 boxShadow: WhizzColors.elevation(3),
               ),
               child: Material(
@@ -298,9 +440,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                   onTap: _isBusy
                       ? null
                       : () => _codeSent ? _verifyCode() : _sendCode(),
-                  borderRadius: BorderRadius.circular(
-                    AppDimensions.borderRadiusLG,
-                  ),
+                  borderRadius: _actionRadius,
                   child: Padding(
                     padding: EdgeInsets.symmetric(vertical: AppSpacing.lg),
                     child: Row(
@@ -322,13 +462,16 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                             size: AppSpacing.lg,
                           ),
                         SizedBox(width: AppSpacing.sm),
-                        Text(
-                          _codeSent
-                              ? localizations.verifyAndSignIn
-                              : localizations.sendCode,
-                          style: AppTypography.titleMedium.copyWith(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
+                        Flexible(
+                          child: Text(
+                            _codeSent
+                                ? localizations.verifyAndSignIn
+                                : localizations.sendCode,
+                            textAlign: TextAlign.center,
+                            style: AppTypography.titleMedium.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ),
                       ],
@@ -409,7 +552,8 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                 );
               },
             ),
-            SizedBox(height: AppSpacing.xl),
+            const SizedBox(height: AppSpacing.md),
+            _buildMerchantAppLabel(),
           ],
         ),
       ),
@@ -460,13 +604,15 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   }
 
   Future<void> _sendCode({bool isResend = false}) async {
-    if (!isResend && !_loginFormKey.currentState!.validate()) return;
+    if (_isBusy || (!isResend && !_loginFormKey.currentState!.validate()))
+      return;
 
     final phone = isResend
         ? _phoneE164
         : AppAuthService.normalizeIraqiPhone(_phoneController.text);
     if (phone == null) return;
 
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _isBusy = true);
     try {
       final intent = ref.read(loginIntentProvider) ?? LoginIntent.owner;
@@ -555,8 +701,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
 
   Future<void> _verifyCode() async {
     final loc = AppLocalizations.of(context)!;
-    if (!_loginFormKey.currentState!.validate()) return;
+    if (_isBusy || !_loginFormKey.currentState!.validate()) return;
 
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _isBusy = true);
     try {
       final response = await AppAuthService.confirmPhoneCode(
@@ -636,7 +783,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
             width: double.infinity,
             decoration: BoxDecoration(
               color: WhizzColors.secondary,
-              borderRadius: BorderRadius.circular(AppDimensions.borderRadiusLG),
+              borderRadius: _actionRadius,
               boxShadow: WhizzColors.elevation(3),
             ),
             child: Material(
@@ -646,9 +793,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                   selectLoginIntent(ref, LoginIntent.owner);
                   _openRegistration();
                 },
-                borderRadius: BorderRadius.circular(
-                  AppDimensions.borderRadiusLG,
-                ),
+                borderRadius: _actionRadius,
                 child: Padding(
                   padding: EdgeInsets.symmetric(vertical: AppSpacing.lg),
                   child: Row(
@@ -660,11 +805,14 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                         size: AppSpacing.lg,
                       ),
                       SizedBox(width: AppSpacing.sm),
-                      Text(
-                        'إنشاء حساب وتسجيل نشاط جديد',
-                        style: AppTypography.titleMedium.copyWith(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
+                      Flexible(
+                        child: Text(
+                          'إنشاء حساب وتسجيل نشاط جديد',
+                          textAlign: TextAlign.center,
+                          style: AppTypography.titleMedium.copyWith(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                     ],
@@ -698,7 +846,8 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
             ),
           ),
 
-          SizedBox(height: AppSpacing.md),
+          const SizedBox(height: AppSpacing.lg),
+          _buildMerchantAppLabel(),
         ],
       ),
     );
@@ -710,6 +859,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     required String hint,
     required IconData icon,
     TextInputType? keyboardType,
+    VoidCallback? onSubmitted,
     bool obscureText = false,
     Widget? suffixIcon,
     String? Function(String?)? validator,
@@ -730,6 +880,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
       child: TextFormField(
         controller: controller,
         keyboardType: keyboardType,
+        textInputAction: TextInputAction.done,
+        onFieldSubmitted: (_) => onSubmitted?.call(),
+        onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
         obscureText: obscureText,
         validator: validator,
         style: AppTypography.bodyLarge.copyWith(color: WhizzColors.onSurface),
@@ -841,7 +994,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
           child: Text(
             title,
             style: AppTypography.bodyMedium.copyWith(
-              color: WhizzColors.primary,
+              color: color,
               fontWeight: FontWeight.w600,
             ),
           ),

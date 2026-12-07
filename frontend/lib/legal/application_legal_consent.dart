@@ -7,8 +7,14 @@ class ApplicationLegalConsent extends StatefulWidget {
   final ValueChanged<ApplicationLegalBundle?> onChanged;
   final ApplicationLegalService? service;
   final bool enabled;
-  const ApplicationLegalConsent(
-      {super.key, required this.onChanged, this.service, this.enabled = true});
+  final bool collapsibleDocuments;
+  const ApplicationLegalConsent({
+    super.key,
+    required this.onChanged,
+    this.service,
+    this.enabled = true,
+    this.collapsibleDocuments = false,
+  });
   @override
   State<ApplicationLegalConsent> createState() =>
       _ApplicationLegalConsentState();
@@ -43,6 +49,45 @@ class _ApplicationLegalConsentState extends State<ApplicationLegalConsent> {
     }
   }
 
+  void _openDocument(Map<String, dynamic> document) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            ApplicationLegalScreen(documentId: document['id'], bundle: bundle),
+      ),
+    );
+  }
+
+  Widget _documents(ApplicationLegalBundle legal) {
+    if (widget.collapsibleDocuments) {
+      return ExpansionTile(
+        title: const Text('قراءة السياسات والشروط'),
+        leading: const Icon(Icons.description_outlined, size: 20),
+        tilePadding: EdgeInsets.zero,
+        shape: const Border(),
+        collapsedShape: const Border(),
+        children: [
+          for (final document in legal.documents)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(document['title']),
+              trailing: const Icon(Icons.chevron_right, size: 20),
+              onTap: () => _openDocument(document),
+            ),
+        ],
+      );
+    }
+    return Wrap(children: [
+      for (final document in legal.documents)
+        TextButton(
+          onPressed: () => _openDocument(document),
+          child: Text(document['title'],
+              style: const TextStyle(fontSize: 13, color: Color(0xFF00296B))),
+        ),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) =>
       Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -71,18 +116,6 @@ class _ApplicationLegalConsentState extends State<ApplicationLegalConsent> {
                 'أوافق على سياسة الاستخدام والشروط والأحكام، وأقر باطلاعي على سياسة الخصوصية وسياسة الإلغاء والإرجاع.',
                 style: TextStyle(
                     fontSize: 14, height: 1.6, color: Color(0xFF00296B)))),
-        if (bundle != null)
-          Wrap(children: [
-            for (final d in bundle!.documents)
-              TextButton(
-                  onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                          builder: (_) => ApplicationLegalScreen(
-                              documentId: d['id'], bundle: bundle))),
-                  child: Text(d['title'],
-                      style: const TextStyle(
-                          fontSize: 13, color: Color(0xFF00296B))))
-          ]),
+        if (bundle != null) _documents(bundle!),
       ]);
 }
