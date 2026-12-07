@@ -26,6 +26,7 @@ class MerchantBranchDraftScreen extends StatefulWidget {
 
 class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
   final _form = GlobalKey<FormState>();
+  static const _certificateField = 'registrationCertificateAssetId';
   static const _background = Color(0xFFF4F6FA);
   late final _api = widget.service ?? PersonOnboardingService();
   late final _configService = widget.configService ?? OnboardingConfigService();
@@ -44,6 +45,9 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
   String? _selectedBrand;
   bool _busy = false;
   int _typeRequest = 0;
+  bool get _certificateRequired =>
+      _config?.requiresField(_type, _certificateField) ?? false;
+
   bool get _editable =>
       _draft == null ||
       ['DRAFT', 'NEEDS_INFORMATION', 'REJECTED']
@@ -136,30 +140,79 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
     }
   }
 
-  Future<void> _perform(Future<void> Function() task,
-      {bool showError = false}) async {
+  Future<void> _perform(
+    Future<void> Function() task, {
+    String failureTitle = 'تعذّر إكمال إعداد الفرع',
+  }) async {
     if (_busy) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _busy = true;
       _error = null;
     });
+    String? message;
     try {
       await task();
-    } catch (e) {
-      if (mounted) {
-        final message = e is FormatException
-            ? e.message
-            : e.toString().replaceFirst('Exception: ', '');
-        setState(() => _error = message);
-        if (showError) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text(message)));
-        }
-      }
+    } catch (error) {
+      message = switch (error) {
+        BranchDraftFailure(:final message) => message,
+        FormatException(:final message) => message,
+        _ => 'تعذّر إكمال العملية. تحقّق من الاتصال ثم أعد المحاولة.',
+      };
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+    final failureMessage = message;
+    if (!mounted || failureMessage == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      backgroundColor: WhizzColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppDimensions.borderRadiusXL),
+        ),
+      ),
+      builder: (sheetContext) => SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 4, 24, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Icon(Icons.info_outline, color: WhizzColors.secondary),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                failureTitle,
+                style: Theme.of(sheetContext).textTheme.titleLarge?.copyWith(
+                      color: WhizzColors.secondary,
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
+              const SizedBox(height: 8),
+              Text(failureMessage, style: const TextStyle(height: 1.5)),
+              const SizedBox(height: 24),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(52),
+                  backgroundColor: WhizzColors.secondary,
+                  foregroundColor: WhizzColors.white,
+                  shape: const StadiumBorder(),
+                ),
+                onPressed: () => Navigator.pop(sheetContext),
+                child: const Text('العودة إلى النموذج'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   double? _coordinate(String s) => double.tryParse(s
@@ -169,7 +222,7 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
       .trim());
   Future<Map<String, dynamic>> _persist() async {
     if (!_form.currentState!.validate())
-      throw Exception('تحقق من البيانات المطلوبة.');
+      throw const FormatException('أكمل الحقول المطلوبة الموضّحة في النموذج.');
     final response = await _api.call('branch-drafts', body: {
       if (_draft != null) ...{
         'draftId': _draft!['draftId'],
@@ -191,8 +244,7 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
       'openingHours': _hours,
       'latitude': _location?.latitude,
       'longitude': _location?.longitude,
-      'registrationCertificateAssetId':
-          _draft?['registrationCertificateAssetId'],
+      _certificateField: _draft?[_certificateField],
       'businessPhotoAssetId': _draft?['businessPhotoAssetId']
     });
     final saved = Map<String, dynamic>.from(response['draft']);
@@ -449,7 +501,7 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
           _location == null ||
           _address.text.trim().isEmpty ||
           _hours.every((r) => r['closed'] == true))
-        throw Exception(
+        throw const FormatException(
             'أكمل منطقة العمل والموقع والعنوان وساعات العمل قبل التقديم.');
       var draft = await _persist();
       var config =
@@ -466,8 +518,18 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
         config =
             await _api.call('branch-drafts/config?draftId=${draft['draftId']}');
       }
+      final currentConfigVersion = config['currentConfigVersion']?.toString();
+      if (currentConfigVersion != null &&
+          _config?.configVersion != currentConfigVersion) {
+        await _loadTypes();
+      }
+      if (!mounted) return;
+      if (_certificateRequired && draft[_certificateField] == null) {
+        throw const FormatException(
+            'أرفق شهادة التسجيل المطلوبة لهذا النوع من الأنشطة ثم تابع.');
+      }
       if (config['partnershipReady'] != true)
-        throw Exception(
+        throw const FormatException(
             'اتفاقية الشراكة غير جاهزة حاليًا. حُفظت مسودتك لتكمل التقديم لاحقًا.');
       if (!await _confirmPartnership(config['agreementTextAr'] as String)) {
         return;
@@ -484,9 +546,7 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
   Future<void> _upload(String kind) async {
     await _perform(() async {
       if (!_form.currentState!.validate()) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('أكمل الحقول المطلوبة قبل إرفاق صورة.')));
-        return;
+        throw const FormatException('أكمل الحقول المطلوبة قبل إرفاق صورة.');
       }
       final XFile? selected;
       try {
@@ -515,7 +575,7 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(message)),
       );
-    }, showError: true);
+    }, failureTitle: 'تعذّر إرفاق الصورة');
   }
 
   Future<void> _preview(String id) async {
@@ -611,7 +671,7 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
     await _perform(() async {
       final location = await MerchantLocation.currentDevice();
       if (mounted) setState(() => _location = location);
-    }, showError: true);
+    }, failureTitle: 'تعذّر تحديد الموقع');
   }
 
   Future<void> _time(int day, String field) async {
@@ -995,9 +1055,11 @@ class _MerchantBranchDraftScreenState extends State<MerchantBranchDraftScreen> {
                         ]),
                         _section(Icons.attach_file, 'المرفقات', [
                           _asset(
-                            'registrationCertificateAssetId',
+                            _certificateField,
                             'REGISTRATION_CERTIFICATE',
-                            'شهادة التسجيل (اختياري)',
+                            _certificateRequired
+                                ? 'شهادة التسجيل (مطلوبة)'
+                                : 'شهادة التسجيل (اختياري)',
                             Icons.description_outlined,
                           ),
                           Divider(height: 1, color: WhizzColors.borderPrimary),

@@ -8,6 +8,7 @@ import 'auth/auth_surface.dart';
 import 'person_profile_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../providers/business_provider.dart';
 import '../services/api_service.dart';
 import '../services/person_onboarding_service.dart';
 import 'merchant_branch_draft_screen.dart';
@@ -32,6 +33,7 @@ class _MerchantBusinessesScreenState
   List<Map<String, dynamic>>? _businesses;
   String? _error, _draftError;
   bool _opening = false;
+  bool _checkedRestoredBranch = false;
   int _businessLoadEpoch = 0;
   List<Map<String, dynamic>> _drafts = [];
   @override
@@ -61,22 +63,60 @@ class _MerchantBusinessesScreenState
 
   Future<void> _loadBusinesses() async {
     final epoch = ++_businessLoadEpoch;
+    final selection = ref.read(sessionProvider);
     try {
-      final rows = await ApiService().getUserBusinesses();
-      if (mounted && epoch == _businessLoadEpoch)
-        setState(() {
-          _businesses = rows;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) {
-              CommercialNoticeNavigation.ownerReady = true;
-              CommercialNoticeNavigation.tryOpen();
-            }
-          });
-          _error = null;
-        });
+      final rows = await ref.read(businessListLoaderProvider)();
+      if (!mounted || epoch != _businessLoadEpoch) return;
+      setState(() {
+        _businesses = rows;
+        _error = null;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || epoch != _businessLoadEpoch) return;
+        CommercialNoticeNavigation.ownerReady = true;
+        CommercialNoticeNavigation.tryOpen();
+        _restoreLastBranch(rows, selection);
+      });
     } catch (_) {
       if (mounted && epoch == _businessLoadEpoch) {
         setState(() => _error = 'تعذر تحميل أنشطتك. أعد المحاولة.');
+      }
+    }
+  }
+
+  bool _canOpenBranch(Map<String, dynamic> branch) {
+    final status = branch['status']?.toString().toLowerCase();
+    return (status == 'approved' || status == 'active') &&
+        branch['deletionRequestId'] == null;
+  }
+
+  Future<void> _restoreLastBranch(
+    List<Map<String, dynamic>> rows,
+    Session selection,
+  ) async {
+    if (_checkedRestoredBranch ||
+        _opening ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        !identical(ref.read(sessionProvider), selection)) {
+      return;
+    }
+    _checkedRestoredBranch = true;
+    final branchId = selection.businessId;
+    if (!selection.isAuthenticated || branchId == null) return;
+    try {
+      for (final branch in rows) {
+        if (branch['businessId'] == branchId && _canOpenBranch(branch)) {
+          await _open(branch);
+          return;
+        }
+      }
+      await ref
+          .read(sessionProvider.notifier)
+          .clearBusinessSelection(expected: selection);
+    } catch (_) {
+      if (mounted) {
+        _checkedRestoredBranch = false;
+        setState(() => _error = 'تعذر استعادة آخر فرع. أعد المحاولة.');
       }
     }
   }
@@ -231,8 +271,8 @@ class _MerchantBusinessesScreenState
   }
 
   Future<void> _open(Map<String, dynamic> b) async {
-    final status = b['status']?.toString().toLowerCase();
-    if (status != 'approved' && status != 'active') {
+    _checkedRestoredBranch = true;
+    if (!_canOpenBranch(b)) {
       showDialog<void>(
           context: context,
           builder: (_) => AlertDialog(
@@ -253,7 +293,7 @@ class _MerchantBusinessesScreenState
       await ref
           .read(sessionProvider.notifier)
           .setSessionWithBusinessData(id, b);
-      if (!mounted) return;
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
       final session = ref.read(sessionProvider);
       if (!session.isAuthenticated || session.businessId != id) return;
       final reviewReadiness = await Navigator.of(context).push<bool>(
