@@ -6,6 +6,7 @@ import 'person_profile_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import './account_settings_page.dart';
+import 'analytics_page.dart';
 import './pos_settings_page.dart';
 import 'kitchen_screens_screen.dart';
 import './working_hours_settings_screen.dart';
@@ -240,6 +241,7 @@ class _ProfileSettingsPageState extends ConsumerState<ProfileSettingsPage> {
   Widget build(BuildContext context) {
     final loc = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
+    final arabic = Localizations.localeOf(context).languageCode == 'ar';
 
     return Scaffold(
       backgroundColor: Colors.white,
@@ -247,6 +249,41 @@ class _ProfileSettingsPageState extends ConsumerState<ProfileSettingsPage> {
         child: ListView(
           padding: EdgeInsets.all(AppSpacing.lg),
           children: [
+            Text(
+              arabic ? 'إدارة الفرع' : 'Branch management',
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: WhizzColors.secondary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            _buildModernSettingsCard(
+              icon: Icons.storefront_outlined,
+              title: arabic ? 'بيانات الفرع' : 'Branch details',
+              subtitle: arabic
+                  ? 'الصورة والاسم والعنوان وطلبات التعديل'
+                  : 'Photo, name, address and change requests',
+              color: theme.colorScheme.secondary,
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => AccountSettingsPage(business: widget.business),
+              )),
+            ),
+            const SizedBox(height: 12),
+            _buildModernSettingsCard(
+              icon: Icons.bar_chart_rounded,
+              title: arabic ? 'إحصاءات الفرع' : 'Branch analytics',
+              subtitle: arabic
+                  ? 'الطلبات والزبائن والفواتير والمفضلة والمنتجات'
+                  : 'Orders, customers, invoices, favorites and products',
+              color: theme.colorScheme.secondary,
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => AnalyticsPage(
+                  businessId: widget.business.id,
+                  businessName: widget.business.name,
+                ),
+              )),
+            ),
+            const SizedBox(height: AppSpacing.lg),
             _buildModernSettingsCard(
                 icon: Icons.person_outline,
                 title: 'بياناتي الشخصية',
@@ -268,23 +305,6 @@ class _ProfileSettingsPageState extends ConsumerState<ProfileSettingsPage> {
                         builder: (_) => BranchStaffScreen(
                             businessId: widget.business.id)))),
             const SizedBox(height: 12),
-            // Settings Cards with Modern Design
-            _buildModernSettingsCard(
-              icon: Icons.account_circle_rounded,
-              title: 'بيانات النشاط',
-              subtitle: 'الصورة والاسم والعنوان وطلبات التعديل',
-              color: theme.colorScheme.secondary,
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) =>
-                        AccountSettingsPage(business: widget.business),
-                  ),
-                );
-              },
-            ),
-            SizedBox(height: AppSpacing.sm),
             _buildModernSettingsCard(
               icon: Icons.language_rounded,
               title: loc.languageSettings,

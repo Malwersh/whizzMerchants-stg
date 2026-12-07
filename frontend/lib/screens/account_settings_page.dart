@@ -673,7 +673,9 @@ class _AccountSettingsPageState extends ConsumerState<AccountSettingsPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'بيانات النشاط',
+                  Localizations.localeOf(context).languageCode == 'ar'
+                      ? 'بيانات الفرع'
+                      : 'Branch details',
                   style: TextStyle(
                     fontSize:
                         ResponsiveHelper.getResponsiveFontSize(context, 24),
