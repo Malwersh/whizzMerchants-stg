@@ -22,10 +22,13 @@ import '../../models/order.dart';
 import '../../services/order_service.dart';
 import '../../services/app_state.dart';
 import '../../services/api_service.dart';
+import '../../services/person_onboarding_service.dart'
+    show BranchReceptionUnavailable;
 import '../../providers/session_provider.dart';
 import '../../providers/business_provider.dart';
 import '../../widgets/modern_navigation_rail.dart';
 import '../../widgets/top_app_bar.dart';
+import '../../widgets/order_reception_failure_sheet.dart';
 import '../../widgets/modern_sidebar.dart';
 import '../../utils/responsive_helper.dart';
 import 'package:whizz_merchants/l10n/app_localizations.dart';
@@ -38,11 +41,13 @@ import '../../services/commercial_notice_navigation.dart';
 class BusinessDashboard extends ConsumerStatefulWidget {
   final Business? initialBusiness;
   final BranchEmployeeAccess? employeeAccess;
+  final bool canReviewReadiness;
 
   const BusinessDashboard({
     super.key,
     this.initialBusiness,
     this.employeeAccess,
+    this.canReviewReadiness = false,
   });
 
   @override
@@ -53,6 +58,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   int _selectedIndex = 0;
   bool _isOnline = true;
+  bool _updatingOnlineStatus = false;
   List<Order> _orders = [];
   bool _loadingOrders = false;
   Timer? _ownerAccessTimer;
@@ -173,14 +179,16 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
 
   /// Toggle online/offline status and update backend
   Future<void> _toggleOnlineStatus(bool isOnline) async {
+    if (_updatingOnlineStatus) return;
+    final session = ref.read(sessionProvider);
+    if (!session.isAuthenticated || session.businessId == null) {
+      _showSessionExpiredSnack();
+      return;
+    }
+    bool sameSession() =>
+        mounted && identical(ref.read(sessionProvider), session);
+    setState(() => _updatingOnlineStatus = true);
     try {
-      // Get current session data
-      final session = ref.read(sessionProvider);
-      if (!session.isAuthenticated || session.businessId == null) {
-        _showSessionExpiredSnack();
-        return;
-      }
-
       // Create API service instance
       final apiService = ApiService();
 
@@ -188,7 +196,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
           ? ''
           : (await apiService.getMerchantDetails()).id;
 
-      if (!mounted || !identical(ref.read(sessionProvider), session)) return;
+      if (!sameSession()) return;
       // Call API to update online status
       await apiService.updateBusinessOnlineStatus(
         session.businessId!,
@@ -196,7 +204,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
         isOnline,
       );
 
-      if (!mounted || !identical(ref.read(sessionProvider), session)) return;
+      if (!sameSession()) return;
       // Update local state
       setState(() {
         _isOnline = isOnline;
@@ -218,21 +226,29 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
         duration: const Duration(seconds: 2),
       );
     } on AuthTokenExpiredException catch (e) {
-      await _handleAuthFailure('Toggling online status (token expired)', e);
+      if (sameSession()) {
+        await _handleAuthFailure('Toggling online status (token expired)', e);
+      }
     } on UnauthorizedException catch (e) {
-      await _handleAuthFailure('Toggling online status (unauthorized)', e);
+      if (sameSession()) {
+        await _handleAuthFailure('Toggling online status (unauthorized)', e);
+      }
     } catch (error) {
-      debugPrint('❌ Toggle status error: $error');
-
-      // Show error message
-      if (!mounted) return;
-      showAdaptiveSnackBar(
-        context: context,
-        message: AppLocalizations.of(context)!
-            .failedToUpdateRestaurantStatus(error.toString()),
-        type: AdaptiveSnackBarType.error,
-        duration: const Duration(seconds: 3),
+      debugPrint('Toggle status failed: ${error.runtimeType}');
+      if (!sameSession() || ModalRoute.of(context)?.isCurrent != true) return;
+      final review = await showOrderReceptionFailureSheet(
+        context,
+        enabling: isOnline,
+        branchUnavailable: error is BranchReceptionUnavailable,
+        canReviewReadiness: widget.canReviewReadiness,
       );
+      if (review == true &&
+          sameSession() &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop(true);
+      }
+    } finally {
+      if (mounted) setState(() => _updatingOnlineStatus = false);
     }
   }
 
@@ -351,7 +367,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
         businessId: business.id,
         title: business.name,
         isOnline: _isOnline,
-        onToggleStatus: (value) async => await _toggleOnlineStatus(value),
+        onToggleStatus: _updatingOnlineStatus ? null : _toggleOnlineStatus,
         onReturnOrder: () => _showReturnOrderFeature(context),
         onNavigate: (index) => _onNavigate(index),
         isLoading: _loadingOrders,

@@ -11,6 +11,10 @@ class PhoneAlreadyRegisteredException implements Exception {
   const PhoneAlreadyRegisteredException();
 }
 
+class BranchReceptionUnavailable implements Exception {
+  const BranchReceptionUnavailable();
+}
+
 class LegalRegistrationException implements Exception {
   final String code;
   LegalRegistrationException(this.code);
@@ -69,6 +73,15 @@ class PersonOnboardingService {
         .timeout(const Duration(seconds: 20));
     final data = Map<String, dynamic>.from(jsonDecode(response.body));
     if (response.statusCode != 200) {
+      final receptionData = body?['data'];
+      if (route == 'branch-setup' &&
+          body?['action'] == 'set_online' &&
+          receptionData is Map &&
+          receptionData['online'] == true &&
+          response.statusCode == 409 &&
+          data['code'] == 'BRANCH_UNAVAILABLE') {
+        throw const BranchReceptionUnavailable();
+      }
       if (path == 'person-registration' &&
           data['code'] == 'PHONE_ALREADY_REGISTERED') {
         throw const PhoneAlreadyRegisteredException();
