@@ -4,12 +4,19 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:whizz_merchants/screens/notification_settings_page.dart';
 
 void main() {
-  testWidgets('denied permission opens OS settings without claiming enabled', (tester) async {
+  testWidgets('denied permission opens OS settings without claiming enabled',
+      (tester) async {
     var opened = 0, registered = 0;
-    await tester.pumpWidget(MaterialApp(home: NotificationSettingsPage(
+    await tester.pumpWidget(MaterialApp(
+        home: NotificationSettingsPage(
       readPermission: () async => AuthorizationStatus.denied,
-      openSettings: () async { opened++; return true; },
-      registerDevice: () async { registered++; },
+      openSettings: () async {
+        opened++;
+        return true;
+      },
+      registerDevice: () async {
+        registered++;
+      },
       registrationStatus: ValueNotifier('لم يُسجّل هذا الجهاز بعد.'),
     )));
     await tester.pumpAndSettle();
@@ -20,12 +27,19 @@ void main() {
     expect(opened, 1);
     expect(registered, 0);
   });
-  testWidgets('undetermined permission requests consent then registers', (tester) async {
+  testWidgets('undetermined permission requests consent then registers',
+      (tester) async {
     var requested = 0, registered = 0;
-    await tester.pumpWidget(MaterialApp(home: NotificationSettingsPage(
+    await tester.pumpWidget(MaterialApp(
+        home: NotificationSettingsPage(
       readPermission: () async => AuthorizationStatus.notDetermined,
-      requestPermission: () async { requested++; return AuthorizationStatus.authorized; },
-      registerDevice: () async { registered++; },
+      requestPermission: () async {
+        requested++;
+        return AuthorizationStatus.authorized;
+      },
+      registerDevice: () async {
+        registered++;
+      },
       registrationStatus: ValueNotifier('جارٍ التسجيل'),
     )));
     await tester.pumpAndSettle();
@@ -35,11 +49,16 @@ void main() {
     expect(registered, 1);
     expect(find.text('الإشعارات مسموحة على هذا الجهاز'), findsOneWidget);
   });
-  testWidgets('resume rereads OS permission and registers newly authorized device', (tester) async {
+  testWidgets(
+      'resume rereads OS permission and registers newly authorized device',
+      (tester) async {
     var permission = AuthorizationStatus.denied, registered = 0;
-    await tester.pumpWidget(MaterialApp(home: NotificationSettingsPage(
+    await tester.pumpWidget(MaterialApp(
+        home: NotificationSettingsPage(
       readPermission: () async => permission,
-      registerDevice: () async { registered++; },
+      registerDevice: () async {
+        registered++;
+      },
       registrationStatus: ValueNotifier('لم يُسجّل هذا الجهاز بعد.'),
     )));
     await tester.pumpAndSettle();
@@ -49,5 +68,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(registered, 1);
     expect(find.text('الإشعارات مسموحة على هذا الجهاز'), findsOneWidget);
+  });
+  testWidgets(
+      'an order category opens its explanation without changing device settings',
+      (tester) async {
+    var registered = 0;
+    await tester.pumpWidget(MaterialApp(
+        home: NotificationSettingsPage(
+      readPermission: () async => AuthorizationStatus.authorized,
+      registerDevice: () async {
+        registered++;
+      },
+      registrationStatus: ValueNotifier('تم تسجيل هذا الجهاز للإشعارات.'),
+    )));
+    await tester.pumpAndSettle();
+    final orders = find.text('وصول الطلبات الجديدة');
+    await tester.scrollUntilVisible(orders, 200);
+    await tester.pumpAndSettle();
+    final explanation = find.textContaining('الأجهزة المخوّلة');
+    expect(explanation, findsNothing);
+    final before = registered;
+    await tester.tap(orders);
+    await tester.pumpAndSettle();
+    expect(explanation, findsOneWidget);
+    expect(registered, before);
   });
 }

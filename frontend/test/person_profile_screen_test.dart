@@ -62,6 +62,10 @@ void main() {
     final api = FakeProfileApi();
     await t.pumpWidget(MaterialApp(home: PersonProfileScreen(service: api)));
     await t.pumpAndSettle();
+    expect(find.text('الاسم القديم'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await t.tap(find.text('تعديل البيانات'));
+    await t.pumpAndSettle();
     await t.enterText(
         find.widgetWithText(TextField, 'الاسم الشخصي'), 'محمد علي');
     await t.tap(find.text('حفظ بياناتي'));
@@ -77,6 +81,9 @@ void main() {
     final api = FakeProfileApi();
     await t.pumpWidget(MaterialApp(home: PersonProfileScreen(service: api)));
     await t.pumpAndSettle();
+    await t.tap(find.text('تغيير رقم الهاتف'));
+    await t.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
     await t.enterText(
         find.widgetWithText(TextField, 'الرقم الجديد'), '07811111111');
     await t.ensureVisible(find.text('بدء التحقق'));
@@ -91,6 +98,8 @@ void main() {
     await t.tap(find.text('تأكيد ومتابعة'));
     await t.pumpAndSettle();
     expect(find.textContaining('حُفظ هاتف الدخول الجديد'), findsOneWidget);
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.text('+9647811111111'), findsOneWidget);
     expect(api.requests.first['scope'], 'PERSONAL');
   });
   testWidgets('branch phone editor never offers personal name edit', (t) async {
@@ -99,6 +108,8 @@ void main() {
         home: PersonProfileScreen(service: api, businessId: 'branch')));
     await t.pumpAndSettle();
     expect(find.text('حفظ بياناتي'), findsNothing);
+    await t.tap(find.text('تغيير هاتف الفرع'));
+    await t.pumpAndSettle();
     await t.enterText(
         find.widgetWithText(TextField, 'الرقم الجديد'), '07811111111');
     await t.tap(find.text('بدء التحقق'));

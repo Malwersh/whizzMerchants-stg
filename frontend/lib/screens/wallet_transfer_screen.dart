@@ -559,11 +559,30 @@ class _WalletTransferScreenState extends State<_UnlockedWalletTransferScreen> {
 
 class WalletTransferScreen extends StatelessWidget {
   final String businessId;
-  const WalletTransferScreen({super.key, required this.businessId});
+  const WalletTransferScreen._({required this.businessId});
+
+  static bool get _requiresVerification =>
+      AppConfig.isStaging || AppConfig.isProduction || merchantFinancialLockEnabled;
+
+  static Future<void> open(BuildContext context, {required String businessId}) async {
+    if (_requiresVerification) {
+      final confirmed = await MerchantFinancialGate.ensureUnlocked(
+        context,
+        branchId: businessId,
+        explanation:
+            'لفتح محفظة الفرع وتحويل الرصيد، أكّد هويتك برمز يُرسل إلى هاتف المالك الموثّق.',
+      );
+      if (!confirmed || !context.mounted) return;
+    }
+    await Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => WalletTransferScreen._(businessId: businessId),
+    ));
+  }
+
   @override
   Widget build(BuildContext context) {
     final child = _UnlockedWalletTransferScreen(businessId: businessId);
-    if (!AppConfig.isProduction && !merchantFinancialLockEnabled) return child;
+    if (!_requiresVerification) return child;
     return MerchantFinancialGate(branchId: businessId, child: child);
   }
 }

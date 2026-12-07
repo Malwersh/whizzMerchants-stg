@@ -17,17 +17,32 @@ import FirebaseMessaging
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    // Read the existing bundled configuration without embedding keys in source.
-    let mapsEnvURLs = [
-      Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/.env"),
-      Bundle.main.bundleURL.appendingPathComponent("flutter_assets/.env")
-    ]
-    for url in mapsEnvURLs {
-      if let contents = try? String(contentsOf: url, encoding: .utf8),
-         let line = contents.components(separatedBy: .newlines).first(where: { $0.hasPrefix("GOOGLE_MAPS_API_KEY=") }) {
-        let key = String(line.dropFirst("GOOGLE_MAPS_API_KEY=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-        if !key.isEmpty { GMSServices.provideAPIKey(key) }
-        break
+    let assetPath = FlutterDartProject.lookupKey(forAsset: ".env")
+    let envURL = Bundle.main.bundleURL.appendingPathComponent(assetPath)
+    let env = try? String(contentsOf: envURL, encoding: .utf8)
+    let mapsKey = env?.components(separatedBy: .newlines).lazy.compactMap { line -> String? in
+      let parts = line.split(separator: "=", maxSplits: 1)
+      guard parts.count == 2,
+            parts[0].trimmingCharacters(in: .whitespaces) == "GOOGLE_MAPS_API_KEY"
+      else { return nil }
+      return parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"' ").union(.whitespaces))
+    }.first
+    let mapsReady: Bool
+    if let mapsKey = mapsKey, !mapsKey.isEmpty {
+      mapsReady = GMSServices.provideAPIKey(mapsKey)
+    } else {
+      mapsReady = false
+    }
+    if let registrar = registrar(forPlugin: "MerchantMapsConfiguration") {
+      FlutterMethodChannel(
+        name: "com.whizz.merchants/maps",
+        binaryMessenger: registrar.messenger()
+      ).setMethodCallHandler { call, result in
+        if call.method == "isConfigured" {
+          result(mapsReady)
+        } else {
+          result(FlutterMethodNotImplemented)
+        }
       }
     }
     // Register plugins (Firebase will be auto-configured by plugin)

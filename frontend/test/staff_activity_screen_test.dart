@@ -180,6 +180,9 @@ void main() {
     await t.pumpWidget(app(api));
     await t.pumpAndSettle();
     expect(find.text('عرض رصيد المحفظة'), findsOneWidget);
+    await t.scrollUntilVisible(find.text('عرض حركات المحفظة'), 150,
+        scrollable: find.byType(Scrollable).first);
+    await t.pumpAndSettle();
     expect(find.text('عرض حركات المحفظة'), findsOneWidget);
     expect(find.textContaining('الفترة: 2026-01-01 — 2026-01-02 (UTC)'),
         findsWidgets);

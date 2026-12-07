@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import '../../widgets/merchant_financial_gate.dart';
 import '../order_reception_settings_page.dart';
 import '../../widgets/merchant_order_attention.dart';
 import '../../widgets/commercial_requests_banner.dart';
@@ -16,7 +15,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../orders_page.dart';
 import '../products_management_screen.dart';
-import '../analytics_page.dart';
 import '../discount_management_page.dart';
 import '../profile_settings_page.dart';
 import '../../models/business.dart';
@@ -24,10 +22,13 @@ import '../../models/order.dart';
 import '../../services/order_service.dart';
 import '../../services/app_state.dart';
 import '../../services/api_service.dart';
+import '../../services/person_onboarding_service.dart'
+    show BranchReceptionUnavailable;
 import '../../providers/session_provider.dart';
 import '../../providers/business_provider.dart';
 import '../../widgets/modern_navigation_rail.dart';
 import '../../widgets/top_app_bar.dart';
+import '../../widgets/order_reception_failure_sheet.dart';
 import '../../widgets/modern_sidebar.dart';
 import '../../utils/responsive_helper.dart';
 import 'package:whizz_merchants/l10n/app_localizations.dart';
@@ -40,11 +41,13 @@ import '../../services/commercial_notice_navigation.dart';
 class BusinessDashboard extends ConsumerStatefulWidget {
   final Business? initialBusiness;
   final BranchEmployeeAccess? employeeAccess;
+  final bool canReviewReadiness;
 
   const BusinessDashboard({
     super.key,
     this.initialBusiness,
     this.employeeAccess,
+    this.canReviewReadiness = false,
   });
 
   @override
@@ -55,6 +58,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   int _selectedIndex = 0;
   bool _isOnline = true;
+  bool _updatingOnlineStatus = false;
   List<Order> _orders = [];
   bool _loadingOrders = false;
   Timer? _ownerAccessTimer;
@@ -166,6 +170,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
     debugPrint('🔄 Tab changed to index: $index - validating session...');
     final sessionNotifier = ref.read(sessionProvider.notifier);
     await sessionNotifier.onAppResumed();
+    if (!mounted) return;
 
     setState(() {
       _selectedIndex = index;
@@ -174,14 +179,16 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
 
   /// Toggle online/offline status and update backend
   Future<void> _toggleOnlineStatus(bool isOnline) async {
+    if (_updatingOnlineStatus) return;
+    final session = ref.read(sessionProvider);
+    if (!session.isAuthenticated || session.businessId == null) {
+      _showSessionExpiredSnack();
+      return;
+    }
+    bool sameSession() =>
+        mounted && identical(ref.read(sessionProvider), session);
+    setState(() => _updatingOnlineStatus = true);
     try {
-      // Get current session data
-      final session = ref.read(sessionProvider);
-      if (!session.isAuthenticated || session.businessId == null) {
-        _showSessionExpiredSnack();
-        return;
-      }
-
       // Create API service instance
       final apiService = ApiService();
 
@@ -189,7 +196,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
           ? ''
           : (await apiService.getMerchantDetails()).id;
 
-      if (!mounted || !identical(ref.read(sessionProvider), session)) return;
+      if (!sameSession()) return;
       // Call API to update online status
       await apiService.updateBusinessOnlineStatus(
         session.businessId!,
@@ -197,7 +204,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
         isOnline,
       );
 
-      if (!mounted || !identical(ref.read(sessionProvider), session)) return;
+      if (!sameSession()) return;
       // Update local state
       setState(() {
         _isOnline = isOnline;
@@ -219,21 +226,29 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
         duration: const Duration(seconds: 2),
       );
     } on AuthTokenExpiredException catch (e) {
-      await _handleAuthFailure('Toggling online status (token expired)', e);
+      if (sameSession()) {
+        await _handleAuthFailure('Toggling online status (token expired)', e);
+      }
     } on UnauthorizedException catch (e) {
-      await _handleAuthFailure('Toggling online status (unauthorized)', e);
+      if (sameSession()) {
+        await _handleAuthFailure('Toggling online status (unauthorized)', e);
+      }
     } catch (error) {
-      debugPrint('❌ Toggle status error: $error');
-
-      // Show error message
-      if (!mounted) return;
-      showAdaptiveSnackBar(
-        context: context,
-        message: AppLocalizations.of(context)!
-            .failedToUpdateRestaurantStatus(error.toString()),
-        type: AdaptiveSnackBarType.error,
-        duration: const Duration(seconds: 3),
+      debugPrint('Toggle status failed: ${error.runtimeType}');
+      if (!sameSession() || ModalRoute.of(context)?.isCurrent != true) return;
+      final review = await showOrderReceptionFailureSheet(
+        context,
+        enabling: isOnline,
+        branchUnavailable: error is BranchReceptionUnavailable,
+        canReviewReadiness: widget.canReviewReadiness,
       );
+      if (review == true &&
+          sameSession() &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop(true);
+      }
+    } finally {
+      if (mounted) setState(() => _updatingOnlineStatus = false);
     }
   }
 
@@ -319,14 +334,6 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
       case 1:
         return ProductsManagementScreen(business: business);
       case 2:
-        final analytics = AnalyticsPage(
-          key: ValueKey(business.id),
-          businessId: business.id,
-        );
-        return merchantFinancialLockEnabled
-            ? MerchantFinancialGate(branchId: business.id, child: analytics)
-            : analytics;
-      case 3:
         return Localizations.override(
           context: context,
           locale: const Locale('ar'),
@@ -340,7 +347,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
             ),
           ),
         );
-      case 4:
+      case 3:
         return ProfileSettingsPage(
           business: business,
           orders: _orders,
@@ -351,12 +358,16 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
   }
 
   Widget _buildMobileLayout(Business business) {
+    final loc = AppLocalizations.of(context)!;
+    final products = Localizations.localeOf(context).languageCode == 'ar'
+        ? 'المنتجات'
+        : loc.products;
     return Scaffold(
       appBar: TopAppBar(
         businessId: business.id,
         title: business.name,
         isOnline: _isOnline,
-        onToggleStatus: (value) async => await _toggleOnlineStatus(value),
+        onToggleStatus: _updatingOnlineStatus ? null : _toggleOnlineStatus,
         onReturnOrder: () => _showReturnOrderFeature(context),
         onNavigate: (index) => _onNavigate(index),
         isLoading: _loadingOrders,
@@ -371,7 +382,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
           color: WhizzColors.white,
           border: Border(
             top: BorderSide(
-              color: Theme.of(context).colorScheme.secondary.withOpacity(0.1),
+              color: Theme.of(context).colorScheme.secondary.withValues(alpha: 0.1),
               width: 2,
             ),
           ),
@@ -384,84 +395,20 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
           elevation: 0,
           selectedItemColor: WhizzColors.secondary,
           unselectedItemColor: WhizzColors.grey600,
-          showSelectedLabels: false,
-          showUnselectedLabels: false,
+          selectedFontSize: 12,
+          unselectedFontSize: 12,
           items: [
-            BottomNavigationBarItem(
-              icon: Icon(
-                Icons.shopping_bag_outlined,
-                color: _selectedIndex == 0
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
+            for (final (icon, activeIcon, label) in [
+              (Icons.shopping_bag_outlined, Icons.shopping_bag, loc.orders),
+              (Icons.inventory_2_outlined, Icons.inventory_2, products),
+              (Icons.local_offer_outlined, Icons.local_offer, loc.discounts),
+              (Icons.settings_outlined, Icons.settings, loc.settings),
+            ])
+              BottomNavigationBarItem(
+                icon: Icon(icon),
+                activeIcon: Icon(activeIcon),
+                label: label,
               ),
-              activeIcon: Icon(
-                Icons.shopping_bag_outlined,
-                color: _selectedIndex == 0
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              label: '',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(
-                Icons.inventory_2_outlined,
-                color: _selectedIndex == 1
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              activeIcon: Icon(
-                Icons.inventory_2_outlined,
-                color: _selectedIndex == 1
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              label: '',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(
-                Icons.analytics_outlined,
-                color: _selectedIndex == 2
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              activeIcon: Icon(
-                Icons.analytics_outlined,
-                color: _selectedIndex == 2
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              label: '',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(
-                Icons.local_offer_outlined,
-                color: _selectedIndex == 3
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              activeIcon: Icon(
-                Icons.local_offer_outlined,
-                color: _selectedIndex == 3
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              label: '',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(
-                Icons.settings_outlined,
-                color: _selectedIndex == 4
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              activeIcon: Icon(
-                Icons.settings_outlined,
-                color: _selectedIndex == 4
-                    ? WhizzColors.primary
-                    : WhizzColors.secondary,
-              ),
-              label: '',
-            ),
           ],
         ),
       ),
