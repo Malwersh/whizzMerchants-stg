@@ -1,12 +1,13 @@
-import '../services/sound_notification_settings.dart';
-import '../core/design_system/design_system.dart';
-import 'auth/auth_surface.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:permission_handler/permission_handler.dart'
     show openAppSettings;
+
+import '../core/design_system/design_system.dart';
 import '../services/push_notifications_service.dart';
+import '../services/sound_notification_settings.dart';
+import 'auth/auth_surface.dart';
 
 /// Device permission comes from the OS. No local switches pretending to control
 /// server delivery; category delivery preferences require a server contract.
@@ -112,139 +113,290 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     };
     final granted = _permission == AuthorizationStatus.authorized ||
         _permission == AuthorizationStatus.provisional;
-    final textTheme = Theme.of(context).textTheme;
     final sound = SoundNotificationSettings();
+    final needsConsent = _permission == AuthorizationStatus.notDetermined;
     return AuthSurface(
       child: Directionality(
         textDirection: TextDirection.rtl,
         child: Scaffold(
-          backgroundColor: WhizzColors.grey50,
-          appBar: AppBar(title: const Text('إعدادات الإشعارات')),
-          body: ListView(
-            padding: const EdgeInsets.all(20),
-            children: [
-              if (_busy) const LinearProgressIndicator(),
-              if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Text(_error!,
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.error)),
-                ),
-              _panel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+          backgroundColor:
+              Color.alphaBlend(WhizzColors.borderLight, Colors.white),
+          appBar: AppBar(
+            title: const Text('إعدادات الإشعارات'),
+            centerTitle: true,
+            scrolledUnderElevation: 0,
+          ),
+          body: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: SafeArea(
+                top: false,
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
                   children: [
-                    ListTile(
-                      leading: Icon(granted
-                          ? Icons.notifications_active_outlined
-                          : Icons.notifications_none_outlined),
-                      title:
-                          Text('إذن الإشعارات', style: textTheme.titleMedium),
-                      subtitle: Text(status),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          if (_permission == AuthorizationStatus.notDetermined)
-                            FilledButton(
-                              onPressed:
-                                  _busy ? null : () => _load(request: true),
-                              child: const Text('السماح بالإشعارات'),
+                    if (_busy)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 12),
+                        child: LinearProgressIndicator(),
+                      ),
+                    if (_error case final error?)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            error,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
                             ),
-                          OutlinedButton.icon(
-                            onPressed: _busy ? null : _openSettings,
-                            icon: const Icon(Icons.settings_outlined),
-                            label: const Text('فتح إعدادات الهاتف'),
+                          ),
+                        ),
+                      ),
+                    _panel(
+                      background: WhizzColors.secondary,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _NotificationRow(
+                            icon: granted
+                                ? Icons.notifications_active_outlined
+                                : Icons.notifications_none_outlined,
+                            title: 'إذن الإشعارات',
+                            description: status,
+                            onDark: true,
+                          ),
+                          const SizedBox(height: 16),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              if (needsConsent)
+                                FilledButton(
+                                  onPressed:
+                                      _busy ? null : () => _load(request: true),
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: WhizzColors.primary,
+                                    foregroundColor: WhizzColors.secondary,
+                                    disabledBackgroundColor: Colors.white24,
+                                    disabledForegroundColor: Colors.white70,
+                                  ),
+                                  child: const Text('السماح بالإشعارات'),
+                                ),
+                              FilledButton.tonalIcon(
+                                onPressed: _busy ? null : _openSettings,
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: Colors.white,
+                                  foregroundColor: WhizzColors.secondary,
+                                  disabledBackgroundColor: Colors.white24,
+                                  disabledForegroundColor: Colors.white70,
+                                ),
+                                icon: const Icon(Icons.settings_outlined),
+                                label: const Text('فتح إعدادات الهاتف'),
+                              ),
+                            ],
                           ),
                         ],
                       ),
                     ),
-                    const Divider(height: 1),
-                    ListTile(
-                      leading: const Icon(Icons.phone_android_outlined),
-                      title: Text('تسجيل الجهاز', style: textTheme.titleMedium),
-                      subtitle: ValueListenableBuilder<String>(
-                        valueListenable: widget.registrationStatus ??
-                            PushNotificationsService
-                                .instance.registrationStatus,
-                        builder: (_, value, __) => Text(value),
+                    const SizedBox(height: 12),
+                    _panel(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ValueListenableBuilder<String>(
+                            valueListenable: widget.registrationStatus ??
+                                PushNotificationsService
+                                    .instance.registrationStatus,
+                            builder: (_, value, __) => _NotificationRow(
+                              icon: Icons.phone_android_outlined,
+                              title: 'تسجيل الجهاز',
+                              description: value,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          FilledButton.tonalIcon(
+                            onPressed: _busy ? null : () => _load(),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: WhizzColors.borderLight,
+                              foregroundColor: WhizzColors.secondary,
+                            ),
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('تحديث الإذن وتسجيل الجهاز'),
+                          ),
+                        ],
                       ),
                     ),
-                    Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                        child: TextButton.icon(
-                          onPressed: _busy ? null : () => _load(),
-                          icon: const Icon(Icons.refresh),
-                          label: const Text('تحديث الإذن وتسجيل الجهاز'),
+                    const SizedBox(height: 12),
+                    _panel(
+                      padding: EdgeInsets.zero,
+                      child: ListenableBuilder(
+                        listenable: sound,
+                        builder: (context, _) => SwitchListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 8,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: AppDimensions.borderRadiusXLValue,
+                          ),
+                          title: Text(
+                            'صوت الطلبات الجديدة داخل التطبيق',
+                            style: _notificationTitle(context),
+                          ),
+                          subtitle: Text(
+                            'تبقى التنبيهات المرئية عند كتم الصوت.',
+                            style: _notificationDescription(context),
+                          ),
+                          value:
+                              sound.soundEnabled && sound.newOrderSoundEnabled,
+                          onChanged: (value) async {
+                            await sound.setSoundEnabled(value);
+                            await sound.setNewOrderSoundEnabled(value);
+                          },
+                          secondary: const _NotificationIcon(
+                            Icons.volume_up_outlined,
+                          ),
                         ),
                       ),
                     ),
-                  ],
-                ),
-              ),
-              _panel(
-                child: ListenableBuilder(
-                  listenable: sound,
-                  builder: (context, _) => SwitchListTile(
-                    title: const Text('صوت الطلبات الجديدة داخل التطبيق'),
-                    subtitle:
-                        const Text('تبقى التنبيهات المرئية عند كتم الصوت.'),
-                    value: sound.soundEnabled && sound.newOrderSoundEnabled,
-                    onChanged: (value) async {
-                      await sound.setSoundEnabled(value);
-                      await sound.setNewOrderSoundEnabled(value);
-                    },
-                    secondary: const Icon(Icons.volume_up_outlined),
-                  ),
-                ),
-              ),
-              _panel(
-                child: Column(
-                  children: [
-                    ListTile(
-                      title:
-                          Text('أنواع الإشعارات', style: textTheme.titleMedium),
-                      subtitle: const Text('تصل الإشعارات حسب دورك وصلاحياتك.'),
+                    const SizedBox(height: 20),
+                    Padding(
+                      padding: const EdgeInsetsDirectional.only(start: 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('أنواع الإشعارات',
+                              style: _notificationTitle(context)),
+                          const SizedBox(height: 4),
+                          Text(
+                            'تصل الإشعارات حسب دورك وصلاحياتك.',
+                            style: _notificationDescription(context),
+                          ),
+                        ],
+                      ),
                     ),
-                    const Divider(height: 1),
-                    const ListTile(
-                      leading: Icon(Icons.shopping_bag_outlined),
-                      title: Text('الطلبات'),
-                      subtitle: Text('الطلبات الجديدة وتحديثات حالتها.'),
-                    ),
-                    const ListTile(
-                      leading: Icon(Icons.handshake_outlined),
-                      title: Text('المشاركات التجارية'),
-                      subtitle: Text('طلبات الموافقة على تمويل الخصومات.'),
-                    ),
-                    const ListTile(
-                      leading: Icon(Icons.account_balance_wallet_outlined),
-                      title: Text('المحفظة'),
-                      subtitle: Text('التحديثات المالية المرتبطة بحسابك.'),
+                    const SizedBox(height: 12),
+                    _panel(
+                      child: const Column(
+                        children: [
+                          _NotificationRow(
+                            icon: Icons.shopping_bag_outlined,
+                            title: 'الطلبات',
+                            description: 'الطلبات الجديدة وتحديثات حالتها.',
+                          ),
+                          SizedBox(height: 16),
+                          _NotificationRow(
+                            icon: Icons.handshake_outlined,
+                            title: 'المشاركات التجارية',
+                            description: 'طلبات الموافقة على تمويل الخصومات.',
+                          ),
+                          SizedBox(height: 16),
+                          _NotificationRow(
+                            icon: Icons.account_balance_wallet_outlined,
+                            title: 'المحفظة',
+                            description: 'التحديثات المالية المرتبطة بحسابك.',
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _panel({required Widget child}) => Card(
-        elevation: 0,
-        margin: const EdgeInsets.only(bottom: 14),
-        shape: RoundedRectangleBorder(
+  Widget _panel({
+    required Widget child,
+    Color background = Colors.white,
+    EdgeInsetsGeometry padding = const EdgeInsets.all(16),
+  }) =>
+      DecoratedBox(
+        decoration: BoxDecoration(
+          color: background,
           borderRadius: AppDimensions.borderRadiusXLValue,
-          side: BorderSide(color: WhizzColors.borderPrimary),
+          boxShadow: [
+            BoxShadow(
+              color: WhizzColors.borderLight,
+              blurRadius: 14,
+              offset: const Offset(0, 4),
+            ),
+          ],
         ),
-        child: child,
+        child: Material(
+          type: MaterialType.transparency,
+          borderRadius: AppDimensions.borderRadiusXLValue,
+          clipBehavior: Clip.antiAlias,
+          child: Padding(padding: padding, child: child),
+        ),
+      );
+}
+
+TextStyle? _notificationTitle(BuildContext context, {bool onDark = false}) =>
+    Theme.of(context).textTheme.titleMedium?.copyWith(
+          color: onDark ? Colors.white : WhizzColors.secondary,
+          fontWeight: FontWeight.w700,
+        );
+
+TextStyle? _notificationDescription(BuildContext context,
+        {bool onDark = false}) =>
+    Theme.of(context).textTheme.bodyMedium?.copyWith(
+          color: onDark ? Colors.white : Colors.black54,
+        );
+
+class _NotificationRow extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String description;
+  final bool onDark;
+
+  const _NotificationRow({
+    required this.icon,
+    required this.title,
+    required this.description,
+    this.onDark = false,
+  });
+
+  @override
+  Widget build(BuildContext context) => Row(
+        children: [
+          _NotificationIcon(icon, onDark: onDark),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: _notificationTitle(context, onDark: onDark)),
+                const SizedBox(height: 3),
+                Text(
+                  description,
+                  style: _notificationDescription(context, onDark: onDark),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+}
+
+class _NotificationIcon extends StatelessWidget {
+  final IconData icon;
+  final bool onDark;
+
+  const _NotificationIcon(this.icon, {this.onDark = false});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: onDark ? WhizzColors.primary : WhizzColors.borderPrimary,
+          borderRadius: AppDimensions.borderRadiusMDValue,
+        ),
+        child: Icon(icon, color: WhizzColors.secondary, size: 22),
       );
 }
