@@ -559,11 +559,19 @@ class _WalletTransferScreenState extends State<_UnlockedWalletTransferScreen> {
 
 class WalletTransferScreen extends StatelessWidget {
   final String businessId;
-  const WalletTransferScreen({super.key, required this.businessId});
+  final bool requireFinancialVerification;
+  const WalletTransferScreen({
+    super.key,
+    required this.businessId,
+    this.requireFinancialVerification = false,
+  });
   @override
   Widget build(BuildContext context) {
     final child = _UnlockedWalletTransferScreen(businessId: businessId);
-    if (!AppConfig.isProduction && !merchantFinancialLockEnabled) return child;
+    if (!requireFinancialVerification &&
+        !AppConfig.isProduction && !merchantFinancialLockEnabled) {
+      return child;
+    }
     return MerchantFinancialGate(branchId: businessId, child: child);
   }
 }

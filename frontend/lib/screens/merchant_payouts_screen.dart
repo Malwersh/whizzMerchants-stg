@@ -742,11 +742,13 @@ class MerchantPayoutsScreen extends StatelessWidget {
   final String businessId;
   final PersonOnboardingService? service;
   final bool autoRefreshAccount;
+  final bool requireFinancialVerification;
   const MerchantPayoutsScreen({
     super.key,
     required this.businessId,
     this.service,
     this.autoRefreshAccount = true,
+    this.requireFinancialVerification = false,
   });
   @override
   Widget build(BuildContext context) {
@@ -755,7 +757,8 @@ class MerchantPayoutsScreen extends StatelessWidget {
       service: service,
       autoRefreshAccount: autoRefreshAccount,
     );
-    if ((!AppConfig.isProduction && !merchantFinancialLockEnabled) ||
+    if ((!requireFinancialVerification &&
+            !AppConfig.isProduction && !merchantFinancialLockEnabled) ||
         service is BranchSettlementService) {
       return child;
     }

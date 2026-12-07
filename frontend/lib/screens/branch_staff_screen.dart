@@ -7,6 +7,7 @@ import 'branch_device_setup_screen.dart';
 import 'staff_grant_editor.dart';
 import 'staff_product_activity_screen.dart';
 import 'auth/auth_surface.dart';
+import '../core/design_system/design_system.dart';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 import '../services/person_onboarding_service.dart';
@@ -185,6 +186,10 @@ class _BranchStaffScreenState extends State<BranchStaffScreen> {
                           : 'دعواتي وعضوياتي'),
                   automaticallyImplyLeading: !widget.employeeHome,
                   actions: [
+                    IconButton(
+                        tooltip: 'تحديث',
+                        onPressed: busy ? null : load,
+                        icon: const Icon(Icons.refresh)),
                     if (widget.employeeHome)
                       IconButton(
                           tooltip: 'تسجيل الخروج',
@@ -193,31 +198,21 @@ class _BranchStaffScreenState extends State<BranchStaffScreen> {
                   ]),
               backgroundColor: const Color(0xFFF5F7FA),
               body: ListView(padding: const EdgeInsets.all(20), children: [
-                Card(
-                  elevation: 0,
-                  color: const Color(0xFF00296B),
-                  child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Icon(Icons.badge_outlined,
-                                color: Color(0xFFFDC500), size: 32),
-                            const SizedBox(height: 12),
-                            Text(owner ? 'فريق الفرع' : 'فروعك ومهامك',
-                                style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 24,
-                                    fontWeight: FontWeight.bold)),
-                            const SizedBox(height: 8),
-                            Text(
-                                owner
-                                    ? 'ادعُ الموظفين واختر نوع عمل كل شخص لهذا الفرع، ثم اعتمد جهاز الفرع للعمل.'
-                                    : 'اقبل دعوة المالك، ثم ابدأ العمل على جهاز الفرع المعتمد باستخدام PIN الشخصي.',
-                                style: const TextStyle(
-                                    color: Colors.white, height: 1.6)),
-                          ])),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    owner ? Icons.groups_outlined : Icons.badge_outlined,
+                    color: WhizzColors.secondary,
+                  ),
+                  title: Text(
+                    owner ? 'فريق الفرع' : 'فروعك ومهامك',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  subtitle: Text(owner
+                      ? 'أرسل الدعوات وحدد الصلاحيات وجهّز أجهزة العمل.'
+                      : 'بعد قبول الدعوة، افتح مهامك على جهاز الفرع برمز PIN الشخصي.'),
                 ),
+                const SizedBox(height: 12),
                 if (owner)
                   OutlinedButton.icon(
                       onPressed: () => Navigator.push(
@@ -244,8 +239,6 @@ class _BranchStaffScreenState extends State<BranchStaffScreen> {
                   Text(error!,
                       style: TextStyle(
                           color: Theme.of(context).colorScheme.error)),
-                TextButton(
-                    onPressed: busy ? null : load, child: const Text('تحديث')),
                 if (owner) ...[
                   const Text('دعوة موظف إلى هذا الفرع'),
                   TextField(
@@ -261,18 +254,28 @@ class _BranchStaffScreenState extends State<BranchStaffScreen> {
                   const Text(
                       'تظهر الدعوة لصاحب الرقم بعد دخوله والتحقق منه. لا ترسل هذه الخطوة رسالة نصية. تنتهي الدعوة بعد سبعة أيام.'),
                 ] else
-                  TextButton(
+                  OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(48),
+                        side: BorderSide(color: WhizzColors.borderPrimary),
+                      ),
                       onPressed: busy
                           ? null
                           : () => Navigator.push(
                               context,
                               MaterialPageRoute(
                                   builder: (_) => const PersonProfileScreen())),
-                      child: const Text('بياناتي الشخصية وإكمال الملف')),
+                      icon: const Icon(Icons.person_outline),
+                      label: const Text('بياناتي الشخصية')),
                 const Divider(),
-                const Text('الدعوات'),
-                if (invites.isEmpty && !busy && error == null)
-                  const Text('لا توجد دعوات.'),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(owner ? 'الدعوات المرسلة' : 'الدعوات الواردة',
+                      style: Theme.of(context).textTheme.titleMedium),
+                  subtitle: invites.isEmpty && !busy && error == null
+                      ? const Text('لا توجد دعوات.')
+                      : null,
+                ),
                 for (final i in invites)
                   Card(
                       child: ListTile(
@@ -307,9 +310,14 @@ class _BranchStaffScreenState extends State<BranchStaffScreen> {
                                   child: Text(owner ? 'إلغاء الدعوة' : 'قبول'))
                               : null)),
                 const Divider(),
-                Text(widget.employeeHome ? 'الفروع المفوضة لي' : 'العضويات'),
-                if (members.isEmpty && !busy && error == null)
-                  const Text('لا توجد عضويات.'),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(owner ? 'عضويات الفريق' : 'الفروع المفوضة لي',
+                      style: Theme.of(context).textTheme.titleMedium),
+                  subtitle: members.isEmpty && !busy && error == null
+                      ? const Text('لا توجد عضويات.')
+                      : null,
+                ),
                 for (final m in members)
                   Card(
                       child: Column(children: [

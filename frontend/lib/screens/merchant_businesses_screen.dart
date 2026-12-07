@@ -5,7 +5,6 @@ import 'notification_settings_page.dart';
 import '../widgets/commercial_requests_banner.dart';
 import '../services/commercial_notice_navigation.dart';
 import 'auth/auth_surface.dart';
-import 'branch_staff_screen.dart';
 import 'person_profile_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,7 +15,7 @@ import 'commercial_agreements_screen.dart';
 import '../providers/auth_provider_riverpod.dart';
 import '../providers/session_provider.dart';
 import 'dashboards/business_dashboard.dart';
-import 'merchant_wallet_accounts_screen.dart';
+import 'merchant_owner_branches_screen.dart';
 import 'wallet_transfer_screen.dart';
 import 'delete_account_screen.dart';
 
@@ -497,7 +496,7 @@ class _MerchantBusinessesScreenState
                           onPressed: () => Navigator.of(context).push(
                             MaterialPageRoute(
                                 builder: (_) =>
-                                    const MerchantWalletAccountsScreen()),
+                                    const MerchantOwnerBranchesScreen.finance()),
                           ),
                           icon:
                               const Icon(Icons.account_balance_wallet_outlined),
@@ -519,10 +518,10 @@ class _MerchantBusinessesScreenState
                           style: shortcutStyle,
                           onPressed: () => Navigator.of(context).push(
                             MaterialPageRoute(
-                                builder: (_) => const BranchStaffScreen()),
+                                builder: (_) => const MerchantOwnerBranchesScreen.staff()),
                           ),
                           icon: const Icon(Icons.groups_outlined),
-                          label: const Text('دعواتي وعضوياتي'),
+                          label: const Text('فرق الفروع والدعوات'),
                         ),
                         const SizedBox(height: 8),
                         OutlinedButton.icon(

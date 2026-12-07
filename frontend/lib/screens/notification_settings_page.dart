@@ -1,4 +1,6 @@
 import '../services/sound_notification_settings.dart';
+import '../core/design_system/design_system.dart';
+import 'auth/auth_surface.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -85,117 +87,164 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage>
     }
   }
 
+  Future<void> _openSettings() async {
+    try {
+      final opened = await (widget.openSettings?.call() ?? openAppSettings());
+      if (opened) return;
+    } catch (_) {
+      // Use the same instructions when the platform cannot open settings.
+    }
+    if (mounted) {
+      setState(() =>
+          _error = 'افتح إعدادات الهاتف، ثم اختر تطبيق التاجر ← الإشعارات.');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final status = switch (_permission) {
+      AuthorizationStatus.authorized => 'الإشعارات مسموحة على هذا الجهاز',
+      AuthorizationStatus.provisional => 'الإشعارات مسموحة بهدوء',
+      AuthorizationStatus.denied => 'الإشعارات غير مسموحة على هذا الجهاز',
+      AuthorizationStatus.notDetermined => 'لم تحدد إذن الإشعارات بعد',
+      null =>
+        _error == null ? 'جارٍ التحقق من الإذن…' : 'حالة الإذن غير معروفة',
+    };
     final granted = _permission == AuthorizationStatus.authorized ||
         _permission == AuthorizationStatus.provisional;
-    final denied = _permission == AuthorizationStatus.denied;
-    final status = granted
-        ? 'الإشعارات مسموحة على هذا الجهاز'
-        : denied
-            ? 'الإشعارات غير مسموحة على هذا الجهاز'
-            : _permission == AuthorizationStatus.notDetermined
-                ? 'لم تحدد إذن الإشعارات بعد'
-                : 'جارٍ التحقق من الإذن…';
-    return Directionality(
+    final textTheme = Theme.of(context).textTheme;
+    final sound = SoundNotificationSettings();
+    return AuthSurface(
+      child: Directionality(
         textDirection: TextDirection.rtl,
         child: Scaffold(
-            appBar: AppBar(title: const Text('إعدادات الإشعارات')),
-            body: ListView(padding: const EdgeInsets.all(20), children: [
-              ListenableBuilder(listenable:SoundNotificationSettings(),builder:(context,_)=>Card(child:SwitchListTile(
-                title:const Text('صوت الطلبات الجديدة'),subtitle:const Text('فعّال افتراضيًا. عند كتم الصوت تستمر التنبيهات المرئية داخل التطبيق.'),
-                value:SoundNotificationSettings().soundEnabled&&SoundNotificationSettings().newOrderSoundEnabled,
-                onChanged:(value)async{await SoundNotificationSettings().setSoundEnabled(value);await SoundNotificationSettings().setNewOrderSoundEnabled(value);},
-                secondary:const Icon(Icons.volume_up_outlined),
-              ))),
-              Card(
-                  child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Icon(
-                                granted
-                                    ? Icons.notifications_active_outlined
-                                    : Icons.notifications_off_outlined,
-                                size: 36),
-                            const SizedBox(height: 12),
-                            Text(status,
-                                style: Theme.of(context).textTheme.titleMedium),
-                            const SizedBox(height: 12),
-                            const Text(
-                                'قد لا يظهر طلب الإذن مرة أخرى إذا سبق أن اخترت السماح أو الرفض. يمكنك تغيير اختيارك من إعدادات الهاتف.'),
-                            const SizedBox(height: 16),
-                            if (_error != null)
-                              Text(_error!,
-                                  style: TextStyle(
-                                      color:
-                                          Theme.of(context).colorScheme.error)),
-                            if (_busy) const LinearProgressIndicator(),
-                            if (_permission ==
-                                AuthorizationStatus.notDetermined)
-                              FilledButton(
-                                  onPressed:
-                                      _busy ? null : () => _load(request: true),
-                                  child: const Text('السماح بالإشعارات')),
-                            OutlinedButton.icon(
-                                onPressed: _busy
-                                    ? null
-                                    : () async {
-                                        final opened = await (widget
-                                                .openSettings
-                                                ?.call() ??
-                                            openAppSettings());
-                                        if (!opened && mounted)
-                                          setState(() => _error =
-                                              'تعذر فتح الإعدادات. افتح إعدادات الهاتف ثم اختر تطبيق المطعم والإشعارات.');
-                                      },
-                                icon: const Icon(Icons.settings_outlined),
-                                label: const Text('فتح إعدادات الهاتف')),
-                          ]))),
-              const SizedBox(height: 12),
-              Card(
-                  child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Text('تسجيل هذا الجهاز',
-                                style: Theme.of(context).textTheme.titleMedium),
-                            const SizedBox(height: 8),
-                            ValueListenableBuilder<String>(
-                                valueListenable: widget.registrationStatus ??
-                                    PushNotificationsService
-                                        .instance.registrationStatus,
-                                builder: (_, value, __) => Text(value)),
-                            TextButton.icon(
-                                onPressed: _busy ? null : () => _load(),
-                                icon: const Icon(Icons.refresh),
-                                label: const Text('تحديث الإذن وتسجيل الجهاز')),
-                            const Text(
-                                'السماح بالإشعارات وتسجيل الجهاز لا يعنيان تأكيد وصول إشعار؛ يتم التحقق من الإرسال بشكل مستقل.'),
-                          ]))),
-              const SizedBox(height: 12),
-              Card(
-                  child: Column(children: const [
-                ListTile(
-                    title: Text('أنواع الإشعارات'),
+          backgroundColor: WhizzColors.grey50,
+          appBar: AppBar(title: const Text('إعدادات الإشعارات')),
+          body: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              if (_busy) const LinearProgressIndicator(),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Text(_error!,
+                      style: TextStyle(
+                          color: Theme.of(context).colorScheme.error)),
+                ),
+              _panel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ListTile(
+                      leading: Icon(granted
+                          ? Icons.notifications_active_outlined
+                          : Icons.notifications_none_outlined),
+                      title:
+                          Text('إذن الإشعارات', style: textTheme.titleMedium),
+                      subtitle: Text(status),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (_permission == AuthorizationStatus.notDetermined)
+                            FilledButton(
+                              onPressed:
+                                  _busy ? null : () => _load(request: true),
+                              child: const Text('السماح بالإشعارات'),
+                            ),
+                          OutlinedButton.icon(
+                            onPressed: _busy ? null : _openSettings,
+                            icon: const Icon(Icons.settings_outlined),
+                            label: const Text('فتح إعدادات الهاتف'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    ListTile(
+                      leading: const Icon(Icons.phone_android_outlined),
+                      title: Text('تسجيل الجهاز', style: textTheme.titleMedium),
+                      subtitle: ValueListenableBuilder<String>(
+                        valueListenable: widget.registrationStatus ??
+                            PushNotificationsService
+                                .instance.registrationStatus,
+                        builder: (_, value, __) => Text(value),
+                      ),
+                    ),
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                        child: TextButton.icon(
+                          onPressed: _busy ? null : () => _load(),
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('تحديث الإذن وتسجيل الجهاز'),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              _panel(
+                child: ListenableBuilder(
+                  listenable: sound,
+                  builder: (context, _) => SwitchListTile(
+                    title: const Text('صوت الطلبات الجديدة داخل التطبيق'),
                     subtitle:
-                        Text('تظهر الأنواع المرتبطة بعملك وصلاحيات حسابك.')),
-                ListTile(
-                    leading: Icon(Icons.shopping_bag_outlined),
-                    title: Text('الطلبات'),
-                    subtitle: Text('الطلبات الجديدة وتحديثات حالتها.')),
-                ListTile(
-                    leading: Icon(Icons.handshake_outlined),
-                    title: Text('المشاركات التجارية'),
-                    subtitle:
-                        Text('طلبات الموافقة على المشاركة في تمويل الخصومات.')),
-                ListTile(
-                    leading: Icon(Icons.account_balance_wallet_outlined),
-                    title: Text('المحفظة'),
-                    subtitle: Text('الإشعارات المالية المرتبطة بحسابك.')),
-              ])),
-            ])));
+                        const Text('تبقى التنبيهات المرئية عند كتم الصوت.'),
+                    value: sound.soundEnabled && sound.newOrderSoundEnabled,
+                    onChanged: (value) async {
+                      await sound.setSoundEnabled(value);
+                      await sound.setNewOrderSoundEnabled(value);
+                    },
+                    secondary: const Icon(Icons.volume_up_outlined),
+                  ),
+                ),
+              ),
+              _panel(
+                child: Column(
+                  children: [
+                    ListTile(
+                      title:
+                          Text('أنواع الإشعارات', style: textTheme.titleMedium),
+                      subtitle: const Text('تصل الإشعارات حسب دورك وصلاحياتك.'),
+                    ),
+                    const Divider(height: 1),
+                    const ListTile(
+                      leading: Icon(Icons.shopping_bag_outlined),
+                      title: Text('الطلبات'),
+                      subtitle: Text('الطلبات الجديدة وتحديثات حالتها.'),
+                    ),
+                    const ListTile(
+                      leading: Icon(Icons.handshake_outlined),
+                      title: Text('المشاركات التجارية'),
+                      subtitle: Text('طلبات الموافقة على تمويل الخصومات.'),
+                    ),
+                    const ListTile(
+                      leading: Icon(Icons.account_balance_wallet_outlined),
+                      title: Text('المحفظة'),
+                      subtitle: Text('التحديثات المالية المرتبطة بحسابك.'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
+
+  Widget _panel({required Widget child}) => Card(
+        elevation: 0,
+        margin: const EdgeInsets.only(bottom: 14),
+        shape: RoundedRectangleBorder(
+          borderRadius: AppDimensions.borderRadiusXLValue,
+          side: BorderSide(color: WhizzColors.borderPrimary),
+        ),
+        child: child,
+      );
 }

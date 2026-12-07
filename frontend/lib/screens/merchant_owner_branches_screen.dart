@@ -1,0 +1,169 @@
+import 'package:flutter/material.dart';
+
+import '../core/design_system/design_system.dart';
+import '../services/api_service.dart';
+import 'auth/auth_surface.dart';
+import 'branch_staff_screen.dart';
+import 'merchant_payouts_screen.dart';
+import 'wallet_transfer_screen.dart';
+
+class MerchantOwnerBranchesScreen extends StatefulWidget {
+  const MerchantOwnerBranchesScreen.finance({super.key, this.loadBranches})
+      : finance = true;
+
+  const MerchantOwnerBranchesScreen.staff({super.key, this.loadBranches})
+      : finance = false;
+
+  final bool finance;
+  final Future<List<Map<String, dynamic>>> Function()? loadBranches;
+
+  @override
+  State<MerchantOwnerBranchesScreen> createState() =>
+      _MerchantOwnerBranchesScreenState();
+}
+
+class _MerchantOwnerBranchesScreenState
+    extends State<MerchantOwnerBranchesScreen> {
+  List<({String id, String name})> _branches = [];
+  bool _loading = true;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    try {
+      final rows =
+          await (widget.loadBranches ?? ApiService().getUserBusinesses)();
+      final branches = <({String id, String name})>[];
+      for (final row in rows) {
+        final id = row['businessId'] ?? row['id'];
+        if (row['status']?.toString().toLowerCase() != 'approved' ||
+            id is! String ||
+            id.trim().isEmpty) {
+          continue;
+        }
+        final name = (row['businessName'] ?? row['name'])?.toString().trim();
+        branches
+            .add((id: id, name: name == null || name.isEmpty ? 'الفرع' : name));
+      }
+      if (mounted) setState(() => _branches = branches);
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _open(Widget page) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return AuthSurface(
+      child: Directionality(
+        textDirection: TextDirection.rtl,
+        child: Scaffold(
+          backgroundColor: WhizzColors.grey50,
+          appBar: AppBar(
+            title:
+                Text(widget.finance ? 'محافظ الفروع' : 'فرق الفروع والدعوات'),
+            actions: [
+              IconButton(
+                tooltip: 'تحديث',
+                onPressed: _loading ? null : _load,
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
+          ),
+          body: RefreshIndicator(
+            onRefresh: _load,
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(20),
+              children: [
+                Text('فروعك المعتمدة', style: textTheme.titleLarge),
+                const SizedBox(height: 8),
+                Text(widget.finance
+                    ? 'اختر فرعًا لعرض مستحقاته أو تحويل رصيد محفظته.'
+                    : 'اختر فرعًا لإدارة دعوات الموظفين وصلاحياتهم وأجهزة العمل.'),
+                const SizedBox(height: 16),
+                if (_loading)
+                  const LinearProgressIndicator()
+                else if (_failed) ...[
+                  const Text('تعذر تحميل فروعك المعتمدة.'),
+                  const SizedBox(height: 8),
+                  OutlinedButton(
+                    onPressed: _load,
+                    child: const Text('إعادة المحاولة'),
+                  ),
+                ] else if (_branches.isEmpty)
+                  const Text('لا توجد فروع معتمدة مرتبطة بحساب المالك.'),
+                if (!_loading && !_failed)
+                  for (final branch in _branches)
+                    Card(
+                      elevation: 0,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: AppDimensions.borderRadiusXLValue,
+                        side: BorderSide(color: WhizzColors.borderPrimary),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          ListTile(
+                            leading: const Icon(Icons.storefront_outlined),
+                            title: Text(branch.name),
+                            trailing: widget.finance
+                                ? null
+                                : const Icon(Icons.chevron_left),
+                            onTap: widget.finance
+                                ? null
+                                : () => _open(
+                                    BranchStaffScreen(businessId: branch.id)),
+                          ),
+                          if (widget.finance)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  FilledButton(
+                                    onPressed: () =>
+                                        _open(MerchantPayoutsScreen(
+                                      businessId: branch.id,
+                                      requireFinancialVerification: true,
+                                    )),
+                                    child: const Text('المستحقات والتسويات'),
+                                  ),
+                                  OutlinedButton(
+                                    onPressed: () => _open(WalletTransferScreen(
+                                      businessId: branch.id,
+                                      requireFinancialVerification: true,
+                                    )),
+                                    child: const Text('تحويل رصيد المحفظة'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
