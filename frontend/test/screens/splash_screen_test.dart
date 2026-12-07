@@ -11,7 +11,7 @@ void main() {
     final image = tester.widget<Image>(find.byType(Image));
     expect((image.image as AssetImage).assetName,
         'assets/images/WizBussinessico.png');
-    expect(find.text('Business'), findsOneWidget);
+    expect(find.text('تطبيق التاجر'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 4));
