@@ -149,32 +149,74 @@ class _MerchantBusinessesScreenState
     };
     try {
       final id = (business['businessId'] ?? business['id']) as String;
-      final result = await ApiService().branchReadiness(id);
-      if (!mounted) return;
-      final missing = List<String>.from(result['missing'] ?? []);
-      final approved = result['alreadyActivated'] == true;
-      final confirm = await showDialog<bool>(
-          context: context,
-          builder: (dialog) => AlertDialog(
-                title: const Text('جاهزية الفرع'),
-                content: Text(approved
-                    ? 'الفرع مفعّل للعرض. استقبال الطلبات يتحكم به زر التشغيل وساعات العمل.'
-                    : missing.isEmpty
-                        ? 'متطلبات التجهيز الأساسية مكتملة. سيظهر الفرع للعملاء بعد التفعيل، ويبقى استقبال الطلبات متوقفًا حتى تختار التشغيل.'
-                        : missing
-                            .map((code) => '• ${names[code] ?? code}')
-                            .join('\n')),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(dialog, false),
-                      child: const Text('إغلاق')),
-                  if (!approved && missing.isEmpty)
-                    FilledButton(
-                        onPressed: () => Navigator.pop(dialog, true),
-                        child: const Text('إكمال التجهيز وتفعيل الظهور'))
-                ],
-              ));
-      if (confirm != true) return;
+      final readiness = ApiService()
+          .branchReadiness(id)
+          .then<Map<String, dynamic>?>((result) => result,
+              onError: (Object _) => null);
+      final confirm = await showModalBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        showDragHandle: true,
+        backgroundColor: WhizzColors.white,
+        builder: (sheetContext) => SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(24, 4, 24, 16),
+            child: FutureBuilder<Map<String, dynamic>?>(
+              future: readiness,
+              builder: (context, snapshot) {
+                final result = snapshot.data;
+                final loading = snapshot.connectionState != ConnectionState.done;
+                final checks = result?['missing'];
+                final missing = checks is List ? checks : const [];
+                final active = result?['alreadyActivated'] == true;
+                final canActivate = checks is List && !active && missing.isEmpty;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text('جاهزية الفرع',
+                        style: Theme.of(context).textTheme.titleLarge),
+                    const SizedBox(height: 12),
+                    if (loading) ...[
+                      const LinearProgressIndicator(),
+                      const SizedBox(height: 12),
+                      const Text('جارٍ فحص متطلبات الفرع…'),
+                    ] else if (checks is! List)
+                      const Text(
+                          'تعذّر تحميل متطلبات الفرع. حاول مجددًا من بطاقة الفرع.')
+                    else if (missing.isNotEmpty)
+                      for (final code in missing)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(
+                              '• ${names[code] ?? 'متطلب يحتاج إلى مراجعة'}'),
+                        )
+                    else if (active)
+                      const Text(
+                          'الفرع مفعّل للعرض. يمكنك التحكم باستقبال الطلبات من لوحة الفرع ضمن ساعات العمل.')
+                    else
+                      const Text(
+                          'اكتملت متطلبات التجهيز. فعّل ظهور الفرع، ثم شغّل استقبال الطلبات من لوحة الفرع.'),
+                    const SizedBox(height: 16),
+                    if (canActivate)
+                      FilledButton(
+                        onPressed: () => Navigator.pop(sheetContext, true),
+                        child: const Text('إكمال التجهيز وتفعيل الظهور'),
+                      ),
+                    TextButton(
+                      onPressed: () => Navigator.pop(sheetContext, false),
+                      child: const Text('إغلاق'),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      if (!mounted || confirm != true) return;
       final activated = await ApiService().branchReadiness(id, activate: true);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(

@@ -74,10 +74,11 @@ class ApiService {
     final headers = await AuthHeaderBuilder.build();
     final url = Uri.parse(
         '$baseUrl/businesses/$businessId/status${activate ? '' : '?includeReadiness=true'}');
-    final response = activate
-        ? await http.put(url,
-            headers: headers, body: jsonEncode({'action': 'complete_setup'}))
-        : await http.get(url, headers: headers);
+    final response = await (activate
+            ? http.put(url,
+                headers: headers, body: jsonEncode({'action': 'complete_setup'}))
+            : http.get(url, headers: headers))
+        .timeout(const Duration(seconds: 20));
     final data = jsonDecode(response.body) as Map<String, dynamic>;
     if (response.statusCode == 200 ||
         (response.statusCode == 409 && data['missing'] is List)) return data;
