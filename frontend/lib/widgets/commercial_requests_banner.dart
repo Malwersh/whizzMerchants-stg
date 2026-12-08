@@ -31,5 +31,5 @@ class _BannerState extends State<CommercialRequestsBanner> with WidgetsBindingOb
   @override Widget build(BuildContext context) => _count == 0 ? const SizedBox.shrink() : MaterialBanner(
     leading: const Icon(Icons.local_offer_outlined),
     content: Text('لديك $_count طلب عرض أو مشاركة بانتظار موافقتك'),
-    actions: [TextButton(onPressed: () async { await Navigator.of(context).push(MaterialPageRoute(builder: (_) => CommercialAgreementsScreen(businessId: widget.businessId, businessName: widget.businessName))); _load(); }, child: const Text('مراجعة الطلبات'))]);
+    actions: [TextButton(onPressed: () async { await Navigator.of(context).push(MaterialPageRoute(builder: (_) => CommercialAgreementsScreen(forSharing: true, businessId: widget.businessId, businessName: widget.businessName))); _load(); }, child: const Text('مراجعة الطلبات'))]);
 }

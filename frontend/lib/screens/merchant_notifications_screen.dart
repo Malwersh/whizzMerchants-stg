@@ -1,3 +1,7 @@
+import 'dart:async';
+import '../config/app_config.dart';
+import '../services/branch_employee_access.dart';
+import '../services/server_merchant_notification_inbox.dart';
 import 'merchant_payout_notice_screen.dart';
 import '../widgets/merchant_financial_gate.dart';
 import 'notification_settings_page.dart';
@@ -13,8 +17,14 @@ import 'merchant_wallet_accounts_screen.dart';
 class MerchantNotificationsScreen extends StatefulWidget {
   final String businessId;
   final MerchantNotificationInbox? service;
+  final BranchEmployeeAccess? employeeAccess;
+  final bool localArchive;
   const MerchantNotificationsScreen(
-      {super.key, required this.businessId, this.service});
+      {super.key,
+      required this.businessId,
+      this.service,
+      this.employeeAccess,
+      this.localArchive = false});
   @override
   State<MerchantNotificationsScreen> createState() =>
       _MerchantNotificationsScreenState();
@@ -22,13 +32,29 @@ class MerchantNotificationsScreen extends StatefulWidget {
 
 class _MerchantNotificationsScreenState
     extends State<MerchantNotificationsScreen> with WidgetsBindingObserver {
-  late final inbox = widget.service ?? MerchantNotificationInbox.instance;
+  late final inbox = widget.service ??
+      (widget.localArchive || AppConfig.merchantInboxUrl.isEmpty
+          ? MerchantNotificationInbox.instance
+          : ServerMerchantNotificationInbox(
+              Uri.parse(AppConfig.merchantInboxUrl),
+              widget.businessId,
+              widget.employeeAccess));
+  ServerMerchantNotificationInbox? get serverInbox =>
+      inbox is ServerMerchantNotificationInbox
+          ? inbox as ServerMerchantNotificationInbox
+          : null;
+  StreamSubscription<String>? _changes;
   bool unreadOnly = false, loading = true;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     inbox.addListener(_changed);
+    if (serverInbox != null) {
+      _changes = MerchantNotificationInbox.changes
+          .where((business) => business == widget.businessId)
+          .listen((_) => inbox.load(widget.businessId));
+    }
     _load();
   }
 
@@ -36,9 +62,21 @@ class _MerchantNotificationsScreenState
     if (mounted) setState(() {});
   }
 
+  bool _refreshing = false;
+
   Future<void> _load() async {
-    await inbox.load(widget.businessId);
-    if (mounted) setState(() => loading = false);
+    if (_refreshing) return;
+    _refreshing = true;
+    try {
+      if (widget.localArchive) {
+        await inbox.loadArchive(widget.businessId);
+      } else {
+        await inbox.load(widget.businessId);
+      }
+    } finally {
+      _refreshing = false;
+      if (mounted && loading) setState(() => loading = false);
+    }
   }
 
   @override
@@ -49,7 +87,9 @@ class _MerchantNotificationsScreenState
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _changes?.cancel();
     inbox.removeListener(_changed);
+    if (widget.service == null) serverInbox?.dispose();
     super.dispose();
   }
 
@@ -57,10 +97,11 @@ class _MerchantNotificationsScreenState
     await inbox.markRead(id: item.id);
     if (!mounted) return;
     if (merchantPayoutNoticesEnabled &&
-        item.data['type'] == 'merchant_payout_updated' &&
+        item.type == 'merchant_payout_updated' &&
         item.businessId == widget.businessId) {
       final payoutId = item.data['payoutId'];
-      if (payoutId is! String || !RegExp(r'^MPO:[a-f0-9]{48}$').hasMatch(payoutId)) {
+      if (payoutId is! String ||
+          !RegExp(r'^MPO:[a-f0-9]{48}$').hasMatch(payoutId)) {
         return;
       }
       await Navigator.push(
@@ -79,7 +120,8 @@ class _MerchantNotificationsScreenState
               builder: (_) => CommercialAgreementsScreen(
                   businessId: widget.businessId,
                   focusSharingId: item.data['sharingId']?.toString(),
-                  focusRequestKind: item.data['requestKind']?.toString() ?? 'FUNDING')));
+                  focusRequestKind:
+                      item.data['requestKind']?.toString() ?? 'FUNDING')));
     } else if (item.orderId != null) {
       await Navigator.push(
           context,
@@ -88,8 +130,11 @@ class _MerchantNotificationsScreenState
                   appBar: AppBar(title: Text(item.title)),
                   body: OrdersPage(
                       businessId: widget.businessId,
+                      employeeAccess: widget.employeeAccess,
                       focusOrderId: item.orderId))));
-    } else if (item.type.contains('wallet') || item.type.contains('transfer')) {
+    } else if (item.data['action'] == 'open_wallet' ||
+        item.type.contains('wallet') ||
+        item.type.contains('transfer')) {
       await Navigator.push(
           context,
           MaterialPageRoute(
@@ -117,167 +162,248 @@ class _MerchantNotificationsScreenState
 
   @override
   Widget build(BuildContext context) {
-    final rows = inbox.items.where((x) => !unreadOnly || !x.isRead).toList();
+    final unread = inbox.items.where((item) => !item.isRead).length;
+    final rows = inbox.items.where((item) => !unreadOnly || !item.isRead);
     return Directionality(
-        textDirection: TextDirection.rtl,
-        child: Scaffold(
-            backgroundColor: WhizzColors.grey50,
-            appBar: AppBar(
-                backgroundColor: Colors.white,
-                foregroundColor: WhizzColors.secondary,
-                title: const Text('الإشعارات'),
-                centerTitle: true,
-                actions: [
-                  IconButton(
-                      tooltip: 'إعدادات الإشعارات',
-                      icon: const Icon(Icons.notifications_active_outlined),
-                      onPressed: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                              builder: (_) =>
-                                  const NotificationSettingsPage()))),
-                  TextButton(
-                      onPressed: inbox.items.any((x) => !x.isRead)
-                          ? () => inbox.markRead()
-                          : null,
-                      child: const Text('قراءة الكل'))
-                ]),
-            body: loading
-                ? const Center(child: CircularProgressIndicator())
-                : RefreshIndicator(
-                    onRefresh: _load,
-                    child: ListView(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        padding: const EdgeInsets.all(20),
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: WhizzColors.grey50,
+        appBar: AppBar(
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          foregroundColor: WhizzColors.secondary,
+          title: Text(widget.localArchive ? 'سجل هذا الجهاز' : 'الإشعارات'),
+          centerTitle: true,
+          actions: [
+            if (serverInbox != null && widget.employeeAccess == null)
+              IconButton(
+                tooltip: 'سجل هذا الجهاز',
+                icon: const Icon(Icons.history_rounded),
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => MerchantNotificationsScreen(
+                      businessId: widget.businessId,
+                      localArchive: true,
+                    ),
+                  ),
+                ),
+              ),
+            if (widget.employeeAccess == null && !widget.localArchive)
+              IconButton(
+                tooltip: 'إعدادات الإشعارات',
+                icon: const Icon(Icons.settings_outlined),
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => const NotificationSettingsPage()),
+                ),
+              ),
+          ],
+        ),
+        body: loading
+            ? const Center(child: CircularProgressIndicator())
+            : RefreshIndicator(
+                onRefresh: _load,
+                child: ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            widget.localArchive
+                                ? 'إشعارات محفوظة على الجهاز'
+                                : 'إشعارات الفرع',
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleLarge
+                                ?.copyWith(
+                                  color: WhizzColors.secondary,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'تحديث الإشعارات',
+                          onPressed: _load,
+                          icon: const Icon(Icons.refresh_rounded,
+                              color: WhizzColors.secondary),
+                        ),
+                      ],
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        for (final entry in {
+                          false: 'الكل',
+                          true: 'غير المقروءة',
+                        }.entries)
+                          ChoiceChip(
+                            label: Text(entry.value),
+                            selected: unreadOnly == entry.key,
+                            showCheckmark: false,
+                            shape: const StadiumBorder(),
+                            onSelected: (_) =>
+                                setState(() => unreadOnly = entry.key),
+                          ),
+                        if (unread > 0)
+                          TextButton(
+                            onPressed: serverInbox?.busy == true
+                                ? null
+                                : () => inbox.markRead(),
+                            child: const Text('قراءة الكل'),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    if (inbox.error != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Text(inbox.error!,
+                            style:
+                                const TextStyle(color: WhizzColors.secondary)),
+                      ),
+                    if (rows.isEmpty &&
+                        !inbox.items.any((item) => !item.isRead) &&
+                        (!unreadOnly || serverInbox?.hasMore != true) &&
+                        inbox.error == null)
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(22),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 20, vertical: 36),
+                          child: Column(
+                            children: [
+                              _icon(Icons.notifications_none_rounded),
+                              const SizedBox(height: 16),
+                              Text(
+                                unreadOnly
+                                    ? 'أنت مطّلع على كل جديد'
+                                    : 'لا توجد إشعارات بعد',
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  color: WhizzColors.secondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    for (final item in rows) _notificationRow(item),
+                    if (serverInbox case final server? when server.hasMore)
+                      TextButton(
+                        onPressed: server.busy ? null : server.loadMore,
+                        child: const Text('تحميل إشعارات أقدم'),
+                      ),
+                  ],
+                ),
+              ),
+      ),
+    );
+  }
+
+  Widget _notificationRow(NotificationModel item) {
+    final (label, icon) = _category(item);
+    final radius = BorderRadius.circular(18);
+    final timestamp =
+        intl.DateFormat('dd/MM/yyyy · HH:mm').format(item.createdAt.toLocal());
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: item.isRead
+            ? Colors.white
+            : Color.alphaBlend(
+                WhizzColors.secondary.withValues(alpha: .05), Colors.white),
+        borderRadius: radius,
+        child: InkWell(
+          borderRadius: radius,
+          onTap: serverInbox?.busy == true ? null : () => _open(item),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _icon(icon),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Wrap(spacing: 10, children: [
-                            for (final entry in {
-                              false: 'الكل',
-                              true: 'غير المقروءة'
-                            }.entries)
-                              ChoiceChip(
-                                  label: Text(entry.value),
-                                  selected: unreadOnly == entry.key,
-                                  selectedColor: WhizzColors.secondary,
-                                  labelStyle: TextStyle(
-                                      color: unreadOnly == entry.key
-                                          ? Colors.white
-                                          : WhizzColors.secondary),
-                                  onSelected: (_) =>
-                                      setState(() => unreadOnly = entry.key))
-                          ]),
-                          if (inbox.error != null)
-                            Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 16),
-                                child: Text(inbox.error!,
-                                    style: const TextStyle(
-                                        color: WhizzColors.secondary))),
-                          const SizedBox(height: 18),
-                          if (rows.isEmpty)
-                            Padding(
-                                padding: const EdgeInsets.only(top: 100),
-                                child: Column(children: [
-                                  const Icon(Icons.notifications_none_rounded,
-                                      size: 62, color: WhizzColors.secondary),
-                                  const SizedBox(height: 20),
-                                  Text(
-                                      unreadOnly
-                                          ? 'أنت مطّلع على كل جديد'
-                                          : 'لا توجد إشعارات بعد',
-                                      style: const TextStyle(
-                                          fontSize: 20,
-                                          fontWeight: FontWeight.w700,
-                                          color: WhizzColors.secondary))
-                                ])),
-                          for (final item in rows)
-                            Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: Material(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(18),
-                                    child: InkWell(
-                                        borderRadius: BorderRadius.circular(18),
-                                        onTap: () => _open(item),
-                                        child: Container(
-                                            padding: const EdgeInsets.all(16),
-                                            decoration: BoxDecoration(
-                                                borderRadius:
-                                                    BorderRadius.circular(18),
-                                                border: Border.all(
-                                                    color: item.isRead
-                                                        ? Colors.black
-                                                            .withValues(
-                                                                alpha: .06)
-                                                        : WhizzColors.primary
-                                                            .withValues(
-                                                                alpha: .45))),
-                                            child: Row(
-                                                crossAxisAlignment:
-                                                    CrossAxisAlignment.start,
-                                                children: [
-                                                  Icon(
-                                                      item.orderId != null
-                                                          ? Icons
-                                                              .receipt_long_outlined
-                                                          : Icons
-                                                              .notifications_none_rounded,
-                                                      color: WhizzColors
-                                                          .secondary),
-                                                  const SizedBox(width: 12),
-                                                  Expanded(
-                                                      child: Column(
-                                                          crossAxisAlignment:
-                                                              CrossAxisAlignment
-                                                                  .start,
-                                                          children: [
-                                                        Text(item.title,
-                                                            style: TextStyle(
-                                                                color: WhizzColors
-                                                                    .secondary,
-                                                                fontSize: 16,
-                                                                fontWeight: item
-                                                                        .isRead
-                                                                    ? FontWeight
-                                                                        .w500
-                                                                    : FontWeight
-                                                                        .w700)),
-                                                        if (item.body
-                                                            .isNotEmpty) ...[
-                                                          const SizedBox(
-                                                              height: 6),
-                                                          Text(item.body,
-                                                              style: const TextStyle(
-                                                                  color: Colors
-                                                                      .black87,
-                                                                  height: 1.5))
-                                                        ],
-                                                        const SizedBox(
-                                                            height: 8),
-                                                        Text(
-                                                            intl.DateFormat(
-                                                                    'dd/MM/yyyy • HH:mm')
-                                                                .format(item
-                                                                    .createdAt
-                                                                    .toLocal()),
-                                                            style:
-                                                                const TextStyle(
-                                                                    color: Colors
-                                                                        .grey,
-                                                                    fontSize:
-                                                                        12))
-                                                      ])),
-                                                  if (!item.isRead)
-                                                    const Padding(
-                                                        padding:
-                                                            EdgeInsets.only(
-                                                                top: 6),
-                                                        child: Icon(
-                                                            Icons.circle,
-                                                            size: 8,
-                                                            color: WhizzColors
-                                                                .primary))
-                                                ])))))
-                        ]))));
+                          Text(label, style: const TextStyle(fontSize: 12)),
+                          Text(timestamp,
+                              textDirection: TextDirection.ltr,
+                              style: const TextStyle(fontSize: 12)),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      Text(item.title,
+                          style: TextStyle(
+                            color: WhizzColors.secondary,
+                            fontSize: 16,
+                            fontWeight:
+                                item.isRead ? FontWeight.w600 : FontWeight.w700,
+                          )),
+                      if (item.body.isNotEmpty) ...[
+                        const SizedBox(height: 5),
+                        Text(item.body, style: const TextStyle(height: 1.45)),
+                      ],
+                    ],
+                  ),
+                ),
+                if (!item.isRead)
+                  const Padding(
+                    padding: EdgeInsetsDirectional.only(start: 8, top: 6),
+                    child: Icon(Icons.circle,
+                        size: 8,
+                        color: WhizzColors.secondary,
+                        semanticLabel: 'غير مقروء'),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _icon(IconData icon) => Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: WhizzColors.secondary.withValues(alpha: .08),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Icon(icon, color: WhizzColors.secondary, size: 22),
+      );
+
+  (String, IconData) _category(NotificationModel item) {
+    final type = item.type;
+    if (type.contains('cancell') || type.contains('cancel')) {
+      return ('الإلغاء', Icons.assignment_late_outlined);
+    }
+    if (item.orderId != null || type == 'new_order') {
+      return ('الطلبات', Icons.receipt_long_outlined);
+    }
+    if (type == 'commercial_sharing_requested') {
+      return ('الاتفاقيات', Icons.handshake_outlined);
+    }
+    if (item.data['action'] == 'open_wallet' ||
+        type.contains('wallet') ||
+        type.contains('transfer') ||
+        type == 'merchant_payout_updated') {
+      return ('المالية', Icons.account_balance_wallet_outlined);
+    }
+    return ('إشعار', Icons.notifications_none_rounded);
   }
 }

@@ -424,6 +424,7 @@ class _BranchStaffScreenState extends State<BranchStaffScreen> {
                                           MaterialPageRoute(
                                               builder: (_) =>
                                                   CommercialAgreementsScreen(
+                                                      forSharing: true,
                                                       businessId:
                                                           m['businessId'],
                                                       businessName:

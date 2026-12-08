@@ -1,4 +1,5 @@
 import '../order_reception_settings_page.dart';
+import '../merchant_notifications_screen.dart';
 import '../../widgets/merchant_order_attention.dart';
 import '../../widgets/commercial_requests_banner.dart';
 import '../branch_employee_discounts_screen.dart';
@@ -514,6 +515,17 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
             access.profile['business']?['name'] ??
             'المطعم'),
         actions: [
+          if (access.canOrders && AppConfig.merchantInboxUrl.isNotEmpty)
+            IconButton(
+              tooltip: 'إشعارات الفرع',
+              icon: const Icon(Icons.notifications_outlined),
+              onPressed: () => Navigator.push(context, MaterialPageRoute(
+                builder: (_) => MerchantNotificationsScreen(
+                  businessId: access.businessId,
+                  employeeAccess: access,
+                ),
+              )),
+            ),
           if (access.capabilities['editStatus'] == true)
             BranchEmployeeStatusControl(access: access),
           IconButton(

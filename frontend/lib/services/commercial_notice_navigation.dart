@@ -161,9 +161,10 @@ class CommercialNoticeNavigation {
         return;
       }
       // Push data is a navigation hint. Only the authenticated server decides visibility and terms.
-      final view = kind == 'AGREEMENT' ? '' : '&view=pending-sharing';
-      final result = await (service ?? PersonOnboardingService()).call(
-          'commercial-agreements?businessId=${Uri.encodeComponent(business)}$view');
+      final path = kind == 'AGREEMENT'
+          ? commercialAgreementsPath(business)
+          : '${commercialAgreementsPath(business, agreementOnly: false)}&view=pending-sharing';
+      final result = await (service ?? PersonOnboardingService()).call(path);
       final currentToken = await SecureTokenStorage.getAccessToken();
       if (!ownerReady || currentToken == null || JwtDecoder.isExpired(currentToken) || JwtDecoder.decode(currentToken)['sub'] != data['subjectId']) { _pending = null; return; }
       if (_pending != data || !List<dynamic>.from(result['items'] ?? []).any((x) => x['draft']['id'] == id && x['draft']['kind'] == kind)) {

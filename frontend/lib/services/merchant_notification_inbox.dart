@@ -1,5 +1,6 @@
 import 'merchant_financial_notice_privacy.dart';
 import 'person_onboarding_service.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:jwt_decoder/jwt_decoder.dart';
@@ -11,33 +12,47 @@ import 'order_service.dart';
 
 /// Device inbox, scoped to both the signed-in account and restaurant.
 class MerchantNotificationInbox extends ChangeNotifier {
+  static final _changes = StreamController<String>.broadcast();
+  static Stream<String> get changes => _changes.stream;
+
   static final instance = MerchantNotificationInbox();
   MerchantNotificationInbox(
       {Future<String?> Function()? subjectLoader,
       Future<List<Order>> Function(String)? orderLoader,
       Future<List<dynamic>> Function(String)? sharingLoader})
       : _subjectLoader = subjectLoader ?? _currentSubject,
-        _sharingLoader = sharingLoader ?? _pendingCommercialRequests,
+        _sharingLoader = sharingLoader,
         _orderLoader =
             orderLoader ?? ((id) => OrderService().getMerchantOrders(id));
-  static Future<List<dynamic>> _pendingCommercialRequests(String id) async {
+  Future<({List<dynamic> items, bool sharingAvailable})>
+      _pendingCommercialRequests(String id) async {
+    final customLoader = _sharingLoader;
+    if (customLoader != null) {
+      return (items: await customLoader(id), sharingAvailable: true);
+    }
     final api = PersonOnboardingService();
-    final path = 'commercial-agreements?businessId=${Uri.encodeComponent(id)}';
-    final results = await Future.wait([
-      api.call('$path&view=pending-sharing'),
-      api.call(path),
+    final path = commercialAgreementsPath(id, agreementOnly: false);
+    final results = await Future.wait<Map<String, dynamic>?>([
+      api.call(commercialAgreementsPath(id)),
+      api
+          .call('$path&view=pending-sharing')
+          .then<Map<String, dynamic>?>((result) => result)
+          .onError<MerchantFinancialUnlockRequired>((_, __) => null),
     ]);
-    return [
-      ...List<dynamic>.from(results[0]['items'] ?? []),
-      ...List<dynamic>.from(results[1]['items'] ?? []).where((item) =>
+    final agreement = results[0]!;
+    final sharing = results[1];
+    final items = [
+      ...List<dynamic>.from(sharing?['items'] ?? []),
+      ...List<dynamic>.from(agreement['items'] ?? []).where((item) =>
           item['draft']?['kind'] == 'AGREEMENT' &&
           item['ownerAccepted'] != true &&
           item['draft']?['publishedVersion'] == null),
     ];
+    return (items: items, sharingAvailable: sharing != null);
   }
 
   final Future<String?> Function() _subjectLoader;
-  final Future<List<dynamic>> Function(String) _sharingLoader;
+  final Future<List<dynamic>> Function(String)? _sharingLoader;
   final Future<List<Order>> Function(String) _orderLoader;
   String? _scope;
   List<NotificationModel> items = [];
@@ -58,7 +73,8 @@ class MerchantNotificationInbox extends ChangeNotifier {
   static List<NotificationModel> _read(SharedPreferences prefs, String key) {
     try {
       return (jsonDecode(prefs.getString(key) ?? '[]') as List)
-          .map((x) => privateFinancialNotice(NotificationModel.fromJson(Map<String, dynamic>.from(x))))
+          .map((x) => privateFinancialNotice(
+              NotificationModel.fromJson(Map<String, dynamic>.from(x))))
           .toList();
     } catch (_) {
       return [];
@@ -81,13 +97,18 @@ class MerchantNotificationInbox extends ChangeNotifier {
     final sorted = rows.toList()
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     await prefs.setString(
-        key, jsonEncode(sorted.take(200).map((x) => privateFinancialNotice(x).toJson()).toList()));
+        key,
+        jsonEncode(sorted
+            .take(200)
+            .map((x) => privateFinancialNotice(x).toJson())
+            .toList()));
   }
 
   static Future<void> recordPush(Map<String, dynamic> data,
       {String? title, String? body, String? messageId}) async {
-    final subject = await _currentSubject();
     final business = (data['businessId'] ?? data['branchId'])?.toString();
+    if (business != null && business.isNotEmpty) _changes.add(business);
+    final subject = await _currentSubject();
     if (subject == null || business == null || business.isEmpty) return;
     final recipient = (data['subjectId'] ?? data['driverId'])?.toString();
     if (recipient != null && recipient.isNotEmpty && recipient != subject) {
@@ -96,10 +117,32 @@ class MerchantNotificationInbox extends ChangeNotifier {
     final order = data['orderId']?.toString();
     final action =
         data['action']?.toString() ?? data['type']?.toString() ?? 'general';
-    final id = action == 'new_order' && order != null
-        ? 'order:$order:created'
-        : data['eventId']?.toString() ?? messageId;
-    if (id == null) return;
+    final requestId = data['cancellationRequestId']?.toString();
+    final id = switch (action) {
+      'new_order' when order != null => 'order:$order:created',
+      'customer_cancellation_requested'
+          when order != null && requestId != null && requestId.isNotEmpty =>
+        'order:$order:cancellation:$requestId',
+      'order_cancellation_confirmed' when order != null =>
+        'order:$order:cancelled',
+      _ => data['eventId']?.toString() ?? messageId,
+    };
+    if (id == null || id.isEmpty) return;
+    final cancellation = switch (action) {
+      'customer_cancellation_requested' => (
+          'طلب إلغاء بانتظار المراجعة',
+          'راجع الطلب وسجّل حالة الأصناف إذا كانت ما تزال لدى الفرع.',
+        ),
+      'order_cancellation_confirmed' => (
+          'أُلغي الطلب',
+          'أوقف تجهيز الطلب أو تسليمه وراجع تفاصيل الإلغاء.',
+        ),
+      'order_cancellation_updated' => (
+          'تحديث مراجعة الإلغاء',
+          'راجع الحالة الجديدة لطلب الإلغاء.',
+        ),
+      _ => null,
+    };
     final key = _key(subject, business);
     await _write(key, (prefs) async {
       final rows = _read(prefs, key);
@@ -108,9 +151,11 @@ class MerchantNotificationInbox extends ChangeNotifier {
       if (existing >= 0) rows.removeAt(existing);
       rows.add(NotificationModel(
           id: id,
-          title: title ?? 'إشعار جديد',
-          body: body ?? '',
-          type: action,
+          title: cancellation?.$1 ?? title ?? 'إشعار جديد',
+          body: cancellation?.$2 ?? body ?? '',
+          type: action == 'open_wallet'
+              ? data['type']?.toString() ?? action
+              : action,
           data: data,
           orderId: order,
           businessId: business,
@@ -125,11 +170,23 @@ class MerchantNotificationInbox extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     if (_scope != key) return;
-    await _write(key, (fresh) async { await _save(fresh,key,_read(fresh,key)); });
-    await prefs.reload();
-    if (_scope != key) return;
     items = _read(prefs, key);
     notifyListeners();
+  }
+
+  Future<void> loadArchive(String business) async {
+    final subject = await _subjectLoader();
+    error = subject == null ? 'يرجى تسجيل الدخول لعرض الإشعارات' : null;
+    if (subject == null) {
+      _scope = null;
+      items = [];
+      notifyListeners();
+      return;
+    }
+    final key = _key(subject, business);
+    if (_scope != key) items = [];
+    _scope = key;
+    await _reload(key);
   }
 
   Future<void> load(String business) async {
@@ -144,13 +201,20 @@ class MerchantNotificationInbox extends ChangeNotifier {
     final key = _key(subject, business);
     if (_scope != key) items = [];
     _scope = key;
+    await _write(key, (prefs) async {
+      final stored = prefs.getString(key);
+      if (stored == null) return;
+      final rows = _read(prefs, key);
+      final sanitized = jsonEncode(rows.map((row) => row.toJson()).toList());
+      if (stored != sanitized) await _save(prefs, key, rows);
+    });
     await _reload(key);
     try {
-      final pending = await _sharingLoader(business);
+      final pending = await _pendingCommercialRequests(business);
       if (_scope != key || await _subjectLoader() != subject) return;
       await _write(key, (prefs) async {
         final rows = _read(prefs, key), ids = <String>{};
-        for (final item in pending) {
+        for (final item in pending.items) {
           final draft = Map<String, dynamic>.from(item['draft'] as Map);
           final delivery = draft['kind'] == 'DELIVERY';
           final agreement = draft['kind'] == 'AGREEMENT';
@@ -162,7 +226,9 @@ class MerchantNotificationInbox extends ChangeNotifier {
               id: id,
               title: agreement
                   ? 'اتفاقية تجارية بانتظار موافقتك'
-                  : delivery ? 'عرض توصيل بانتظار موافقتك' : 'طلب مشاركة في خصم',
+                  : delivery
+                      ? 'عرض توصيل بانتظار موافقتك'
+                      : 'طلب مشاركة في خصم',
               body:
                   '${agreement ? 'اتفاقية تجارية' : delivery ? 'عرض توصيل' : item['campaignLabel'] ?? 'خصم'} — بانتظار مراجعتك وموافقتك',
               type: 'commercial_sharing_requested',
@@ -179,7 +245,10 @@ class MerchantNotificationInbox extends ChangeNotifier {
                       DateTime.now()));
         }
         rows.removeWhere((x) =>
-            x.type == 'commercial_sharing_requested' && !ids.contains(x.id));
+            x.type == 'commercial_sharing_requested' &&
+            (pending.sharingAvailable ||
+                x.data['requestKind'] == 'AGREEMENT') &&
+            !ids.contains(x.id));
         await _save(prefs, key, rows);
       });
       await _reload(key);
@@ -198,7 +267,7 @@ class MerchantNotificationInbox extends ChangeNotifier {
           rows.add(NotificationModel(
               id: id,
               title: 'طلب #${order.orderNumber ?? order.id}',
-              body: 'تم إنشاء الطلب — ${order.customerName}',
+              body: 'من سجل طلبات الفرع',
               type: 'order_history',
               data: {},
               businessId: business,

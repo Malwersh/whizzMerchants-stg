@@ -22,6 +22,18 @@ class LegalRegistrationException implements Exception {
   String toString() => code;
 }
 
+String commercialAgreementsPath(String businessId, {bool agreementOnly = true}) {
+  final path = 'commercial-agreements?businessId=${Uri.encodeComponent(businessId)}';
+  return agreementOnly && !AppConfig.isProduction ? '$path&view=agreement' : path;
+}
+
+class MerchantFinancialUnlockRequired implements Exception {
+  const MerchantFinancialUnlockRequired();
+
+  @override
+  String toString() => 'افتح القسم المالي برمز التحقق أولًا.';
+}
+
 class BranchDraftFailure implements Exception {
   final String message;
   const BranchDraftFailure(this.message);
@@ -149,6 +161,9 @@ class PersonOnboardingService {
           data['code'] == 'PAYOUT_FINANCIAL_IDENTITY_CHANGED') {
         MerchantFinancialSessionState.instance.clear();
       }
+      if (data['code'] == 'PAYOUT_FINANCIAL_UNLOCK_REQUIRED') {
+        throw const MerchantFinancialUnlockRequired();
+      }
       if ([
         'LEGAL_VERSION_CHANGED',
         'LEGAL_ACCEPTANCE_REQUIRED',
@@ -188,8 +203,6 @@ class PersonOnboardingService {
             'INVALID_MENU_FIELDS': 'تحقق من اسم الصنف والفئة والسعر والكمية.',
             'OWNER_REQUIRED': 'ربط شاشات المطبخ متاح لمالك الفرع فقط.',
 
-            'PAYOUT_FINANCIAL_UNLOCK_REQUIRED':
-                'افتح القسم المالي برمز التحقق أولًا.',
             'PAYOUT_FINANCIAL_INVALID_CODE': 'رمز التحقق غير صحيح.',
             'PAYOUT_FINANCIAL_VERIFICATION_UNAVAILABLE':
                 'خدمة رمز التحقق المالي غير متاحة مؤقتًا. حاول بعد قليل.',
