@@ -261,6 +261,7 @@ class _OrderReceptionSettingsPageState
     );
     return InputDecoration(
       labelText: label,
+      floatingLabelStyle: const TextStyle(color: WhizzColors.secondary),
       errorText: error,
       errorMaxLines: 3,
       filled: true,
