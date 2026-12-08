@@ -1221,6 +1221,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                         onReview: () => Navigator.of(dialog).push(
                             MaterialPageRoute(
                                 builder: (_) => CommercialAgreementsScreen(
+                                    forSharing: true,
                                     businessId: widget.business.id))))),
                 actions: [
                   TextButton(
@@ -1464,6 +1465,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                       MaterialPageRoute(
                                           builder: (_) =>
                                               CommercialAgreementsScreen(
+                                                  forSharing: true,
                                                   businessId:
                                                       widget.business.id))),
                                 ),
