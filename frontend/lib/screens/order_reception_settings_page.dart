@@ -308,8 +308,9 @@ class _OrderReceptionSettingsPageState
           ],
           onChanged: _canEdit
               ? (value) {
-                  if (value != null)
+                  if (value != null) {
                     setState(() => _preparationMinutes = value);
+                  }
                 }
               : null,
         ),
