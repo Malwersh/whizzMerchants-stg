@@ -76,7 +76,8 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
             onPressed: () => Navigator.push(
                 context,
                 MaterialPageRoute(
-                    builder: (_) => const MerchantWalletAccountsScreen()))),
+                    builder: (_) => MerchantWalletAccountsScreen(
+                        preferredBusinessId: businessId)))),
         if (showToggle) ...[
           // Online/Offline Status Toggle
           Container(

@@ -462,7 +462,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
       if (access.canOrders) 'الطلبات',
       if (menu) 'المنتجات',
       if (wallet) 'المحفظة',
-      if (AppConfig.isProduction && access.capabilities['readSettlements'] == true)
+      if (access.capabilities['readSettlements'] == true)
         'المستحقات والتسويات',
       if (access.capabilities['readDiscounts'] == true) 'الخصومات',
       'الإعدادات',
