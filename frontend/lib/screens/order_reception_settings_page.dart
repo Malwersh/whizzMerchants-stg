@@ -254,32 +254,115 @@ class _OrderReceptionSettingsPageState
     );
   }
 
-  InputDecoration _field(String label, {String? error}) {
-    final border = OutlineInputBorder(
+  TextStyle? _fieldLabelStyle(BuildContext context) =>
+      Theme.of(context).textTheme.titleMedium?.copyWith(
+            color: WhizzColors.secondary,
+            fontWeight: FontWeight.w600,
+          );
+
+  ButtonStyle _actionStyle({bool primary = false}) => FilledButton.styleFrom(
+        backgroundColor: primary ? WhizzColors.primary : WhizzColors.secondary,
+        foregroundColor: primary ? WhizzColors.secondary : WhizzColors.white,
+        disabledBackgroundColor: const Color(0xFFEAF0F8),
+        disabledForegroundColor: const Color(0xFF50617A),
+        minimumSize: const Size.fromHeight(54),
+        textStyle: _fieldLabelStyle(context),
+        shape: const StadiumBorder(),
+      );
+
+  Future<void> _choosePreparationMinutes() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final options = {10, 15, 20, 30, 45, 60, _preparationMinutes}.toList()
+      ..sort();
+    var selected = _preparationMinutes;
+    final value = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      constraints: const BoxConstraints(maxWidth: 560),
+      backgroundColor: WhizzColors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 4, 24, 24),
+          child: StatefulBuilder(
+            builder: (_, setSheetState) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'اختيار وقت التحضير',
+                  style: Theme.of(sheetContext).textTheme.titleLarge?.copyWith(
+                        color: WhizzColors.secondary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const SizedBox(height: 8),
+                const _ReceptionHelp(
+                  'اختر متوسط الوقت الذي يحتاجه الفرع لتجهيز الطلب.',
+                ),
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final minutes in options)
+                      _durationChoice(
+                        minutes,
+                        selected: selected == minutes,
+                        onSelected: (_) =>
+                            setSheetState(() => selected = minutes),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 24),
+                FilledButton(
+                  style: _actionStyle(primary: true),
+                  onPressed: () => Navigator.pop(sheetContext, selected),
+                  child: const Text('اختيار الوقت'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (mounted && _canEdit && value != null) {
+      setState(() => _preparationMinutes = value);
+    }
+  }
+
+  ChoiceChip _durationChoice(
+    int minutes, {
+    required bool selected,
+    required ValueChanged<bool>? onSelected,
+  }) =>
+      ChoiceChip(
+        label: Text(_duration(minutes * 60)),
+        labelStyle: _fieldLabelStyle(context),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        selected: selected,
+        checkmarkColor: WhizzColors.secondary,
+        shape: const StadiumBorder(),
+        side: BorderSide(color: WhizzColors.border),
+        selectedColor: const Color(0xFFEAF0F8),
+        onSelected: onSelected,
+      );
+
+  Widget _branchSettings() {
+    final fieldLabel = _fieldLabelStyle(context);
+    final valueStyle = Theme.of(context).textTheme.titleLarge?.copyWith(
+          color: WhizzColors.secondary,
+          fontWeight: FontWeight.w700,
+        );
+    final inputBorder = OutlineInputBorder(
       borderRadius: BorderRadius.circular(18),
       borderSide: BorderSide(color: WhizzColors.border),
     );
-    return InputDecoration(
-      labelText: label,
-      floatingLabelStyle: const TextStyle(color: WhizzColors.secondary),
-      errorText: error,
-      errorMaxLines: 3,
-      filled: true,
-      fillColor: const Color(0xFFF8FAFC),
-      border: border,
-      enabledBorder: border,
-      focusedBorder: border.copyWith(
-        borderSide: const BorderSide(color: WhizzColors.secondary, width: 1.5),
-      ),
-    );
-  }
-
-  Widget _branchSettings() {
-    final minutes = {
-      ...[10, 15, 20, 30, 45, 60],
-      _preparationMinutes
-    }.toList()
-      ..sort();
     return _ReceptionSection(
       icon: Icons.tune,
       title: 'إعدادات الفرع',
@@ -288,7 +371,7 @@ class _OrderReceptionSettingsPageState
           _ReceptionHelp(restriction),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('قبول الطلبات تلقائيًا'),
+          title: Text('قبول الطلبات تلقائيًا', style: fieldLabel),
           subtitle: const _ReceptionHelp(
             'تُقبل الطلبات الجديدة تلقائيًا عندما يكون الاستقبال مفعّلًا.',
           ),
@@ -297,31 +380,46 @@ class _OrderReceptionSettingsPageState
               _canEdit ? (value) => setState(() => _autoAccept = value) : null,
         ),
         const SizedBox(height: 16),
-        DropdownButtonFormField<int>(
-          key: ValueKey(_data!['revision']),
-          initialValue: _preparationMinutes,
-          isExpanded: true,
-          decoration: _field('متوسط وقت التحضير'),
-          items: [
-            for (final value in minutes)
-              DropdownMenuItem(
-                  value: value, child: Text(_duration(value * 60))),
-          ],
-          onChanged: _canEdit
-              ? (value) {
-                  if (value != null) {
-                    setState(() => _preparationMinutes = value);
-                  }
-                }
-              : null,
+        OutlinedButton(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: WhizzColors.secondary,
+            backgroundColor: const Color(0xFFF8FAFC),
+            side: BorderSide(color: WhizzColors.border),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          ),
+          onPressed: _canEdit ? _choosePreparationMinutes : null,
+          child: Row(
+            children: [
+              const Icon(Icons.schedule_outlined),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('متوسط وقت التحضير', style: fieldLabel),
+                    const SizedBox(height: 4),
+                    Text(_duration(_preparationMinutes * 60),
+                        style: valueStyle),
+                  ],
+                ),
+              ),
+              const Icon(Icons.expand_more),
+            ],
+          ),
         ),
         const SizedBox(height: 6),
         const _ReceptionHelp(
           'يدخل في تقدير وصول الطلب للزبون. يمكنك تعديل مدة طلب محدّد عند قبوله.',
         ),
         const SizedBox(height: 18),
+        Text('الحد الأدنى للطلب بالدينار', style: fieldLabel),
+        const SizedBox(height: 8),
         TextField(
           controller: _minimumController,
+          style: valueStyle,
           enabled: _canEdit,
           keyboardType: TextInputType.number,
           textInputAction: TextInputAction.done,
@@ -329,8 +427,19 @@ class _OrderReceptionSettingsPageState
           onChanged: (_) {
             if (_minimumError != null) setState(() => _minimumError = null);
           },
-          decoration:
-              _field('الحد الأدنى للطلب بالدينار', error: _minimumError),
+          decoration: InputDecoration(
+            hintText: 'مبلغ الحد الأدنى',
+            errorText: _minimumError,
+            errorMaxLines: 3,
+            filled: true,
+            fillColor: const Color(0xFFF8FAFC),
+            border: inputBorder,
+            enabledBorder: inputBorder,
+            focusedBorder: inputBorder.copyWith(
+              borderSide:
+                  const BorderSide(color: WhizzColors.secondary, width: 1.5),
+            ),
+          ),
         ),
         const SizedBox(height: 6),
         const _ReceptionHelp(
@@ -338,12 +447,7 @@ class _OrderReceptionSettingsPageState
         ),
         const SizedBox(height: 18),
         FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: WhizzColors.primary,
-            foregroundColor: WhizzColors.secondary,
-            minimumSize: const Size.fromHeight(50),
-            shape: const StadiumBorder(),
-          ),
+          style: _actionStyle(primary: true),
           onPressed: _canEdit ? () => _save() : null,
           child: const Text('حفظ الإعدادات'),
         ),
@@ -363,26 +467,23 @@ class _OrderReceptionSettingsPageState
                     : null);
     return _ReceptionSection(
       icon: Icons.pause_circle_outline,
-      title: 'إيقاف الاستقبال مؤقتًا',
+      title: 'الإيقاف المؤقت',
       children: [
         const _ReceptionHelp(
-          'تتوقف الطلبات الجديدة وتبقى الطلبات الحالية متاحة للمتابعة.',
+          'يوقف الطلبات الجديدة مؤقتًا. يمكنك متابعة الطلبات الحالية.',
         ),
-        const SizedBox(height: 12),
-        if (unavailable != null)
-          _ReceptionHelp(unavailable)
-        else ...[
+        const SizedBox(height: 16),
+        if (unavailable == null) ...[
+          Text('مدة الإيقاف', style: _fieldLabelStyle(context)),
+          const SizedBox(height: 6),
           Wrap(
             spacing: 8,
             runSpacing: 4,
             children: [
               for (final value in [15, 30, 60])
-                ChoiceChip(
-                  label: Text(_duration(value * 60)),
+                _durationChoice(
+                  value,
                   selected: _pauseMinutes == value,
-                  shape: const StadiumBorder(),
-                  side: BorderSide(color: WhizzColors.border),
-                  selectedColor: const Color(0xFFEAF0F8),
                   onSelected: canPause
                       ? (_) => setState(() => _pauseMinutes = value)
                       : null,
@@ -390,16 +491,16 @@ class _OrderReceptionSettingsPageState
             ],
           ),
           const SizedBox(height: 12),
-          OutlinedButton(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: WhizzColors.secondary,
-              minimumSize: const Size.fromHeight(50),
-              side: BorderSide(color: WhizzColors.border),
-              shape: const StadiumBorder(),
-            ),
-            onPressed: canPause ? () => _save(pausing: true) : null,
-            child: const Text('إيقاف الاستقبال'),
-          ),
+        ],
+        FilledButton.icon(
+          style: _actionStyle(),
+          onPressed: canPause ? () => _save(pausing: true) : null,
+          icon: const Icon(Icons.pause_circle_outline),
+          label: const Text('إيقاف الاستقبال'),
+        ),
+        if (unavailable != null) ...[
+          const SizedBox(height: 10),
+          _ReceptionHelp(unavailable),
         ],
       ],
     );
@@ -527,7 +628,7 @@ class _ReceptionSection extends StatelessWidget {
                 Expanded(
                   child: Text(
                     title,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
                           color: WhizzColors.secondary,
                           fontWeight: FontWeight.w700,
                         ),
@@ -551,7 +652,7 @@ class _ReceptionHelp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Text(
         text,
-        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
               color: const Color(0xFF50617A),
               height: 1.55,
             ),

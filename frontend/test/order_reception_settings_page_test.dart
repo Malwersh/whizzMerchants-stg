@@ -89,7 +89,12 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
-      expect(find.text('إيقاف الاستقبال'), findsNothing);
+      final pause = find.ancestor(
+        of: find.text('إيقاف الاستقبال'),
+        matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+      );
+      expect(pause, findsOneWidget);
+      expect(tester.widget<FilledButton>(pause).onPressed, isNull);
       expect(tester.takeException(), isNull);
     },
         () => MockClient((request) async {
@@ -115,6 +120,22 @@ void main() {
           findsOneWidget);
 
       final scrollable = find.byType(Scrollable).first;
+      final preparation = find.text('متوسط وقت التحضير');
+      await tester.scrollUntilVisible(preparation, 160, scrollable: scrollable);
+      await tester.tap(preparation);
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsOneWidget);
+      expect(find.text('اختيار وقت التحضير'), findsOneWidget);
+      final thirty = find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.textContaining(RegExp(r'^(30|٣٠) دقيقة$')),
+      );
+      await tester.tap(thirty);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('اختيار الوقت'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(writes, isEmpty);
       final minimum = find.byType(TextField);
       await tester.scrollUntilVisible(minimum, 180, scrollable: scrollable);
       await tester.enterText(minimum, '٥٠٠٠');
@@ -160,6 +181,7 @@ void main() {
               if (action == 'set_order_reception') {
                 expect(revision, 'v1');
                 expect(data['settings']['minimumOrderAmountIqd'], 5000);
+                expect(data['settings']['defaultPreparationMinutes'], 30);
                 return http.Response(
                   jsonEncode(response(
                     accepting: true,
