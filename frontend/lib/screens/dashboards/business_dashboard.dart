@@ -1,5 +1,7 @@
-import '../order_reception_settings_page.dart';
 import '../merchant_notifications_screen.dart';
+import 'dart:async';
+
+import '../order_reception_settings_page.dart';
 import '../../widgets/merchant_order_attention.dart';
 import '../../widgets/commercial_requests_banner.dart';
 import '../branch_employee_discounts_screen.dart';
@@ -25,11 +27,8 @@ import '../../services/person_onboarding_service.dart'
     show BranchReceptionUnavailable;
 import '../../providers/session_provider.dart';
 import '../../providers/business_provider.dart';
-import '../../widgets/modern_navigation_rail.dart';
 import '../../widgets/top_app_bar.dart';
 import '../../widgets/order_reception_failure_sheet.dart';
-import '../../widgets/modern_sidebar.dart';
-import '../../utils/responsive_helper.dart';
 import 'package:whizz_merchants/l10n/app_localizations.dart';
 import '../../core/design_system/design_system.dart';
 import '../../core/adaptive/adaptive_widgets.dart';
@@ -60,6 +59,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
   bool _updatingOnlineStatus = false;
   List<Order> _orders = [];
   bool _loadingOrders = false;
+  Timer? _ownerAccessTimer;
 
   final OrderService _orderService = OrderService();
   final AppState _appState = AppState();
@@ -70,7 +70,10 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
     if (widget.employeeAccess != null) return;
     _appState.addListener(_onAppStateChanged);
     WidgetsBinding.instance.addObserver(this);
-    CommercialNoticeNavigation.ownershipChanges.addListener(_refreshOwnerAccess);
+    CommercialNoticeNavigation.ownershipChanges
+        .addListener(_refreshOwnerAccess);
+    _ownerAccessTimer = Timer.periodic(
+        const Duration(seconds: 30), (_) => _refreshOwnerAccess());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _initializeData();
     });
@@ -79,8 +82,10 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
   @override
   void dispose() {
     if (widget.employeeAccess == null) {
+      _ownerAccessTimer?.cancel();
       WidgetsBinding.instance.removeObserver(this);
-      CommercialNoticeNavigation.ownershipChanges.removeListener(_refreshOwnerAccess);
+      CommercialNoticeNavigation.ownershipChanges
+          .removeListener(_refreshOwnerAccess);
       _appState.removeListener(_onAppStateChanged);
     }
     super.dispose();
@@ -247,16 +252,6 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
     }
   }
 
-  /// Show return order feature message
-  void _showReturnOrderFeature(BuildContext context) {
-    showAdaptiveSnackBar(
-      context: context,
-      message: AppLocalizations.of(context)!.returnOrdersFeatureComingSoon,
-      type: AdaptiveSnackBarType.info,
-      duration: const Duration(seconds: 2),
-    );
-  }
-
   void _onOrderUpdated(String orderId, OrderStatus newStatus) {
     setState(() {
       final orderIndex = _orders.indexWhere((o) => o.id == orderId);
@@ -352,99 +347,105 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
     }
   }
 
-  Widget _buildMobileLayout(Business business) {
+  Widget _buildOwnerLayout(Business business) {
     final loc = AppLocalizations.of(context)!;
     final products = Localizations.localeOf(context).languageCode == 'ar'
         ? 'المنتجات'
         : loc.products;
+    final size = MediaQuery.sizeOf(context);
+    final useRail = size.width >= 1000 && size.height >= 550;
+    final destinations = [
+      (Icons.shopping_bag_outlined, Icons.shopping_bag, loc.orders),
+      (Icons.inventory_2_outlined, Icons.inventory_2, products),
+      (Icons.local_offer_outlined, Icons.local_offer, loc.discounts),
+      (Icons.settings_outlined, Icons.settings, loc.settings),
+    ];
+
     return Scaffold(
       appBar: TopAppBar(
         businessId: business.id,
         title: business.name,
+        businessPhotoUrl: business.businessPhotoUrl,
+        compact: useRail || (size.height < 500 && size.width >= 640),
         isOnline: _isOnline,
         onToggleStatus: _updatingOnlineStatus ? null : _toggleOnlineStatus,
-        onReturnOrder: () => _showReturnOrderFeature(context),
         onNavigate: (index) => _onNavigate(index),
         isLoading: _loadingOrders,
       ),
-      body: Column(children: [
-        CommercialRequestsBanner(
-            businessId: business.id, businessName: business.name),
-        Expanded(child: _buildDashboardBody(business))
-      ]),
-      bottomNavigationBar: Container(
-        decoration: BoxDecoration(
-          color: WhizzColors.white,
-          border: Border(
-            top: BorderSide(
-              color: Theme.of(context).colorScheme.secondary.withValues(alpha: 0.1),
-              width: 2,
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: Row(
+          children: [
+            if (useRail)
+              NavigationRail(
+                backgroundColor: WhizzColors.white,
+                indicatorColor: WhizzColors.primary,
+                selectedIconTheme:
+                    const IconThemeData(color: WhizzColors.secondary),
+                selectedLabelTextStyle: const TextStyle(
+                  color: WhizzColors.secondary,
+                  fontWeight: FontWeight.w700,
+                ),
+                labelType: NavigationRailLabelType.all,
+                selectedIndex: _selectedIndex,
+                onDestinationSelected: _onNavigate,
+                destinations: [
+                  for (final (icon, activeIcon, label) in destinations)
+                    NavigationRailDestination(
+                      icon: Icon(icon),
+                      selectedIcon: Icon(activeIcon),
+                      label: Text(label),
+                    ),
+                ],
+              )
+            else
+              const SizedBox.shrink(),
+            Expanded(
+              child: Column(children: [
+                CommercialRequestsBanner(
+                    businessId: business.id, businessName: business.name),
+                Expanded(child: _buildDashboardBody(business)),
+              ]),
             ),
-          ),
-        ),
-        child: BottomNavigationBar(
-          type: BottomNavigationBarType.fixed,
-          currentIndex: _selectedIndex,
-          onTap: _onNavigate,
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          selectedItemColor: WhizzColors.secondary,
-          unselectedItemColor: WhizzColors.grey600,
-          selectedFontSize: 12,
-          unselectedFontSize: 12,
-          items: [
-            for (final (icon, activeIcon, label) in [
-              (Icons.shopping_bag_outlined, Icons.shopping_bag, loc.orders),
-              (Icons.inventory_2_outlined, Icons.inventory_2, products),
-              (Icons.local_offer_outlined, Icons.local_offer, loc.discounts),
-              (Icons.settings_outlined, Icons.settings, loc.settings),
-            ])
-              BottomNavigationBarItem(
-                icon: Icon(icon),
-                activeIcon: Icon(activeIcon),
-                label: label,
-              ),
           ],
         ),
       ),
-      // Removed endDrawer as we now have toggle in AppBar
-    );
-  }
-
-  Widget _buildTabletLayout(Business business) {
-    return Scaffold(
-      body: Row(
-        children: [
-          ModernNavigationRail(
-            selectedIndex: _selectedIndex,
-            onNavigate: _onNavigate,
-            isOnline: _isOnline,
-            // Removed onToggleStatus - no toggle functionality
-          ),
-          Expanded(
-            child: _buildDashboardBody(business),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildDesktopLayout(Business business) {
-    return Scaffold(
-      body: Row(
-        children: [
-          ModernSidebar(
-            isOnline: _isOnline,
-            // Removed onToggleStatus - no toggle functionality
-            onReturnOrder: () {},
-            onNavigate: _onNavigate,
-            onClose: () {},
-          ),
-          Expanded(
-            child: _buildDashboardBody(business),
-          ),
-        ],
-      ),
+      bottomNavigationBar: useRail
+          ? null
+          : Container(
+              decoration: BoxDecoration(
+                color: WhizzColors.white,
+                border: Border(
+                  top: BorderSide(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .secondary
+                        .withValues(alpha: 0.1),
+                    width: 2,
+                  ),
+                ),
+              ),
+              child: BottomNavigationBar(
+                type: BottomNavigationBarType.fixed,
+                currentIndex: _selectedIndex,
+                onTap: _onNavigate,
+                backgroundColor: Colors.transparent,
+                elevation: 0,
+                selectedItemColor: WhizzColors.secondary,
+                unselectedItemColor: WhizzColors.grey600,
+                selectedFontSize: 12,
+                unselectedFontSize: 12,
+                items: [
+                  for (final (icon, activeIcon, label) in destinations)
+                    BottomNavigationBarItem(
+                      icon: Icon(icon),
+                      activeIcon: Icon(activeIcon),
+                      label: label,
+                    ),
+                ],
+              ),
+            ),
     );
   }
 
@@ -462,7 +463,8 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
       if (access.canOrders) 'الطلبات',
       if (menu) 'المنتجات',
       if (wallet) 'المحفظة',
-      if (access.capabilities['readSettlements'] == true)
+      if (AppConfig.isProduction &&
+          access.capabilities['readSettlements'] == true)
         'المستحقات والتسويات',
       if (access.capabilities['readDiscounts'] == true) 'الخصومات',
       'الإعدادات',
@@ -483,15 +485,16 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
               showTabs: false),
         );
     final settings = ListView(padding: const EdgeInsets.all(16), children: [
-      if (!AppConfig.isProduction) Card(
-          child: ListTile(
-              leading: const Icon(Icons.tune_rounded),
-              title: const Text('استقبال الطلبات والصوت'),
-              onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (_) => OrderReceptionSettingsPage(
-                          businessId: access.businessId, access: access))))),
+      if (!AppConfig.isProduction)
+        Card(
+            child: ListTile(
+                leading: const Icon(Icons.tune_rounded),
+                title: const Text('استقبال الطلبات والصوت'),
+                onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => OrderReceptionSettingsPage(
+                            businessId: access.businessId, access: access))))),
       if (hours)
         Card(
             child: ExpansionTile(
@@ -519,12 +522,14 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
             IconButton(
               tooltip: 'إشعارات الفرع',
               icon: const Icon(Icons.notifications_outlined),
-              onPressed: () => Navigator.push(context, MaterialPageRoute(
-                builder: (_) => MerchantNotificationsScreen(
-                  businessId: access.businessId,
-                  employeeAccess: access,
-                ),
-              )),
+              onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => MerchantNotificationsScreen(
+                      businessId: access.businessId,
+                      employeeAccess: access,
+                    ),
+                  )),
             ),
           if (access.capabilities['editStatus'] == true)
             BranchEmployeeStatusControl(access: access),
@@ -541,15 +546,15 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
                   key: ValueKey(access.businessId),
                   businessId: access.businessId,
                   service: BranchSettlementService(access))
-          : selected == 'المنتجات'
-              ? tasks('menu')
-              : selected == 'الخصومات'
-                  ? BranchEmployeeDiscountsScreen(
-                      key: ValueKey(access.businessId), access: access)
-                  : selected == 'المحفظة'
-                      ? BranchEmployeeWalletScreen(
+              : selected == 'المنتجات'
+                  ? tasks('menu')
+                  : selected == 'الخصومات'
+                      ? BranchEmployeeDiscountsScreen(
                           key: ValueKey(access.businessId), access: access)
-                      : settings,
+                      : selected == 'المحفظة'
+                          ? BranchEmployeeWalletScreen(
+                              key: ValueKey(access.businessId), access: access)
+                          : settings,
       bottomNavigationBar: destinations.length < 2
           ? null
           : BottomNavigationBar(
@@ -565,7 +570,8 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
                               ? Icons.inventory_2_outlined
                               : label == 'الخصومات'
                                   ? Icons.local_offer_outlined
-                                  : label == 'المحفظة' || label == 'المستحقات والتسويات'
+                                  : label == 'المحفظة' ||
+                                          label == 'المستحقات والتسويات'
                                       ? Icons.account_balance_wallet_outlined
                                       : Icons.settings_outlined),
                       label: label))
@@ -646,11 +652,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
             open: (id) => Navigator.of(context).push(MaterialPageRoute(
                 builder: (_) =>
                     OrdersPage(businessId: business.id, focusOrderId: id))),
-            child: ResponsiveHelper.isMobile(context)
-                ? _buildMobileLayout(business)
-                : ResponsiveHelper.isTablet(context)
-                    ? _buildTabletLayout(business)
-                    : _buildDesktopLayout(business));
+            child: _buildOwnerLayout(business));
       },
       loading: () => const Scaffold(
         body: Center(

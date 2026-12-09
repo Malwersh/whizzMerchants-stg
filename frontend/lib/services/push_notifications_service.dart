@@ -1,6 +1,7 @@
 import 'sound_notification_settings.dart';
 import 'notification_sound_policy.dart';
 import 'merchant_order_alerts.dart';
+import 'merchant_order_notice_target.dart';
 import 'commercial_notice_navigation.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -117,9 +118,10 @@ class PushNotificationsService {
       }
 
       final initial = await messaging.getInitialMessage();
-      if (initial?.data['action'] == 'new_order')
+      if (initial != null && initial.data['action'] == 'new_order') {
         await AudioNotificationService.markOrderSoundAnnounced(
-            initial?.data['orderId']?.toString());
+            initial.data['orderId']?.toString());
+      }
       // Handle foreground push notifications
       FirebaseMessaging.onMessage.listen((message) async {
         // Deliver order invalidation before inbox persistence or identity loading.
@@ -139,9 +141,6 @@ class PushNotificationsService {
 
         // Handle new_order action
         final action = message.data['action']?.toString() ?? '';
-        if (MerchantOrderAlerts.isCancellation(message.data)) {
-          MerchantOrderAlerts.receive(message.data);
-        }
         if (action == 'new_order') {
           MerchantOrderAlerts.receive(message.data);
           AppLogger.debug('🚨 NEW ORDER PUSH RECEIVED (foreground)');
@@ -168,10 +167,12 @@ class PushNotificationsService {
       });
 
       FirebaseMessaging.onMessageOpenedApp.listen((message) async {
-        CommercialNoticeNavigation.receive(message.data, tapped: true);
-        if (message.data['action'] == 'new_order')
+        if (message.data['action'] == 'new_order') {
           await AudioNotificationService.markOrderSoundAnnounced(
               message.data['orderId']?.toString());
+        }
+        _openOrderNotice(message.data);
+        CommercialNoticeNavigation.receive(message.data, tapped: true);
         await MerchantNotificationInbox.recordPush(message.data,
                 title: message.notification?.title,
                 body: message.notification?.body,
@@ -186,11 +187,7 @@ class PushNotificationsService {
           MerchantOrderAlerts.receive(message.data);
         }
         if (action == 'new_order') {
-          AppLogger.debug(
-              '🚨 NEW ORDER PUSH TAPPED - Navigate to pending orders');
-          // Note: Navigation will be handled by app-level handler
-
-          // Also trigger refresh
+          // Refresh the branch dashboard if it is already open.
           if (_onOrderRefreshCallback != null) {
             _onOrderRefreshCallback!();
           }
@@ -201,6 +198,7 @@ class PushNotificationsService {
       // This is critical for debugging the "tap from closed" path.
       final initialMessage = initial;
       if (initialMessage != null) {
+        _openOrderNotice(initialMessage.data);
         if (MerchantOrderAlerts.isCancellation(initialMessage.data))
           MerchantOrderAlerts.receive(initialMessage.data);
         CommercialNoticeNavigation.receive(initialMessage.data, tapped: true);
@@ -244,6 +242,11 @@ class PushNotificationsService {
       AppLogger.error('❌ PushNotificationsService init failed: $e');
       rethrow;
     }
+  }
+
+  void _openOrderNotice(Map<String, dynamic> data) {
+    final target = MerchantOrderNoticeTarget.parse(data);
+    if (target != null) MerchantOrderNoticeTarget.pending.value = target;
   }
 
   /// Set callback for order refresh (called when new order push arrives)

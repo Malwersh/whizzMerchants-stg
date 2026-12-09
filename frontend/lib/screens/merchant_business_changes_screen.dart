@@ -6,15 +6,7 @@ class MerchantBusinessChangesScreen extends StatefulWidget {
   final String businessId;
   final bool embedded;
   final PersonOnboardingService? service;
-  final ValueChanged<String>? onBranchVersion;
-
-  const MerchantBusinessChangesScreen({
-    super.key,
-    required this.businessId,
-    this.service,
-    this.embedded = false,
-    this.onBranchVersion,
-  });
+  const MerchantBusinessChangesScreen({super.key, required this.businessId, this.service, this.embedded=false});
   @override
   State<MerchantBusinessChangesScreen> createState()=>_ChangesState();
 }
@@ -33,21 +25,7 @@ class _ChangesState extends State<MerchantBusinessChangesScreen> {
   void dispose(){_name.dispose();_reason.dispose();super.dispose();}
   Future<void> _load()async{
     setState((){_busy=true;_error=null;});
-    try {
-      final result = await _api.call(
-        'business-changes?businessId=${Uri.encodeComponent(widget.businessId)}',
-      );
-      if (!mounted) return;
-      final version = result['baseUpdatedAt'];
-      final versionChanged = version != _base;
-      setState(() {
-        _items = result['items'] ?? [];
-        _base = version;
-      });
-      if (versionChanged && version is String) {
-        widget.onBranchVersion?.call(version);
-      }
-    }
+    try{final r=await _api.call('business-changes?businessId=${Uri.encodeComponent(widget.businessId)}');if(mounted)setState((){_items=r['items']??[];_base=r['baseUpdatedAt'];});}
     catch(e){if(mounted)setState(()=>_error=e.toString());}
     finally{if(mounted)setState(()=>_busy=false);}
   }

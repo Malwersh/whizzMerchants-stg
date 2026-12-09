@@ -1,3 +1,5 @@
+import '../utils/product_numbers.dart';
+import '../widgets/product_sheet.dart';
 import '../widgets/product_operations_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
@@ -66,63 +68,64 @@ class _ProductInventoryScreenState extends State<ProductInventoryScreen> {
   }
 
   Future<void> edit(Map<String, dynamic> p) async {
-    final text = TextEditingController(text: p['stock']?.toString() ?? '');
+    var quantity = arabicProductDigits(p['stock']?.toString() ?? '');
     var unlimited = p['stock'] == null;
-    final result = await showModalBottomSheet<Map<String, dynamic>>(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: Colors.white,
-        builder: (ctx) => StatefulBuilder(
-            builder: (ctx, setLocal) => Padding(
-                padding: EdgeInsets.fromLTRB(
-                    20, 20, 20, MediaQuery.viewInsetsOf(ctx).bottom + 24),
-                child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text((p['name'] ?? 'المنتج').toString(),
-                          style: Theme.of(ctx).textTheme.titleLarge),
-                      SwitchListTile(
-                          title: const Text('بدون تتبّع الكمية'),
-                          subtitle:
-                              const Text('المنتجات المعتادة دون كمية محدودة'),
-                          value: unlimited,
-                          onChanged: (v) => setLocal(() => unlimited = v)),
-                      if (!unlimited)
-                        TextField(
-                            controller: text,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                                labelText: 'الكمية المتاحة الآن',
-                                border: OutlineInputBorder())),
-                      const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 12),
-                          child: Text(
-                              'يتغير المتاح مباشرة. تُخصم الكمية عند إنشاء الطلب، ولا يُسمح ببيع كمية غير متوفرة.')),
-                      FilledButton(
-                          onPressed: () {
-                            final stock = int.tryParse(text.text);
-                            if (!unlimited &&
-                                (stock == null ||
-                                    stock < 0 ||
-                                    stock > 1000000)) {
-                              ScaffoldMessenger.of(ctx).showSnackBar(
-                                  const SnackBar(
-                                      content: Text(
-                                          'أدخل عددًا صحيحًا من 0 إلى 1000000')));
-                              return;
-                            }
-                            Navigator.pop(ctx, {
-                              'productId': p['productId'] ?? p['id'],
-                              'stock': unlimited ? null : stock,
-                              'expectedStock': p['stock'],
-                              'requestId': const Uuid().v4()
-                            });
-                          },
-                          child: const Text('حفظ الكمية'))
-                    ]))));
-    await Future<void>.delayed(const Duration(milliseconds: 350));
-    text.dispose();
+    final form = GlobalKey<FormState>();
+    final result = await showProductSheet<Map<String, dynamic>>(
+      context,
+      title: (p['name'] ?? 'المنتج').toString(),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (_, setLocal) => Form(
+          key: form,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SwitchListTile(
+                title: const Text('بدون تتبّع الكمية'),
+                value: unlimited,
+                onChanged: (value) => setLocal(() => unlimited = value),
+              ),
+              if (!unlimited)
+                TextFormField(
+                  initialValue: quantity,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [arabicProductDigitInput],
+                  decoration: const InputDecoration(
+                    labelText: 'الكمية المتاحة الآن',
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (value) => quantity = value,
+                  validator: (value) {
+                    final stock =
+                        int.tryParse(normalizeProductNumber(value ?? ''));
+                    return stock == null || stock < 0 || stock > 1000000
+                        ? 'أدخل عددًا صحيحًا من ٠ إلى ١٬٠٠٠٬٠٠٠'
+                        : null;
+                  },
+                ),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Text('تتغيّر الكمية المتاحة للبيع فور حفظها.'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  if (!form.currentState!.validate()) return;
+                  Navigator.pop(sheetContext, {
+                    'productId': p['productId'] ?? p['id'],
+                    'stock': unlimited
+                        ? null
+                        : int.parse(normalizeProductNumber(quantity)),
+                    'expectedStock': p['stock'],
+                    'requestId': const Uuid().v4(),
+                  });
+                },
+                child: const Text('حفظ الكمية'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
     if (result != null && mounted) await save(result);
   }
 
@@ -196,7 +199,7 @@ class _ProductInventoryScreenState extends State<ProductInventoryScreen> {
                         title: Text((p['name'] ?? 'منتج').toString()),
                         subtitle: Text(p['stock'] == null
                             ? 'دون تتبع الكمية'
-                            : 'المتاح: ${p['stock']}'),
+                            : 'المتاح: ${arabicProductDigits(p['stock'].toString())}'),
                         trailing: IconButton(
                             onPressed: busy ? null : () => edit(p),
                             icon: const Icon(Icons.edit_outlined)))))

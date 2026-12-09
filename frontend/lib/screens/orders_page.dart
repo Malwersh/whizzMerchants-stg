@@ -1,4 +1,4 @@
-import '../widgets/kitchen_board.dart';
+import '../widgets/merchant_order_board.dart';
 import 'merchant_cancellation_screen.dart';
 import 'customer_cancellation_screen.dart';
 import '../services/merchant_order_tabs.dart';
@@ -21,7 +21,6 @@ import '../services/push_notifications_service.dart';
 import '../screens/auth/auth_screen.dart';
 import '../widgets/order_card.dart';
 import '../widgets/cancel_reason_bottom_sheet.dart';
-import '../utils/responsive_helper.dart';
 import '../providers/session_provider.dart';
 import '../core/design_system/design_system.dart';
 import '../core/adaptive/adaptive_widgets.dart';
@@ -49,7 +48,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   final OrderService _orderService = OrderService();
   final RealtimeOrderService _realtimeService = RealtimeOrderService();
   List<Order> _orders = [];
-  OrderStatus? _focusedStatus;
+  bool get _focused => widget.focusOrderId != null;
   String _selectedFilter = 'confirmed'; // عرض الطلبات المؤكدة بشكل افتراضي
   bool _isInitializing = true;
   bool _isLoading = true;
@@ -61,7 +60,6 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   String? _queuedRefreshBusinessId;
   StreamSubscription? _newOrderSubscription;
   StreamSubscription? _orderUpdateSubscription;
-  bool _kitchenMode = false;
   bool _disposed = false; // track disposal to stop timers
   int _sessionWaitAttempts = 0; // attempts waiting for session readiness
   static const int _maxSessionWaitAttempts = 40; // ~40 * 150ms = 6s cap
@@ -96,8 +94,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       _observedOrderIds.addAll(snapshot.orders.map((o) => o.id));
       setState(() {
         _orders = List<Order>.of(snapshot.orders);
-        _observePrinting(_orders, branch!);
-        _syncFocusedTab();
+        if (!_focused) _observePrinting(_orders, branch!);
       });
     });
     if (widget.employeeAccess != null) {
@@ -145,7 +142,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     _disposed = true;
     _arrivalSubscription?.cancel();
     _snapshotSubscription?.cancel();
-    if (widget.employeeAccess != null) {
+    if (widget.employeeAccess != null || _focused) {
       super.dispose();
       return;
     }
@@ -432,8 +429,10 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         _isInitializing = true;
       });
       await _loadOrders(finalBusinessId, preserveNewOrders: false);
-      await _realtimeService.initialize(finalBusinessId);
-      _initializeRealtimeService();
+      if (!_focused) {
+        await _realtimeService.initialize(finalBusinessId);
+        _initializeRealtimeService();
+      }
 
       if (mounted) {
         setState(() {
@@ -484,8 +483,9 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       if (!mounted) return;
       setState(() {
         _orders = orders;
-        _observePrinting(orders, widget.employeeAccess!.businessId);
-        _syncFocusedTab();
+        if (!_focused) {
+          _observePrinting(orders, widget.employeeAccess!.businessId);
+        }
         _employeeError = null;
       });
     } catch (e) {
@@ -542,8 +542,10 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       final orders =
           await _orderService.getMerchantOrders(businessId, status: null);
       AppLogger.info('Received ${orders.length} orders from API');
-      unawaited(PushNotificationsService.instance
-          .registerTokenIfPossible(businessId: businessId));
+      if (!_focused) {
+        unawaited(PushNotificationsService.instance
+            .registerTokenIfPossible(businessId: businessId));
+      }
       if (!mounted || _disposed) return;
       if (snapshotRevision != _snapshotRevision) {
         setState(() {
@@ -551,7 +553,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         });
         return;
       }
-      if (_soundSnapshotBusinessId == businessId) {
+      if (!_focused && _soundSnapshotBusinessId == businessId) {
         for (final order in orders) {
           if (order.status == OrderStatus.pending &&
               !_observedOrderIds.contains(order.id)) {
@@ -581,8 +583,10 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
           // Filtering is done client-side using _shouldShowInFilter in build()
           // No need to filter here since we load all orders
 
-          _observePrinting(List<Order>.of(processedOrders), businessId);
-          if (preserveNewOrders) {
+          if (!_focused) {
+            _observePrinting(List<Order>.of(processedOrders), businessId);
+          }
+          if (preserveNewOrders && !_focused) {
             // Merge server orders with locally updated orders to prevent disappearance
             // This handles backend sync delays or temporary inconsistencies
             final serverOrderIds = processedOrders.map((o) => o.id).toSet();
@@ -601,7 +605,6 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
 
           _orders = processedOrders;
 
-          _syncFocusedTab();
           _isLoading = false; // Clear loading state
           AppLogger.success(
               'Orders state updated with ${_orders.length} orders');
@@ -770,7 +773,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
 
       // STEP 3: Send WebSocket notification to customers about order status update
       final session = ref.read(sessionProvider);
-      if (session.isAuthenticated && session.businessId != null) {
+      if (!_focused && session.isAuthenticated && session.businessId != null) {
         debugPrint(
             '📤 Sending order status update to customers: $orderId -> $newStatus');
         _realtimeService.sendOrderStatusUpdateToCustomers(
@@ -783,15 +786,10 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         // Keep locally updated orders to prevent them from disappearing
         // This protects against backend sync delays or issues
         await _loadOrders(session.businessId!, preserveNewOrders: true);
+      } else if (_focused && branchId != null) {
+        await _loadOrders(branchId);
       }
 
-      // Follow the server-confirmed status after a merchant action.
-      if (mounted) {
-        final matches = _orders.where((o) => o.id == orderId);
-        final actual = matches.isEmpty ? newStatus : matches.first.status;
-        setState(() => _selectedFilter =
-            _getRecommendedFilterForStatus(actual) ?? _selectedFilter);
-      }
       // STEP 5: Show success notification.
       if (mounted) {
         String statusDisplayName =
@@ -873,7 +871,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       // A rejection is shown only after the server commits it.
       // STEP 2: Call unified OrderService to cancel order
       final session = ref.read(sessionProvider);
-      final businessId = session.businessId;
+      final businessId = widget.businessId ?? session.businessId;
       if (businessId == null) {
         throw Exception('Business ID not found');
       }
@@ -989,54 +987,6 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         return 'returned';
       case OrderStatus.expired:
         return 'expired';
-    }
-  }
-
-  // Notification focus selects the relevant tab, never bypasses its filter.
-  void _syncFocusedTab() {
-    if (widget.focusOrderId == null) return;
-    final matching = _orders.where((o) => o.id == widget.focusOrderId);
-    if (matching.isEmpty || matching.first.status == _focusedStatus) return;
-    _focusedStatus = matching.first.status;
-    _selectedFilter =
-        _getRecommendedFilterForStatus(_focusedStatus!) ?? _selectedFilter;
-  }
-
-  /// Get the recommended filter tab for a given order status
-  String? _getRecommendedFilterForStatus(OrderStatus status) {
-    switch (status) {
-      case OrderStatus.pending:
-        return 'pending';
-      case OrderStatus.confirmed:
-        return 'confirmed';
-      case OrderStatus.preparing:
-        return 'preparing'; // Show preparing orders in their own tab
-      case OrderStatus.ready:
-        return 'ready'; // deprecated
-      case OrderStatus.readyForPickup:
-        return 'ready'; // ✅ نفس التاب للحالتين
-      case OrderStatus
-            .reassigning: // 🔄 Task 6: Show in ready tab while searching for new driver
-        return 'ready'; // Stay in ready tab during reassignment
-      // 🚗 حالات السائق - Driver states (don't auto-switch)
-      case OrderStatus.assigned:
-      case OrderStatus.headingToStore:
-      case OrderStatus.arrivedAtStore:
-      case OrderStatus.pickedUp:
-      case OrderStatus.headingToCustomer:
-      case OrderStatus.arrivedAtCustomer:
-      case OrderStatus.onTheWay:
-        return null; // Don't auto-switch for driver-managed statuses
-      case OrderStatus.delivered:
-      case OrderStatus.completed:
-        return null; // Don't auto-switch for completed orders
-      case OrderStatus.cancelled:
-        return null; // Don't auto-switch to archive tabs automatically
-      case OrderStatus.returning:
-      case OrderStatus.returnArrived:
-      case OrderStatus.returned:
-      case OrderStatus.expired:
-        return null; // Don't auto-switch to archive tabs automatically
     }
   }
 
@@ -1279,6 +1229,11 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   Future<void> _refreshOrders() async {
     if (widget.employeeAccess != null) {
       await _loadEmployeeOrders();
+      return;
+    }
+    if (_focused) {
+      final branch = widget.businessId ?? ref.read(sessionProvider).businessId;
+      if (branch != null) await _loadOrders(branch);
       return;
     }
     setState(() {
@@ -1544,69 +1499,58 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     );
   }
 
-  Widget _buildArchiveMenuButton() {
-    final loc = AppLocalizations.of(context)!;
-    final isArchiveSelected = ['cancelled', 'delivered', 'returned', 'expired']
-        .contains(_selectedFilter);
+  Widget _buildArchiveMenuButton() => _filterButton(
+        AppLocalizations.of(context)!.archive,
+        selected: ['cancelled', 'delivered', 'returned', 'expired']
+            .contains(_selectedFilter),
+        onTap: () => _showArchiveStatusMenu(context),
+        trailing: const Icon(Icons.keyboard_arrow_down_rounded, size: 17),
+      );
 
-    // Use design system spacing
-    final isMobile = ResponsiveHelper.isMobile(context);
-
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeInOut,
-      child: FilterChip(
-        selected: isArchiveSelected,
-        onSelected: (_) => _showArchiveStatusMenu(context),
-        avatar: Icon(
-          Icons.archive_rounded,
-          color: isArchiveSelected ? WhizzColors.black : WhizzColors.grey700,
-          size: AppDimensions.iconSizeMD,
-        ),
-        label: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              loc.archive,
-              style: AppTypography.labelLarge.copyWith(
-                fontWeight:
-                    isArchiveSelected ? FontWeight.w600 : FontWeight.w500,
+  Widget _filterButton(
+    String label, {
+    required bool selected,
+    required VoidCallback onTap,
+    Widget? trailing,
+  }) =>
+      Semantics(
+        selected: selected,
+        child: SizedBox(
+          width: 116,
+          height: 52,
+          child: OutlinedButton(
+            onPressed: onTap,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: WhizzColors.secondary,
+              backgroundColor: selected ? WhizzColors.primary : Colors.white,
+              side: BorderSide(
                 color:
-                    isArchiveSelected ? WhizzColors.black : WhizzColors.grey700,
+                    selected ? WhizzColors.primary : WhizzColors.borderPrimary,
               ),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14)),
             ),
-            SizedBox(width: AppSpacing.xs),
-            Icon(
-              Icons.keyboard_arrow_down_rounded,
-              color:
-                  isArchiveSelected ? WhizzColors.black : WhizzColors.grey700,
-              size: AppDimensions.iconSizeMD,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Flexible(
+                  child: Text(label,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.labelMedium.copyWith(
+                        fontSize: 16,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w500,
+                      )),
+                ),
+                if (trailing != null) ...[const SizedBox(width: 4), trailing],
+              ],
             ),
-          ],
+          ),
         ),
-        padding: EdgeInsets.symmetric(
-          horizontal: isMobile ? AppSpacing.lg : AppSpacing.xl,
-          vertical: AppSpacing.md,
-        ),
-        backgroundColor: WhizzColors.white,
-        selectedColor: WhizzColors.primary,
-        side: BorderSide(
-          color: isArchiveSelected ? WhizzColors.primary : WhizzColors.grey300,
-          width: 2,
-        ),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppDimensions.borderRadiusMD),
-        ),
-        labelStyle: AppTypography.labelLarge.copyWith(
-          color: isArchiveSelected ? WhizzColors.black : WhizzColors.grey700,
-        ),
-        elevation: isArchiveSelected ? 4 : 0,
-        shadowColor: isArchiveSelected
-            ? WhizzColors.primary.withValues(alpha: 0.3)
-            : null,
-      ),
-    );
-  }
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -1665,27 +1609,38 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       );
     }
 
-    if (_kitchenMode) {
-      return KitchenBoard(
-        orders: _orders,
-        loading: _isLoading,
-        close: () => setState(() => _kitchenMode = false),
-        canUpdate: (status) => widget.employeeAccess?.canUpdate(status) ?? true,
-        update: _handleOrderUpdate,
-        refresh: () async {
-          if (widget.employeeAccess != null) {
-            await _loadEmployeeOrders();
-          } else {
-            final branch =
-                widget.businessId ?? ref.read(sessionProvider).businessId;
-            if (branch != null) await _loadOrders(branch);
-          }
-        },
+    if (_focused) {
+      final branch = widget.employeeAccess?.businessId ??
+          widget.businessId ??
+          session?.businessId;
+      final orders = _orders
+          .where((order) =>
+              order.id == widget.focusOrderId && order.businessId == branch)
+          .toList();
+      if (_isLoading) return const Center(child: CircularProgressIndicator());
+      if (orders.isEmpty) {
+        return Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('تعذّر عرض هذا الطلب.'),
+              TextButton(
+                  onPressed: _refreshOrders,
+                  child: const Text('إعادة المحاولة')),
+            ],
+          ),
+        );
+      }
+      return RefreshIndicator(
+        onRefresh: _refreshOrders,
+        child: _buildListLayout(orders),
       );
     }
+
     final loc = AppLocalizations.of(context)!;
 
     // Apply filtering logic using _shouldShowInFilter
+    final compactHeight = MediaQuery.sizeOf(context).height < 500;
     List<Order> filteredOrders =
         _orders.where((o) => _shouldShowInFilter(o, _selectedFilter)).toList();
 
@@ -1703,48 +1658,52 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         child: Column(
           children: [
             Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: TextButton.icon(
-                  onPressed: () => setState(() => _kitchenMode = true),
-                  icon: const Icon(Icons.soup_kitchen_outlined),
-                  label: const Text('شاشة التجهيز'),
-                )),
-            // Filter chips with Material 3 design - Fixed height container
-            Container(
-              height: 67, // Increased height by 20% (56 * 1.2 = 67.2 ≈ 67)
-              padding: EdgeInsets.symmetric(
-                horizontal: AppSpacing.md,
-              ), // Removed vertical padding and margin for no spacing
-              decoration: BoxDecoration(
-                color: WhizzColors.white,
-                borderRadius:
-                    BorderRadius.circular(AppDimensions.borderRadiusXL),
-                border: Border.all(
-                  color: WhizzColors.borderPrimary,
-                  width: 1,
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: MerchantOrderBoard.maxWidth + 32,
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: WhizzColors.shadow.withValues(alpha: 0.04),
-                    blurRadius: AppSpacing.lg,
-                    offset: Offset(0, AppSpacing.xs),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Container(
+                    alignment: AlignmentDirectional.centerStart,
+                    height: 64,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: AppSpacing.md,
+                    ),
+                    decoration: BoxDecoration(
+                      color: WhizzColors.white,
+                      borderRadius:
+                          BorderRadius.circular(AppDimensions.borderRadiusXL),
+                      border: Border.all(
+                        color: WhizzColors.borderPrimary,
+                        width: 1,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: WhizzColors.shadow.withValues(alpha: 0.04),
+                          blurRadius: AppSpacing.lg,
+                          offset: Offset(0, AppSpacing.xs),
+                        ),
+                      ],
+                    ),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _buildFilterChip(loc.pending, 'pending'),
+                          const SizedBox(width: 8),
+                          _buildFilterChip(loc.confirmed, 'confirmed'),
+                          const SizedBox(width: 8),
+                          _buildFilterChip(loc.preparing, 'preparing'),
+                          const SizedBox(width: 8),
+                          _buildFilterChip(loc.orderReady, 'ready'),
+                          const SizedBox(width: 8),
+                          _buildArchiveMenuButton(),
+                        ],
+                      ),
+                    ),
                   ),
-                ],
-              ),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _buildFilterChip(loc.pending, 'pending'),
-                    const SizedBox(width: 12),
-                    _buildFilterChip(loc.confirmed, 'confirmed'),
-                    const SizedBox(width: 12),
-                    _buildFilterChip(loc.preparing, 'preparing'),
-                    const SizedBox(width: 12),
-                    _buildFilterChip(loc.orderReady, 'ready'),
-                    const SizedBox(width: 20),
-                    _buildArchiveMenuButton(),
-                  ],
                 ),
               ),
             ),
@@ -1775,9 +1734,12 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                     )
                   : filteredOrders.isEmpty
                       ? Center(
+                          child: SingleChildScrollView(
                           child: Container(
-                            margin: EdgeInsets.all(AppSpacing.lg),
-                            padding: EdgeInsets.all(AppSpacing.xl),
+                            margin: EdgeInsets.all(
+                                compactHeight ? AppSpacing.xs : AppSpacing.lg),
+                            padding: EdgeInsets.all(
+                                compactHeight ? AppSpacing.md : AppSpacing.xl),
                             decoration: BoxDecoration(
                               color: WhizzColors.white,
                               borderRadius: BorderRadius.circular(
@@ -1798,21 +1760,23 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Container(
-                                  padding: EdgeInsets.all(AppSpacing.md),
-                                  decoration: BoxDecoration(
-                                    color: WhizzColors.secondary
-                                        .withValues(alpha: 0.1),
-                                    borderRadius: BorderRadius.circular(
-                                        AppDimensions.borderRadiusXL),
+                                if (!compactHeight) ...[
+                                  Container(
+                                    padding: EdgeInsets.all(AppSpacing.md),
+                                    decoration: BoxDecoration(
+                                      color: WhizzColors.secondary
+                                          .withValues(alpha: 0.1),
+                                      borderRadius: BorderRadius.circular(
+                                          AppDimensions.borderRadiusXL),
+                                    ),
+                                    child: Icon(
+                                      Icons.inbox_outlined,
+                                      size: AppSpacing.xxl,
+                                      color: WhizzColors.secondary,
+                                    ),
                                   ),
-                                  child: Icon(
-                                    Icons.inbox_outlined,
-                                    size: AppSpacing.xxl,
-                                    color: WhizzColors.secondary,
-                                  ),
-                                ),
-                                SizedBox(height: AppSpacing.lg),
+                                  SizedBox(height: AppSpacing.lg),
+                                ],
                                 Text(
                                   switch (_selectedFilter) {
                                     'pending' =>
@@ -1843,15 +1807,12 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                               ],
                             ),
                           ),
-                        )
+                        ))
                       : RefreshIndicator(
                           onRefresh: _refreshOrders,
                           color: WhizzColors.secondary,
                           backgroundColor: WhizzColors.white,
-                          child: ResponsiveHelper.isTablet(context) ||
-                                  ResponsiveHelper.isDesktop(context)
-                              ? _buildGridLayout(filteredOrders)
-                              : _buildListLayout(filteredOrders),
+                          child: _buildListLayout(filteredOrders),
                         ),
             ),
           ],
@@ -1866,7 +1827,13 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     // Calculate order count for this filter using _shouldShowInFilter
     int orderCount = _orders.where((o) => _shouldShowInFilter(o, value)).length;
 
-    return GestureDetector(
+    return _filterButton(
+      label,
+      selected: isSelected,
+      trailing: orderCount == 0
+          ? null
+          : Text(orderCount > 99 ? '99+' : '$orderCount',
+              style: AppTypography.labelSmall),
       onTap: () async {
         setState(() => _selectedFilter = value);
 
@@ -1888,73 +1855,6 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
           }
         }
       },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeInOut,
-        padding: EdgeInsets.symmetric(
-          horizontal: AppSpacing.md,
-          vertical: AppSpacing.sm,
-        ),
-        decoration: BoxDecoration(
-          color: isSelected ? WhizzColors.primary : WhizzColors.white,
-          borderRadius: BorderRadius.circular(AppDimensions.borderRadiusFull),
-          border: Border.all(
-            color: isSelected ? WhizzColors.primary : WhizzColors.grey300,
-            width: isSelected ? 2 : 1,
-          ),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: WhizzColors.primary.withValues(alpha: 0.2),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ]
-              : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (isSelected) ...[
-              Icon(
-                Icons.check_circle,
-                color: WhizzColors.black,
-                size: 16,
-              ),
-              SizedBox(width: AppSpacing.xs),
-            ],
-            Text(
-              label,
-              style: AppTypography.labelLarge.copyWith(
-                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                color: isSelected ? WhizzColors.black : WhizzColors.grey800,
-              ),
-            ),
-            if (orderCount > 0) ...[
-              SizedBox(width: AppSpacing.xs),
-              Container(
-                padding: EdgeInsets.symmetric(
-                  horizontal: AppSpacing.xs,
-                  vertical: AppSpacing.xxs,
-                ),
-                decoration: BoxDecoration(
-                  color: isSelected ? WhizzColors.black : WhizzColors.grey200,
-                  borderRadius:
-                      BorderRadius.circular(AppDimensions.borderRadiusSM),
-                ),
-                child: Text(
-                  orderCount.toString(),
-                  style: AppTypography.labelSmall.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color:
-                        isSelected ? WhizzColors.primary : WhizzColors.grey700,
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
     );
   }
 
@@ -2013,65 +1913,29 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     return null;
   }
 
-  Widget _buildListLayout(List<Order> orders) {
-    return ListView.builder(
-      physics: const BouncingScrollPhysics(),
-      padding: EdgeInsets.all(AppSpacing.lg),
-      itemCount: orders.length,
-      itemBuilder: (context, index) {
-        final order = orders[index];
-        return Padding(
-          padding: EdgeInsets.only(bottom: AppSpacing.md),
-          child: OrderCard(
-            order: order,
-            onHandoverRecorded: () =>
-                _loadOrders(order.businessId, preserveNewOrders: true),
-            onTap: _returnAction(order),
-            actionLabel: _returnAction(order) == null
-                ? null
-                : order.exceptionCancellation?['state'] == 'REQUESTED'
-                    ? 'مراجعة طلب إلغاء الزبون'
-                    : order.financialAssignment?['returnId'] != null
-                        ? 'متابعة واستلام المرتجع'
-                        : 'إلغاء قبل استلام السائق',
-            onOrderUpdated: _handleOrderUpdate,
-            canUpdateStatus: widget.employeeAccess?.canUpdate,
-          ),
-        );
-      },
-    );
-  }
+  Widget _buildListLayout(List<Order> orders) => MerchantOrderBoard(
+        itemCount: orders.length,
+        itemBuilder: (_, index) => _buildOrderCard(orders[index]),
+      );
 
-  Widget _buildGridLayout(List<Order> orders) {
-    final crossAxisCount = ResponsiveHelper.getGridCrossAxisCount(context);
-    return GridView.builder(
-      physics: const BouncingScrollPhysics(),
-      padding: EdgeInsets.all(AppSpacing.lg),
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: crossAxisCount,
-        crossAxisSpacing: AppSpacing.lg,
-        mainAxisSpacing: AppSpacing.lg,
-        childAspectRatio: ResponsiveHelper.isDesktop(context) ? 1.2 : 0.85,
-      ),
-      itemCount: orders.length,
-      itemBuilder: (context, index) {
-        final order = orders[index];
-        return OrderCard(
-          order: order,
-          onHandoverRecorded: () =>
-              _loadOrders(order.businessId, preserveNewOrders: true),
-          onTap: _returnAction(order),
-          actionLabel: _returnAction(order) == null
-              ? null
-              : order.exceptionCancellation?['state'] == 'REQUESTED'
-                  ? 'مراجعة طلب إلغاء الزبون'
-                  : order.financialAssignment?['returnId'] != null
-                      ? 'متابعة واستلام المرتجع'
-                      : 'إلغاء قبل استلام السائق',
-          onOrderUpdated: _handleOrderUpdate,
-          canUpdateStatus: widget.employeeAccess?.canUpdate,
-        );
-      },
+  Widget _buildOrderCard(Order order) {
+    final action = _returnAction(order);
+    return OrderCard(
+      key: ValueKey(order.id),
+      order: order,
+      onHandoverRecorded: _focused
+          ? _refreshOrders
+          : () => _loadOrders(order.businessId, preserveNewOrders: true),
+      onAction: action,
+      actionLabel: action == null
+          ? null
+          : order.exceptionCancellation?['state'] == 'REQUESTED'
+              ? 'مراجعة طلب إلغاء الزبون'
+              : order.financialAssignment?['returnId'] != null
+                  ? 'متابعة واستلام المرتجع'
+                  : OrderCard.cancelBeforePickupLabel,
+      onOrderUpdated: _handleOrderUpdate,
+      canUpdateStatus: widget.employeeAccess?.canUpdate,
     );
   }
 }

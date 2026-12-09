@@ -180,10 +180,11 @@ class RealtimeOrderService with WidgetsBindingObserver {
         'businessId': order.businessId,
         'orderId': order.id,
         'action': 'new_order',
+        'orderNumber': order.orderNumber,
         'updatedAt': order.createdAt.toIso8601String()
       },
-              title: 'طلب جديد #${order.orderNumber ?? order.id}',
-              body: order.customerName)
+              title: 'طلب جديد',
+              body: 'راجع الطلب من قائمة طلبات الفرع.')
           .catchError((Object _) {}));
 
       // Play sound notification for new order (with deduplication)
@@ -199,6 +200,13 @@ class RealtimeOrderService with WidgetsBindingObserver {
         !_orderUpdateController!.isClosed) {
       if (MerchantOrderAlerts.isCancellation(update)) {
         MerchantOrderAlerts.receive(update);
+        final branch = update['businessId'] ?? update['storeId'];
+        if (branch != null && branch == _businessId) {
+          unawaited(MerchantNotificationInbox.recordPush({
+            ...update,
+            'businessId': _businessId,
+          }).catchError((Object _) {}));
+        }
         return;
       }
       _orderUpdateController!.add(update);

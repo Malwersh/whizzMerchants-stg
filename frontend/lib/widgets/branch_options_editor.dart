@@ -1,3 +1,4 @@
+import '../utils/product_numbers.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 
@@ -5,11 +6,15 @@ class BranchOptionsEditor extends StatelessWidget {
   final List<Map<String, dynamic>> value;
   final ValueChanged<List<Map<String, dynamic>>> onChanged;
   final bool enabled;
+  final bool showHeading;
+  final int maxGroups;
   const BranchOptionsEditor(
       {super.key,
       required this.value,
       required this.onChanged,
-      this.enabled = true});
+      this.enabled = true,
+      this.showHeading = true,
+      this.maxGroups = 20});
   static int _sequence = 0;
   String _id() => 'opt_${DateTime.now().microsecondsSinceEpoch}_${_sequence++}';
   void _change(void Function(List<dynamic>) edit) {
@@ -23,10 +28,12 @@ class BranchOptionsEditor extends StatelessWidget {
     final ar = Localizations.localeOf(context).languageCode == 'ar';
     String t(String en, String arabic) => ar ? arabic : en;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text(t('Branch options', 'خيارات الفرع'),
-          style: Theme.of(context).textTheme.titleMedium),
-      Text(t('Prices and availability apply to this branch only.',
-          'الأسعار والتوفر خاصان بهذا الفرع فقط.')),
+      if (showHeading) ...[
+        Text(t('Branch options', 'خيارات الفرع'),
+            style: Theme.of(context).textTheme.titleMedium),
+        Text(t('Prices and availability apply to this branch only.',
+            'الأسعار والتوفر خاصان بهذا الفرع فقط.')),
+      ],
       for (var g = 0; g < value.length; g++)
         Card(
             key: ValueKey(value[g]['id']),
@@ -55,7 +62,7 @@ class BranchOptionsEditor extends StatelessWidget {
                   Expanded(
                       child: Text(t(
                           'Maximum choices: ${value[g]['maxSelections']}',
-                          'أقصى عدد للاختيارات: ${value[g]['maxSelections']}'))),
+                          'أقصى عدد للاختيارات: ${arabicProductDigits(value[g]['maxSelections'].toString())}'))),
                   IconButton(
                       tooltip: t('Fewer choices', 'تقليل الاختيارات'),
                       icon: const Icon(Icons.remove),
@@ -90,32 +97,38 @@ class BranchOptionsEditor extends StatelessWidget {
                                 : null,
                             onChanged: (v) => _change(
                                 (rows) => rows[g]['options'][o]['name'] = v)),
+                        const SizedBox(height: 10),
                         TextFormField(
                             key: ValueKey(
                                 'price_${value[g]['options'][o]['id']}'),
-                            initialValue:
-                                value[g]['options'][o]['extraPrice'].toString(),
+                            initialValue: arabicProductDigits(value[g]
+                                    ['options'][o]['extraPrice']
+                                .toString()),
                             enabled: enabled,
                             keyboardType: const TextInputType.numberWithOptions(
                                 decimal: true),
+                            inputFormatters: [arabicProductDigitInput],
                             decoration: InputDecoration(
                                 labelText: t('Extra price (IQD)',
                                     'السعر الإضافي (د.ع)')),
                             validator: (v) {
-                              final n = double.tryParse(v ?? '');
+                              final normalized =
+                                  normalizeProductNumber(v ?? '');
+                              final n = double.tryParse(normalized);
                               return n == null ||
                                       !n.isFinite ||
                                       n < 0 ||
                                       n > 1e9 ||
                                       !RegExp(r'^\d+(?:\.\d{1,3})?$')
-                                          .hasMatch(v!)
+                                          .hasMatch(normalized)
                                   ? t('Enter a valid price; zero is allowed',
                                       'أدخل سعراً صالحاً؛ الصفر مسموح')
                                   : null;
                             },
                             onChanged: (v) => _change((rows) => rows[g]
                                     ['options'][o]['extraPrice'] =
-                                double.tryParse(v) ?? -1)),
+                                double.tryParse(normalizeProductNumber(v)) ??
+                                    -1)),
                         Row(children: [
                           Expanded(
                               child: SwitchListTile(
@@ -167,7 +180,7 @@ class BranchOptionsEditor extends StatelessWidget {
       TextButton.icon(
           icon: const Icon(Icons.add),
           label: Text(t('Add option group', 'إضافة مجموعة خيارات')),
-          onPressed: enabled && value.length < 20
+          onPressed: enabled && value.length < maxGroups
               ? () => _change((rows) => rows.add({
                     'id': _id(),
                     'title': '',

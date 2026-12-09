@@ -8,6 +8,13 @@ class ProductOperationsTheme extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final base = Theme.of(context);
+    final outline = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(16),
+      borderSide: const BorderSide(color: Color(0xFFDDE5F0)),
+    );
+    final errorOutline = outline.copyWith(
+      borderSide: BorderSide(color: base.colorScheme.error),
+    );
     return Theme(
       data: base.copyWith(
         colorScheme: base.colorScheme.copyWith(
@@ -19,6 +26,28 @@ class ProductOperationsTheme extends StatelessWidget {
           secondaryContainer: const Color(0xFFEDF2FA),
           onSecondaryContainer: navy,
           onSecondary: navy,
+        ),
+        inputDecorationTheme: base.inputDecorationTheme.copyWith(
+          filled: true,
+          fillColor: const Color(0xFFF5F7FB),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+          labelStyle: const TextStyle(color: Color(0xFF4A5E7B), fontSize: 15),
+          floatingLabelStyle:
+              const TextStyle(color: navy, fontWeight: FontWeight.w600),
+          hintStyle: const TextStyle(color: Color(0xFF65748A)),
+          prefixIconColor: navy,
+          suffixIconColor: navy,
+          border: outline,
+          enabledBorder: outline,
+          disabledBorder: outline,
+          focusedBorder: outline.copyWith(
+            borderSide: const BorderSide(color: navy, width: 1.5),
+          ),
+          errorBorder: errorOutline,
+          focusedErrorBorder: errorOutline.copyWith(
+            borderSide: BorderSide(color: base.colorScheme.error, width: 1.5),
+          ),
         ),
         textButtonTheme: TextButtonThemeData(
           style: TextButton.styleFrom(foregroundColor: navy),

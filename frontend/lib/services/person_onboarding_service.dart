@@ -34,11 +34,6 @@ class MerchantFinancialUnlockRequired implements Exception {
   String toString() => 'افتح القسم المالي برمز التحقق أولًا.';
 }
 
-class BranchDraftFailure implements Exception {
-  final String message;
-  const BranchDraftFailure(this.message);
-}
-
 class PersonOnboardingService {
   final http.Client client;
   PersonOnboardingService({http.Client? client})
@@ -88,62 +83,8 @@ class PersonOnboardingService {
             ? client.get(uri, headers: headers)
             : client.post(uri, headers: headers, body: jsonEncode(body)))
         .timeout(const Duration(seconds: 20));
-    final branchRequest = const {
-      'branch-drafts',
-      'branch-drafts/config',
-      'branch-drafts/rebase',
-      'branch-drafts/submit',
-      'branch-assets',
-    }.contains(path.split('?').first);
-    final Map<String, dynamic> data;
-    try {
-      final payload = jsonDecode(utf8.decode(response.bodyBytes));
-      if (payload is! Map<String, dynamic>) {
-        throw const FormatException('Expected a JSON object');
-      }
-      data = payload;
-    } on FormatException {
-      if (!branchRequest) rethrow;
-      throw const BranchDraftFailure(
-          'تعذّر قراءة استجابة الخدمة. أعد المحاولة بعد قليل.');
-    }
-    if (response.statusCode != 200 || (branchRequest && data['success'] == false)) {
-      if (branchRequest) {
-        throw BranchDraftFailure(const <String, String>{
-          'REGISTRATION_CERTIFICATE_REQUIRED': 'أرفق شهادة التسجيل المطلوبة لهذا النوع من الأنشطة ثم تابع.',
-          'ASSET_UNAVAILABLE': 'أحد المرفقات المحفوظة غير متاح. استبدله أو أزله إن كان اختياريًا، ثم أعد المحاولة.',
-          'INVALID_ASSET': 'تعذّر قراءة المرفق. اختر صورة JPEG أو PNG أخرى.',
-          'UNSUPPORTED_ASSET_FORMAT': 'صيغة المرفق غير مدعومة. اختر صورة JPEG أو PNG.',
-          'ASSET_SIZE_LIMIT': 'حجم الصورة بعد تجهيزها يتجاوز الحد المسموح (٣ ميغابايت). اختر صورة أصغر.',
-          'ASSET_ID_CONFLICT': 'تعذّر حفظ المرفق. اختر الصورة مجددًا وأعد رفعها.',
-          'ASSET_EXPIRED': 'انتهت صلاحية المرفق. أعد رفعه ثم تابع.',
-          'DRAFT_NOT_EDITABLE': 'المسودة لم تعد قابلة للتعديل. راجع حالتها في مطاعمي وأنشطتي.',
-          'DRAFT_NOT_FOUND': 'تعذّر العثور على المسودة. ارجع إلى مطاعمي وأنشطتي وحدّث القائمة.',
-          'BRANCH_DETAILS_REQUIRED': 'أكمل عنوان الفرع وموقعه وحدد ساعات عمل ليوم واحد على الأقل.',
-          'INVALID_DRAFT': 'تحقّق من اسم الفرع وطول العنوان والوصف ثم أعد المحاولة.',
-          'INVALID_PHONE': 'أدخل رقم هاتف عراقيًا صحيحًا أو اتركه فارغًا لاستخدام رقم المالك.',
-          'INVALID_HOURS': 'راجع ساعات العمل. يجب أن يكون وقت الإغلاق بعد الفتح وألّا تتداخل الفترات.',
-          'INVALID_LOCATION': 'أعد تحديد موقع الفرع على الخريطة.',
-          'INVALID_REGION': 'أعد اختيار البلد والمحافظة والقضاء والناحية.',
-          'REGION_PATH_REQUIRED': 'اختر البلد والمحافظة والقضاء والناحية.',
-          'REGION_UNAVAILABLE': 'إحدى المناطق المختارة غير متاحة. أعد تحميل المناطق واختر موقع الفرع.',
-          'REGION_NOT_FOUND': 'نقطة الموقع غير مشمولة بالخدمة. صحّح الدبوس واختر المنطقة المطابقة.',
-          'LOCATION_NOT_COVERED': 'نقطة الموقع غير مشمولة بالخدمة. صحّح موقع النشاط على الخريطة.',
-          'LOCATION_OUTSIDE_REGION': 'موقع الدبوس خارج المنطقة المختارة. صحّح الدبوس أو غيّر المنطقة.',
-          'REGISTRATION_CLOSED': 'التسجيل غير متاح لهذا النشاط أو المنطقة حاليًا. تبقى المسودة محفوظة.',
-          'BUSINESS_TYPE_UNAVAILABLE': 'نوع النشاط غير متاح. اختر نوعًا آخر من القائمة.',
-          'CONFIG_UNAVAILABLE': 'تعذّر تحميل متطلبات التسجيل. أعد المحاولة بعد قليل.',
-          'CONFIG_VERSION_UNAVAILABLE': 'حدّث المسودة لمراجعة أحدث متطلبات التسجيل.',
-          'PARTNERSHIP_AGREEMENT_REQUIRED': 'حدّث المسودة وافتح اتفاقية الشراكة للموافقة قبل التقديم.',
-          'VERSION_OR_STATE_CONFLICT': 'تغيّرت حالة المسودة أو بياناتها. افتحها مجددًا من مطاعمي وأنشطتي.',
-          'ACCOUNT_CLOSING': 'الحساب قيد الحذف. راجع حالة الطلب في إدارة حسابك.',
-          'PROFILE_REQUIRED': 'أكمل بياناتك الشخصية في حساب المالك ثم تابع.',
-          'ORGANIZATION_UNAVAILABLE': 'العلامة التجارية المختارة غير متاحة لهذا الحساب. حدّث قائمة الفروع.',
-          'UNAUTHORIZED': 'انتهت جلسة المالك. سجّل الدخول مجددًا ثم افتح المسودة.',
-        }[data['code']] ?? (response.statusCode == 401
-            ? 'انتهت جلسة المالك. سجّل الدخول مجددًا ثم افتح المسودة.'
-            : 'تعذّر إكمال العملية من خدمة تسجيل الفروع. أعد المحاولة بعد قليل.'));
-      }
+    final data = Map<String, dynamic>.from(jsonDecode(response.body));
+    if (response.statusCode != 200) {
       final receptionData = body?['data'];
       if (route == 'branch-setup' &&
           body?['action'] == 'set_online' &&

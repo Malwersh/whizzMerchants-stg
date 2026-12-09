@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whizz_merchants/providers/auth_provider_riverpod.dart';
 import 'package:whizz_merchants/screens/merchant_owner_branches_screen.dart';
 import 'package:whizz_merchants/screens/merchant_payouts_screen.dart';
+import 'package:whizz_merchants/screens/merchant_wallet_accounts_screen.dart';
 import 'package:whizz_merchants/screens/wallet_transfer_screen.dart';
 import 'package:whizz_merchants/services/merchant_financial_session_state.dart';
 
@@ -30,25 +33,48 @@ void main() {
     },
   ];
 
+  testWidgets('wallet reports loading and empty accounts', (tester) async {
+    final branches = Completer<List<Map<String, dynamic>>>();
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        home: MerchantWalletAccountsScreen(
+          loadBranches: () => branches.future,
+          loadDelegatedAccounts: () async => [],
+        ),
+      ),
+    ));
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    branches.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('لا توجد فروع معتمدة'), findsOneWidget);
+    expect(find.text('تحويل رصيد المحفظة'), findsNothing);
+  });
+
   testWidgets(
       'owner finance retries branch lookup before opening the financial gate',
       (tester) async {
     var attempts = 0;
     await tester.pumpWidget(ProviderScope(
       child: MaterialApp(
-        home: MerchantOwnerBranchesScreen.finance(loadBranches: () async {
-          if (++attempts == 1) throw StateError('branch lookup unavailable');
-          return branches;
-        }),
+        home: MerchantWalletAccountsScreen(
+            loadDelegatedAccounts: () async => [],
+            loadBranches: () async {
+              if (++attempts == 1)
+                throw StateError('branch lookup unavailable');
+              return branches;
+            }),
       ),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('تعذر تحميل فروعك المعتمدة.'), findsOneWidget);
+    expect(find.text('تعذر تحميل الفروع التي تملكها.'), findsOneWidget);
     await tester.tap(find.text('إعادة المحاولة'));
     await tester.pumpAndSettle();
     expect(attempts, 2);
     expect(find.text('الفرع المعتمد'), findsOneWidget);
     expect(find.text('الفرع قيد المراجعة'), findsNothing);
+    expect(find.byTooltip('خيارات الحساب'), findsNothing);
+    expect(find.text('حذف حسابي الشخصي'), findsNothing);
+    expect(find.byTooltip('تسجيل الخروج'), findsNothing);
     expect(find.text('تحويل رصيد المحفظة'), findsOneWidget);
     await tester.tap(find.text('المستحقات والتسويات'));
     await tester.pumpAndSettle();
@@ -89,7 +115,8 @@ void main() {
     await tester.pumpWidget(ProviderScope(
       overrides: [authProviderRiverpod.overrideWith((_) => _OwnerAuth())],
       child: MaterialApp(
-        home: MerchantOwnerBranchesScreen.finance(
+        home: MerchantWalletAccountsScreen(
+            loadDelegatedAccounts: () async => [],
             loadBranches: () async => branches),
       ),
     ));
@@ -123,7 +150,8 @@ void main() {
     await tester.pumpWidget(ProviderScope(
       overrides: [authProviderRiverpod.overrideWith((_) => _OwnerAuth())],
       child: MaterialApp(
-        home: MerchantOwnerBranchesScreen.finance(
+        home: MerchantWalletAccountsScreen(
+            loadDelegatedAccounts: () async => [],
             loadBranches: () async => branches),
       ),
     ));

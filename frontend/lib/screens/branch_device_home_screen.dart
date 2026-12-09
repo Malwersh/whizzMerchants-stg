@@ -11,7 +11,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/branch_device_provider.dart';
 import '../config/app_config.dart';
 import '../services/branch_device_service.dart';
+import '../services/merchant_order_notice_target.dart';
 import 'branch_device_pin_setup_screen.dart';
+import 'orders_page.dart';
 import 'auth/auth_surface.dart';
 
 class BranchDeviceHomeScreen extends ConsumerStatefulWidget {
@@ -41,6 +43,7 @@ class _DeviceHomeState extends ConsumerState<BranchDeviceHomeScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    MerchantOrderNoticeTarget.pending.addListener(_openOrderNotice);
     if (widget.service == null) {
       PushNotificationsService.instance.setOrderRefreshCallback(refresh);
       unawaited(startReception());
@@ -53,6 +56,7 @@ class _DeviceHomeState extends ConsumerState<BranchDeviceHomeScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    MerchantOrderNoticeTarget.pending.removeListener(_openOrderNotice);
     if (widget.service == null)
       PushNotificationsService.instance.setOrderRefreshCallback(null);
     timer?.cancel();
@@ -115,6 +119,7 @@ class _DeviceHomeState extends ConsumerState<BranchDeviceHomeScreen>
             session: currentSession);
         if (mounted && session == currentSession) {
           setState(() => profile = p);
+          _openOrderNotice();
         }
       }
     } catch (e) {
@@ -138,6 +143,44 @@ class _DeviceHomeState extends ConsumerState<BranchDeviceHomeScreen>
     } finally {
       refreshing = false;
     }
+  }
+
+  BranchEmployeeAccess? get _employeeAccess {
+    final currentSession = session, currentProfile = profile;
+    if (currentSession == null || currentProfile == null) return null;
+    return BranchEmployeeAccess(
+      api: api,
+      token: token,
+      session: currentSession,
+      businessId: widget.device['businessId'],
+      profile: currentProfile,
+      lock: lock,
+    );
+  }
+
+  void _openOrderNotice() {
+    final target = MerchantOrderNoticeTarget.pending.value;
+    final access = _employeeAccess;
+    if (!mounted || !foreground || target == null || access == null) return;
+    if (!target.allowsDevice(access.businessId)) {
+      target.consume();
+      return;
+    }
+    if (!access.canOrders) return;
+    target.consume();
+    Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => Scaffold(
+        appBar: AppBar(title: const Text('تفاصيل الطلب')),
+        body: Listener(
+          onPointerDown: (_) => touch(),
+          child: OrdersPage(
+            businessId: access.businessId,
+            focusOrderId: target.orderId,
+            employeeAccess: access,
+          ),
+        ),
+      ),
+    ));
   }
 
   void scheduleLock(int expiresAt) {
@@ -272,20 +315,16 @@ class _DeviceHomeState extends ConsumerState<BranchDeviceHomeScreen>
   }
 
   @override
-  Widget build(BuildContext context) => AuthSurface(
+  Widget build(BuildContext context) => _build(context, _employeeAccess);
+
+  Widget _build(BuildContext context, BranchEmployeeAccess? access) =>
+      AuthSurface(
       child: Directionality(
           textDirection: TextDirection.rtl,
           child: Listener(
               onPointerDown: (_) => touch(),
-              child: session != null && profile != null
-                  ? BusinessDashboard(
-                      employeeAccess: BranchEmployeeAccess(
-                          api: api,
-                          token: token,
-                          session: session!,
-                          businessId: widget.device['businessId'],
-                          profile: profile!,
-                          lock: lock))
+              child: access != null
+                  ? BusinessDashboard(employeeAccess: access)
                   : Scaffold(
                       backgroundColor: const Color(0xFFF5F7FA),
                       appBar: AppBar(title: const Text('جهاز الفرع'), actions: [
@@ -431,6 +470,7 @@ class _DeviceHomeState extends ConsumerState<BranchDeviceHomeScreen>
                                           'إعداد PIN أو استعادته بالهاتف')),
                                 ],
                               ]))))));
+
   Future<void> setupPin() async {
     await Navigator.push(
         context,

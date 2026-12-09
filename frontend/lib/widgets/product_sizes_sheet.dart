@@ -1,3 +1,4 @@
+import '../utils/product_numbers.dart';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
@@ -49,8 +50,8 @@ Future<ProductSizesResult?> showProductSizesSheet(BuildContext context,
     {required int basePrice, Map<String, dynamic>? existing}) {
   final form = GlobalKey<FormState>();
   final rows = <Map<String, dynamic>>[];
-  String money(num n) =>
-      n == n.roundToDouble() ? n.toStringAsFixed(0) : n.toString();
+  String money(num n) => arabicProductDigits(
+      n == n.roundToDouble() ? n.toStringAsFixed(0) : n.toString());
   if (existing != null) {
     for (final option in existing['options'] as List) {
       rows.add({
@@ -65,7 +66,7 @@ Future<ProductSizesResult?> showProductSizesSheet(BuildContext context,
       rows.add({
         'id': const Uuid().v4(),
         'name': name,
-        'priceText': basePrice > 0 ? '$basePrice' : '',
+        'priceText': basePrice > 0 ? arabicProductDigits('$basePrice') : '',
         'isAvailable': true
       });
     }
@@ -149,6 +150,9 @@ Future<ProductSizesResult?> showProductSizesSheet(BuildContext context,
                                                               as String,
                                                       keyboardType:
                                                           TextInputType.number,
+                                                      inputFormatters: [
+                                                        arabicProductDigitInput
+                                                      ],
                                                       decoration:
                                                           const InputDecoration(
                                                               labelText:
@@ -157,7 +161,8 @@ Future<ProductSizesResult?> showProductSizesSheet(BuildContext context,
                                                           row['priceText'] = v,
                                                       validator: (v) {
                                                         final n = int.tryParse(
-                                                            v ?? '');
+                                                            normalizeProductNumber(
+                                                                v ?? ''));
                                                         return n == null ||
                                                                 n <= 0 ||
                                                                 n > 1000000000
@@ -203,7 +208,9 @@ Future<ProductSizesResult?> showProductSizesSheet(BuildContext context,
                                             {
                                               ...row,
                                               'price': int.parse(
-                                                  row['priceText'] as String)
+                                                  normalizeProductNumber(
+                                                      row['priceText']
+                                                          as String))
                                             }
                                         ], groupId: existing?['id'] as String?);
                                         Navigator.pop(sheetContext, result);
