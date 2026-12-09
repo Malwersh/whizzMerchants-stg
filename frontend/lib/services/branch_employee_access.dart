@@ -32,16 +32,28 @@ class BranchEmployeeAccess {
         (profile['staff']?['permissions'] as List? ?? []).contains(permission);
   }
 
-  Future<List<Order>> orders() async {
-    final r = await api.operation(token, 'merchant/orders/$businessId',
+  Future<List<Order>> orders() async => (await orderPage()).orders;
+
+  Future<({List<Order> orders, int? nextOffset})> orderPage({
+    String? status,
+    int? offset,
+  }) async {
+    final route = Uri(path: 'merchant/orders/$businessId', queryParameters: {
+      if (status != null) 'status': status,
+      if (offset != null) 'offset': '$offset',
+    });
+    final r = await api.operation(token,
+        route.hasQuery && route.query.isEmpty ? route.path : route.toString(),
         session: session);
-    return (r['orders'] as List? ?? [])
+    final orders = (r['orders'] as List? ?? [])
         .map((v) => Order.fromJson(
             {...Map<String, dynamic>.from(v), 'businessId': businessId}))
         .toList();
+    return (orders: orders, nextOffset: r['nextOffset'] as int?);
   }
 
-  Future<void> update(String id, OrderStatus status, {String? reason, int preparationMinutes = 20}) async {
+  Future<void> update(String id, OrderStatus status,
+      {String? reason, int preparationMinutes = 20}) async {
     if (!canUpdate(status)) throw BranchDeviceException('PERMISSION_REQUIRED');
     final action = status == OrderStatus.confirmed
         ? 'confirm'
@@ -59,7 +71,8 @@ class BranchEmployeeAccess {
         session: session,
         body: {
           'businessId': businessId,
-          if (action == 'confirm') 'estimatedPreparationTime': preparationMinutes,
+          if (action == 'confirm')
+            'estimatedPreparationTime': preparationMinutes,
           if (action == 'reject') 'reason': reason ?? 'رفض موظف الفرع',
           if (value != null) 'status': value,
         });

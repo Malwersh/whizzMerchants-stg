@@ -72,9 +72,9 @@ class OrderService {
     for (var attempt = 0; attempt < 2; attempt++) {
       final token = await _getToken(orderApi: true);
       if (token == null) throw AuthTokenExpiredException('Auth token missing');
-      final response = await http
-          .get(uri, headers: {'Authorization': 'Bearer $token'})
-          .timeout(const Duration(seconds: 18));
+      final response = await http.get(uri, headers: {
+        'Authorization': 'Bearer $token'
+      }).timeout(const Duration(seconds: 18));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
         if (data['success'] == true && data['analytics'] is Map) {
@@ -93,7 +93,15 @@ class OrderService {
   }
 
   Future<List<Order>> getMerchantOrders(String? businessId,
-      {String? status}) async {
+          {String? status}) async =>
+      (await getMerchantOrdersPage(businessId, status: status)).orders;
+
+  Future<({List<Order> orders, int? nextOffset})> getMerchantOrdersPage(
+    String? businessId, {
+    String? status,
+    int? offset,
+    bool reportFailure = false,
+  }) async {
     AppLogger.api('OrderService.getMerchantOrders called');
 
     AppLogger.api('businessId: $businessId');
@@ -117,20 +125,19 @@ class OrderService {
           throw Exception('Business ID not provided');
         }
 
-        // Build URL with optional status parameter
-        String url = '$_ordersBase/merchant/orders/$businessId';
-        if (status != null && status.isNotEmpty) {
-          url += '?status=$status';
-        }
-
-        AppLogger.debug('🔗 DEBUG: Request URL: $url');
+        final uri = Uri.parse(
+          '$_ordersBase/merchant/orders/${Uri.encodeComponent(businessId)}',
+        ).replace(queryParameters: {
+          if (status != null && status.isNotEmpty) 'status': status,
+          if (offset != null) 'offset': '$offset',
+        });
 
         AppLogger.debug('🔗 DEBUG: Base URL: $baseUrl');
 
         AppLogger.debug('📡 DEBUG: Making HTTP GET request...');
 
         final response = await http.get(
-          Uri.parse(url),
+          uri,
           headers: {
             'Content-Type': 'application/json',
             'Authorization': 'Bearer $token',
@@ -146,7 +153,8 @@ class OrderService {
           }
           AppLogger.warning(
               '[OrderService] Auth error - user needs to re-login (wizzuser approach)');
-          return [];
+          if (reportFailure) throw ServerException('تعذّر تحميل الطلبات');
+          return (orders: <Order>[], nextOffset: null);
         }
 
         if (response.statusCode >= 500 && response.statusCode <= 599) {
@@ -195,7 +203,7 @@ class OrderService {
               ordersJson.map((json) => Order.fromJson(json)).toList();
           AppLogger.success('Successfully converted ${orders.length} orders');
 
-          return orders;
+          return (orders: orders, nextOffset: data['nextOffset'] as int?);
         } else if (response.statusCode >= 500 && response.statusCode <= 599) {
           AppLogger.error(
             'Server error ${response.statusCode} while loading orders',
@@ -214,10 +222,10 @@ class OrderService {
         AppLogger.error('Error type: ${e.runtimeType}');
 
         if (attempt >= maxAttempts) {
-          if (AppConfig.isProduction) rethrow;
+          if (reportFailure || AppConfig.isProduction) rethrow;
           AppLogger.warning(
               '[OrderService] Max attempts reached, returning empty list (wizzuser approach)');
-          return [];
+          return (orders: <Order>[], nextOffset: null);
         }
         // For network errors we can break early
         if (e is AuthTokenExpiredException) {

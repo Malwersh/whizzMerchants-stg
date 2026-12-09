@@ -8,6 +8,29 @@ import '../lib/services/order_service.dart';
 import '../lib/core/exceptions/auth_exceptions.dart';
 
 void main() {
+  test('archive sends the selected branch, status and page offset', () async {
+    final service = OrderService(
+      tokenProvider: () async => 'test-access',
+      orderTokenProvider: () async => 'test-id',
+    );
+    await http.runWithClient(() async {
+      final page = await service.getMerchantOrdersPage(
+        'archive-branch',
+        status: 'returned',
+        offset: 50,
+        reportFailure: true,
+      );
+      expect(page.orders, isEmpty);
+      expect(page.nextOffset, 100);
+    },
+        () => MockClient((request) async {
+              expect(request.url.pathSegments.last, 'archive-branch');
+              expect(request.url.queryParameters,
+                  {'status': 'returned', 'offset': '50'});
+              return http.Response('{"orders":[],"nextOffset":100}', 200);
+            }));
+  });
+
   test('preparation and ready updates carry the selected branch', () async {
     final requests = <http.Request>[];
     final service = OrderService(

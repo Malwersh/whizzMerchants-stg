@@ -19,12 +19,14 @@ class BranchStaffScreen extends StatefulWidget {
   final String? businessId;
   final PersonOnboardingService? service;
   final bool employeeHome;
+  final bool fromWallet;
   final VoidCallback? onSignOut;
   const BranchStaffScreen(
       {super.key,
       this.businessId,
       this.service,
       this.employeeHome = false,
+      this.fromWallet = false,
       this.onSignOut})
       : assert(!employeeHome || businessId == null);
   @override
@@ -198,11 +200,13 @@ class _BranchStaffScreenState extends State<BranchStaffScreen> {
           textDirection: TextDirection.rtl,
           child: Scaffold(
               appBar: AppBar(
-                  title: Text(owner
-                      ? 'الموظفون والصلاحيات'
-                      : widget.employeeHome
-                          ? 'مساحة الموظف'
-                          : 'دعواتي وعضوياتي'),
+                  title: Text(widget.fromWallet
+                      ? 'صلاحيات فريق الفرع'
+                      : owner
+                          ? 'الموظفون والصلاحيات'
+                          : widget.employeeHome
+                              ? 'مساحة الموظف'
+                              : 'دعواتي وعضوياتي'),
                   centerTitle: true,
                   scrolledUnderElevation: 0,
                   automaticallyImplyLeading: !widget.employeeHome,
@@ -223,6 +227,17 @@ class _BranchStaffScreenState extends State<BranchStaffScreen> {
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.onDrag,
                   children: [
+                    if (widget.fromWallet) ...[
+                      const BranchTeamPanel(
+                        child: BranchTeamHeading(
+                          icon: Icons.manage_accounts_outlined,
+                          title: 'الصلاحيات المالية',
+                          description:
+                              'يحدد نوع الموظف صلاحيات عرض المحفظة والتحويل والمستحقات. راجع صلاحيات النوع قبل إرسال الدعوة.',
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
                     if (owner)
                       BranchTeamPanel(
                         padding: const EdgeInsets.symmetric(vertical: 4),

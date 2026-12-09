@@ -5,6 +5,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 import '../config/app_config.dart';
+import '../core/theme/whizz_colors.dart';
+import '../widgets/branch_team_panel.dart';
 import '../services/person_onboarding_service.dart';
 import '../services/branch_settlement_service.dart';
 import '../widgets/merchant_financial_account.dart';
@@ -33,6 +35,7 @@ class _MerchantPayoutsState extends State<_UnlockedMerchantPayoutsScreen> {
   final _statements = <Map<String, dynamic>>[];
   final _payouts = <Map<String, dynamic>>[];
   String? _statementCursor, _payoutCursor, _error;
+  final _listErrors = <String, String>{};
   bool _busy = false;
   int _epoch = 0;
   int _accountRevision = 0;
@@ -83,6 +86,11 @@ class _MerchantPayoutsState extends State<_UnlockedMerchantPayoutsScreen> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.businessId != widget.businessId) {
       _attempts.clear();
+      _statements.clear();
+      _payouts.clear();
+      _listErrors.clear();
+      _statementCursor = _payoutCursor = null;
+      _staffContext = null;
       _load();
     }
   }
@@ -100,31 +108,51 @@ class _MerchantPayoutsState extends State<_UnlockedMerchantPayoutsScreen> {
         if (!mounted || epoch != _epoch) return;
         _staffContext = c;
       }
-      if (more == null || more == 'statements') {
-        final d = await _get(
-            'payout-statements', more == null ? null : _statementCursor);
-        if (!mounted || epoch != _epoch) return;
-        if (more == null) _statements.clear();
-        for (final r in _items(d)) {
-          _statements.removeWhere((x) => x['batchId'] == r['batchId']);
-          _statements.add(r);
-        }
-        _statementCursor = d['nextCursor'];
-      }
-      if (more == null || more == 'payouts') {
-        final d = await _get('payouts', more == null ? null : _payoutCursor);
-        if (!mounted || epoch != _epoch) return;
-        if (more == null) _payouts.clear();
-        for (final r in _items(d)) {
-          _payouts.removeWhere((x) => x['payoutId'] == r['payoutId']);
-          _payouts.add(r);
-        }
-        _payoutCursor = d['nextCursor'];
-      }
+      await Future.wait([
+        if (more == null || more == 'statements')
+          _loadList(statements: true, append: more != null, epoch: epoch),
+        if (more == null || more == 'payouts')
+          _loadList(statements: false, append: more != null, epoch: epoch),
+      ]);
     } catch (e) {
       if (mounted && epoch == _epoch) _error = e.toString();
     } finally {
       if (mounted && epoch == _epoch) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _loadList({
+    required bool statements,
+    required bool append,
+    required int epoch,
+  }) async {
+    final view = statements ? 'payout-statements' : 'payouts';
+    try {
+      final data = await _get(
+        view,
+        append ? (statements ? _statementCursor : _payoutCursor) : null,
+      );
+      if (!mounted || epoch != _epoch) return;
+      final incoming = _items(data);
+      final rows = statements ? _statements : _payouts;
+      final id = statements ? 'batchId' : 'payoutId';
+      if (!append) rows.clear();
+      for (final row in incoming) {
+        final index = rows.indexWhere((existing) => existing[id] == row[id]);
+        if (index == -1) {
+          rows.add(row);
+        } else {
+          rows[index] = row;
+        }
+      }
+      if (statements) {
+        _statementCursor = data['nextCursor'];
+      } else {
+        _payoutCursor = data['nextCursor'];
+      }
+      _listErrors.remove(view);
+    } catch (e) {
+      if (mounted && epoch == _epoch) _listErrors[view] = e.toString();
     }
   }
 
@@ -603,6 +631,7 @@ class _MerchantPayoutsState extends State<_UnlockedMerchantPayoutsScreen> {
   Widget _pagedList(bool statements) {
     final rows = statements ? _statements : _payouts;
     final cursor = statements ? _statementCursor : _payoutCursor;
+    final listError = _listErrors[statements ? 'payout-statements' : 'payouts'];
     return ListView.builder(
         key: PageStorageKey(
             statements ? 'merchant-statements' : 'merchant-payouts'),
@@ -611,17 +640,46 @@ class _MerchantPayoutsState extends State<_UnlockedMerchantPayoutsScreen> {
         itemBuilder: (context, index) {
           if (index == 0) {
             return Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Text(statements
-                    ? 'اعتماد الكشف لا يعني دفعه. افتح تفاصيل الكشف لمراجعة طلباته، ثم اطلب صرفه.'
-                    : 'تابع طلب الصرف هنا. أكّد الاستلام فقط بعد وصول كامل المبلغ إليك.'));
+              padding: const EdgeInsets.only(bottom: 12),
+              child: BranchTeamPanel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    BranchTeamHeading(
+                      icon: statements
+                          ? Icons.receipt_long_outlined
+                          : Icons.payments_outlined,
+                      title: statements ? 'كشوف التسوية' : 'متابعة الصرف',
+                      description: statements
+                          ? 'كل كشف يجمع مستحقات فترة محددة. يظهر خيار طلب الصرف عندما يصبح الكشف مؤهلًا.'
+                          : 'تابع حالة الطلب هنا وأكّد الاستلام بعد وصول كامل المبلغ.',
+                    ),
+                    if (!statements)
+                      TextButton(
+                        onPressed: () => setState(() => _section = 1),
+                        child: const Text('الانتقال إلى الكشوف'),
+                      ),
+                    if (listError != null && !_busy) ...[
+                      const SizedBox(height: 10),
+                      Text(statements
+                          ? 'تعذّر تحميل الكشوف.'
+                          : 'تعذّر تحميل طلبات الصرف.'),
+                      TextButton(
+                        onPressed: () => _load(),
+                        child: const Text('إعادة المحاولة'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
           }
           if (index <= rows.length) {
             return statements
                 ? _statementCard(rows[index - 1])
                 : _payoutCard(rows[index - 1]);
           }
-          if (cursor != null) {
+          if (cursor != null && listError == null && _error == null) {
             return OutlinedButton(
                 onPressed: _busy
                     ? null
@@ -630,15 +688,16 @@ class _MerchantPayoutsState extends State<_UnlockedMerchantPayoutsScreen> {
                     ? 'تحميل كشوف إضافية'
                     : 'تحميل طلبات صرف إضافية'));
           }
-          return Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(
-                  rows.isEmpty
-                      ? (statements
-                          ? 'لا توجد كشوف محفوظة حتى الآن.'
-                          : 'لا توجد طلبات صرف حتى الآن.')
-                      : '',
-                  textAlign: TextAlign.center));
+          if (rows.isNotEmpty || _busy || listError != null || _error != null) {
+            return const SizedBox.shrink();
+          }
+          return BranchTeamPanel(
+            child: Text(
+              statements
+                  ? 'لا توجد كشوف محفوظة حتى الآن.'
+                  : 'لا توجد طلبات صرف حتى الآن.',
+            ),
+          );
         });
   }
 
@@ -646,12 +705,13 @@ class _MerchantPayoutsState extends State<_UnlockedMerchantPayoutsScreen> {
   Widget build(BuildContext context) => Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-        backgroundColor: const Color(0xfff5f7fb),
+        backgroundColor: WhizzColors.grey50,
         appBar: AppBar(
             backgroundColor: Colors.white,
             surfaceTintColor: Colors.white,
             centerTitle: true,
-            title: const Text('مستحقاتي والتسويات'),
+            title: const Text('مستحقاتي والتسويات',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
             actions: [
               IconButton(
                   tooltip: 'تحديث',
@@ -664,21 +724,19 @@ class _MerchantPayoutsState extends State<_UnlockedMerchantPayoutsScreen> {
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
               child: Row(children: [
                 for (final item in [
-                  (0, 'الحساب', Icons.account_balance_outlined),
-                  (1, 'الكشوف', Icons.receipt_long_outlined),
-                  (2, 'طلبات الصرف', Icons.payments_outlined)
+                  (0, 'الحساب'),
+                  (1, 'الكشوف'),
+                  (2, 'طلبات الصرف')
                 ])
                   Expanded(
                       child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 3),
                           child: ChoiceChip(
-                              selectedColor: const Color(0xff00306b),
+                              selectedColor: WhizzColors.primary,
                               backgroundColor: Colors.white,
                               side: BorderSide.none,
-                              labelStyle: TextStyle(
-                                  color: _section == item.$1
-                                      ? Colors.white
-                                      : const Color(0xff00306b),
+                              labelStyle: const TextStyle(
+                                  color: const Color(0xff00306b),
                                   fontWeight: FontWeight.w600,
                                   fontSize: 13),
                               shape: RoundedRectangleBorder(
@@ -712,14 +770,12 @@ class _MerchantPayoutsState extends State<_UnlockedMerchantPayoutsScreen> {
                     key: const PageStorageKey('merchant-account'),
                     padding: const EdgeInsets.all(16),
                     children: [
-                      if (merchantPayoutNoticesEnabled && !_employee)
-                        MerchantFinancialNotificationDevice(
-                            businessId: widget.businessId, service: _api),
                       MerchantFinancialAccount(
                           businessId: widget.businessId,
                           service: _api,
                           autoRefresh: widget.autoRefreshAccount,
-                          refreshRevision: _accountRevision),
+                          refreshRevision: _accountRevision,
+                          onOpenStatements: () => setState(() => _section = 1)),
                       if (!_employee)
                         MerchantSettlementCorrections(
                             businessId: widget.businessId,
@@ -729,7 +785,12 @@ class _MerchantPayoutsState extends State<_UnlockedMerchantPayoutsScreen> {
                                 _section = 2;
                               });
                               _load();
-                            })
+                            }),
+                      if (merchantPayoutNoticesEnabled && !_employee) ...[
+                        const SizedBox(height: 12),
+                        MerchantFinancialNotificationDevice(
+                            businessId: widget.businessId, service: _api),
+                      ],
                     ])),
             Offstage(offstage: _section != 1, child: _pagedList(true)),
             Offstage(offstage: _section != 2, child: _pagedList(false))
@@ -758,7 +819,8 @@ class MerchantPayoutsScreen extends StatelessWidget {
       autoRefreshAccount: autoRefreshAccount,
     );
     if ((!requireFinancialVerification &&
-            !AppConfig.isProduction && !merchantFinancialLockEnabled) ||
+            !AppConfig.isProduction &&
+            !merchantFinancialLockEnabled) ||
         service is BranchSettlementService) {
       return child;
     }

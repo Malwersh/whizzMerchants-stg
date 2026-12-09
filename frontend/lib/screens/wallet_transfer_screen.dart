@@ -2,7 +2,9 @@ import '../config/app_config.dart';
 import '../widgets/merchant_financial_gate.dart';
 import '../widgets/wallet_transfer_gate.dart';
 import '../widgets/transfer_verification_sheet.dart';
-import 'merchant_finance_members_screen.dart';
+import '../widgets/branch_team_panel.dart';
+import 'branch_staff_screen.dart';
+import 'package:intl/intl.dart' show NumberFormat;
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:async';
@@ -27,7 +29,7 @@ class _WalletTransferScreenState extends State<_UnlockedWalletTransferScreen> {
       reason = TextEditingController();
   Map<String, dynamic>? account, recipient, pending;
   List<Map<String, dynamic>> history = [];
-  String? error, cursor;
+  String? error, recipientError, cursor;
   String recipientType = 'DRIVER';
   String get pendingKey => 'wallet_pending_transfer_${account!['walletId']}';
   bool loading = true, searching = false, sending = false, more = false;
@@ -46,7 +48,8 @@ class _WalletTransferScreenState extends State<_UnlockedWalletTransferScreen> {
     super.dispose();
   }
 
-  String money(dynamic n) => '${n ?? 0} د.ع';
+  String money(num? n) =>
+      '${NumberFormat.decimalPattern('en').format(n ?? 0)} د.ع';
   Future<void> _load() async {
     try {
       final results =
@@ -87,25 +90,36 @@ class _WalletTransferScreenState extends State<_UnlockedWalletTransferScreen> {
   }
 
   Future<void> _find() async {
+    final number =
+        _latinDigits(phone.text.trim()).replaceAll(RegExp(r'\s'), '');
+    if (number.isEmpty) {
+      setState(() => recipientError = 'أدخل رقم هاتف المستلم أولًا');
+      return;
+    }
     FocusScope.of(context).unfocus();
     setState(() {
       searching = true;
       recipient = null;
-      error = null;
+      recipientError = null;
     });
     try {
-      final r = await api.call('recipient',
-          query: {'phone': phone.text.trim(), 'type': recipientType});
+      final r = await api
+          .call('recipient', query: {'phone': number, 'type': recipientType});
       if (mounted) setState(() => recipient = r);
     } catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted) setState(() => recipientError = e.toString());
     } finally {
       if (mounted) setState(() => searching = false);
     }
   }
 
-  int? _integer(String raw) => int.tryParse(raw.replaceAllMapped(
-      RegExp('[٠-٩]'), (m) => '٠١٢٣٤٥٦٧٨٩'.indexOf(m[0]!).toString()));
+  String _latinDigits(String raw) =>
+      raw.replaceAllMapped(RegExp('[٠-٩۰-۹]'), (m) {
+        final digit = m[0]!.codeUnitAt(0);
+        return (digit - (digit >= 0x06f0 ? 0x06f0 : 0x0660)).toString();
+      });
+
+  int? _integer(String raw) => int.tryParse(_latinDigits(raw));
   Future<void> _submit() async {
     if (sending) return;
     if (pending == null) {
@@ -299,262 +313,378 @@ class _WalletTransferScreenState extends State<_UnlockedWalletTransferScreen> {
     }
   }
 
-  Widget _field(String label, TextEditingController controller,
-          {bool numeric = false, void Function(String)? changed}) =>
-      Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: TextField(
-              controller: controller,
-              enabled: !sending && !uncertain && !searching,
-              keyboardType: numeric ? TextInputType.number : TextInputType.text,
-              inputFormatters: numeric
-                  ? [FilteringTextInputFormatter.allow(RegExp('[0-9٠-٩+]'))]
-                  : null,
-              onChanged: changed,
-              decoration: InputDecoration(
-                  labelText: label,
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12)))));
+  Widget _field({
+    required String label,
+    required IconData icon,
+    required TextEditingController controller,
+    required TextInputType keyboard,
+    String? hint,
+    void Function(String)? changed,
+  }) {
+    final numeric =
+        keyboard == TextInputType.number || keyboard == TextInputType.phone;
+    return TextField(
+      controller: controller,
+      enabled: !sending && !uncertain && !searching,
+      keyboardType: keyboard,
+      textDirection: numeric ? TextDirection.ltr : null,
+      textAlign: TextAlign.right,
+      inputFormatters: numeric
+          ? [
+              FilteringTextInputFormatter.allow(keyboard == TextInputType.phone
+                  ? RegExp('[0-9٠-٩۰-۹+ ]')
+                  : RegExp('[0-9٠-٩۰-۹]')),
+            ]
+          : null,
+      onChanged: changed,
+      decoration: branchTeamInput(label: label, hint: hint, icon: icon),
+    );
+  }
+
+  static const _recipientTypes = {'DRIVER': 'سائق', 'CUSTOMER': 'زبون'};
+
+  Future<void> _pickRecipientType() async {
+    FocusScope.of(context).unfocus();
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      builder: (sheetContext) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: Text(
+                    'اختر نوع المستلم',
+                    style: Theme.of(sheetContext).textTheme.titleMedium,
+                  ),
+                ),
+                for (final option in _recipientTypes.entries)
+                  ListTile(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    selected: recipientType == option.key,
+                    selectedColor: WhizzColors.secondary,
+                    selectedTileColor:
+                        WhizzColors.primary.withValues(alpha: 0.15),
+                    title: Text(option.value),
+                    trailing: recipientType == option.key
+                        ? const Icon(Icons.check, color: WhizzColors.secondary)
+                        : null,
+                    onTap: () => Navigator.pop(sheetContext, option.key),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!mounted || selected == null || selected == recipientType) return;
+    setState(() {
+      recipientType = selected;
+      recipient = null;
+      recipientError = null;
+    });
+  }
+
+  Widget _transferForm(bool transfersEnabled) {
+    final busy = searching || sending || uncertain;
+    final buttonStyle = FilledButton.styleFrom(
+      foregroundColor: WhizzColors.secondary,
+      minimumSize: const Size.fromHeight(48),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    );
+    return BranchTeamPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const BranchTeamHeading(
+            icon: Icons.swap_horiz,
+            title: 'تحويل رصيد المحفظة',
+          ),
+          const SizedBox(height: 16),
+          InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: busy ? null : _pickRecipientType,
+            child: InputDecorator(
+              decoration: branchTeamInput(
+                label: 'نوع المستلم',
+                icon: Icons.badge_outlined,
+              ).copyWith(
+                enabled: !busy,
+                suffixIcon: const Icon(Icons.keyboard_arrow_down),
+              ),
+              child: Text(_recipientTypes[recipientType]!),
+            ),
+          ),
+          const SizedBox(height: 12),
+          _field(
+            label: 'رقم هاتف المستلم',
+            hint: '07XX XXX XXXX',
+            icon: Icons.phone_outlined,
+            controller: phone,
+            keyboard: TextInputType.phone,
+            changed: (_) => setState(() {
+              recipient = null;
+              recipientError = null;
+            }),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            style: buttonStyle.copyWith(
+              side: WidgetStatePropertyAll(
+                BorderSide(color: WhizzColors.borderPrimary),
+              ),
+            ),
+            onPressed: busy ? null : _find,
+            icon: searching
+                ? const SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.search, size: 18),
+            label: const Text('البحث عن المستلم'),
+          ),
+          if (recipientError case final message?)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Semantics(liveRegion: true, child: Text(message)),
+            ),
+          if (recipient case final selected?)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.check_circle_outline),
+              title: Text(selected['name'].toString()),
+              subtitle: Text(selected['phone'].toString(),
+                  textDirection: TextDirection.ltr, textAlign: TextAlign.right),
+            ),
+          const SizedBox(height: 16),
+          _field(
+            label: 'المبلغ بالدينار',
+            icon: Icons.payments_outlined,
+            controller: amount,
+            keyboard: TextInputType.number,
+          ),
+          const SizedBox(height: 12),
+          _field(
+            label: 'سبب التحويل',
+            icon: Icons.edit_note,
+            controller: reason,
+            keyboard: TextInputType.text,
+          ),
+          if (uncertain) ...[
+            const SizedBox(height: 12),
+            const Text(
+              'يوجد تحويل قيد التحقق. لن تُنشأ عملية جديدة عند إعادة المحاولة.',
+            ),
+          ],
+          if (error case final message?) ...[
+            const SizedBox(height: 12),
+            Semantics(liveRegion: true, child: Text(message)),
+          ],
+          if (transfersEnabled) ...[
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              style: buttonStyle.copyWith(
+                backgroundColor:
+                    const WidgetStatePropertyAll(WhizzColors.primary),
+              ),
+              onPressed: sending || searching ? null : _submit,
+              icon: sending
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.arrow_outward, size: 18),
+              label:
+                  Text(uncertain ? 'التحقق وإكمال التحويل' : 'مراجعة التحويل'),
+            ),
+          ],
+          if (uncertain)
+            TextButton(
+              onPressed: sending ? null : _cancelAttempt,
+              child: const Text('إلغاء المحاولة إذا لم تُنفذ'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _balance(Map<String, dynamic> wallet) {
+    final theme = Theme.of(context).textTheme;
+    return BranchTeamPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const BranchTeamHeading(
+            icon: Icons.account_balance_wallet_outlined,
+            title: 'الرصيد المتاح للتحويل',
+          ),
+          const SizedBox(height: 10),
+          Text(money(wallet['available'] as num?),
+              style: theme.headlineMedium?.copyWith(
+                color: WhizzColors.secondary,
+                fontWeight: FontWeight.w700,
+              )),
+          const SizedBox(height: 8),
+          Text(
+              'المتبقي من حد اليوم: ${money(wallet['dailyRemaining'] as num?)}'),
+          Divider(height: 22, color: WhizzColors.borderPrimary),
+          Text(
+            'لكل تحويل: ${money(wallet['minAmount'] as num?)} إلى ${money(wallet['maxAmount'] as num?)}'
+            '\nالحد اليومي: ${money(wallet['dailyLimit'] as num?)} بتوقيت بغداد',
+            style: theme.bodySmall?.copyWith(color: WhizzColors.textSecondary),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _history() => BranchTeamPanel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const BranchTeamHeading(
+                icon: Icons.history, title: 'سجل التحويلات'),
+            const SizedBox(height: 8),
+            if (history.isEmpty) const Text('لا توجد تحويلات في هذه الصفحة.'),
+            for (final row in history)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  (row['amount'] as num) < 0
+                      ? Icons.north_east
+                      : Icons.south_west,
+                  color: WhizzColors.secondary,
+                ),
+                title: Text(
+                    '${(row['amount'] as num) < 0 ? 'تحويل صادر' : 'تحويل وارد'} · ${money((row['amount'] as num).abs())}'),
+                subtitle: Text(
+                    '${row['description'] ?? ''}\n${DateTime.tryParse(row['createdAt'] ?? '')?.toLocal().toString().split('.').first ?? ''}'),
+                onTap: () => showModalBottomSheet(
+                  context: context,
+                  showDragHandle: true,
+                  builder: (c) => SafeArea(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('تحويل مكتمل'),
+                          Text(money((row['amount'] as num).abs())),
+                          Text(row['description'] ?? ''),
+                          const SizedBox(height: 12),
+                          const Text('مرجع التحويل'),
+                          SelectableText(row['transactionId'] ?? ''),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (cursor != null)
+              TextButton(
+                onPressed: more ? null : _more,
+                child: Text(more ? 'جارٍ التحميل…' : 'تحميل المزيد'),
+              ),
+          ],
+        ),
+      );
+
   @override
   Widget build(BuildContext context) => WalletTransferGate(
-      check: () async {
-        final current = await api.call('context');
-        if (mounted) setState(() => account = current);
-        return current['canTransfer'] == true;
-      },
-      builder: (transfersEnabled) => Directionality(
-          textDirection: TextDirection.rtl,
-          child: PopScope(
+        scope: widget.businessId,
+        check: () async {
+          final current = await api.call('context');
+          if (mounted && account != null) setState(() => account = current);
+          return current['canTransfer'] == true;
+        },
+        builder: (transfersEnabled) {
+          final wallet = account;
+          final showForm =
+              uncertain || (transfersEnabled && wallet?['canTransfer'] == true);
+          return Directionality(
+            textDirection: TextDirection.rtl,
+            child: PopScope(
               canPop: !sending,
               child: Scaffold(
-                  backgroundColor: WhizzColors.grey50,
-                  appBar: AppBar(
-                      title: const Text('محفظة المطعم'),
-                      actions: [
-                        if (account?['isOwner'] == true)
-                          IconButton(
-                              tooltip: 'الموظفون الماليون',
-                              onPressed: () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                      builder: (_) =>
-                                          MerchantFinanceMembersScreen(
-                                              businessId: widget.businessId))),
-                              icon: const Icon(Icons.manage_accounts_outlined))
-                      ],
-                      backgroundColor: Colors.white),
-                  body: loading
-                      ? const Center(child: CircularProgressIndicator())
-                      : RefreshIndicator(
+                backgroundColor: WhizzColors.grey50,
+                appBar: AppBar(
+                  centerTitle: true,
+                  title: const Text('محفظة المطعم',
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                  backgroundColor: Colors.white,
+                  surfaceTintColor: Colors.transparent,
+                  actions: [
+                    if (wallet?['isOwner'] == true)
+                      IconButton(
+                        tooltip: 'صلاحيات فريق الفرع',
+                        icon: const Icon(Icons.manage_accounts_outlined),
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => BranchStaffScreen(
+                              businessId: widget.businessId,
+                              fromWallet: true,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                body: loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : SafeArea(
+                        top: false,
+                        child: RefreshIndicator(
                           onRefresh: _load,
                           child: ListView(
-                              padding: const EdgeInsets.all(20),
-                              children: [
-                                if (error != null)
-                                  Padding(
-                                      padding:
-                                          const EdgeInsets.only(bottom: 16),
-                                      child: Semantics(
-                                          liveRegion: true,
-                                          child: Text(error!,
-                                              style: const TextStyle(
-                                                  color:
-                                                      WhizzColors.secondary)))),
-                                if (account == null)
-                                  OutlinedButton(
-                                      onPressed: _load,
-                                      child: const Text('إعادة المحاولة')),
-                                if (account != null) ...[
-                                  Container(
-                                      padding: const EdgeInsets.all(20),
-                                      decoration: BoxDecoration(
-                                          color: WhizzColors.secondary,
-                                          borderRadius:
-                                              BorderRadius.circular(18)),
-                                      child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            const Text('الرصيد المتاح للتحويل',
-                                                style: TextStyle(
-                                                    color: Colors.white70)),
-                                            const SizedBox(height: 8),
-                                            Text(money(account!['available']),
-                                                style: const TextStyle(
-                                                    fontSize: 28,
-                                                    fontWeight: FontWeight.w700,
-                                                    color: Colors.white)),
-                                            const SizedBox(height: 12),
-                                            Text(
-                                                'المتبقي اليوم: ${money(account!['dailyRemaining'])}',
-                                                style: const TextStyle(
-                                                    color: Colors.white))
-                                          ])),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                      'من ${money(account!['minAmount'])} إلى ${money(account!['maxAmount'])} لكل تحويل. الحد اليومي ${money(account!['dailyLimit'])} حسب توقيت بغداد.',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodySmall),
-                                  const SizedBox(height: 24),
-                                  if (transfersEnabled &&
-                                          account!['canTransfer'] == true ||
-                                      uncertain) ...[
-                                    Text('المستلم',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .titleMedium),
-                                    const SizedBox(height: 12),
-                                    DropdownButtonFormField<String>(
-                                        initialValue: recipientType,
-                                        decoration: const InputDecoration(
-                                            labelText: 'نوع المستلم'),
-                                        items: const [
-                                          DropdownMenuItem(
-                                              value: 'DRIVER',
-                                              child: Text('سائق')),
-                                          DropdownMenuItem(
-                                              value: 'CUSTOMER',
-                                              child: Text('مستخدم'))
-                                        ],
-                                        onChanged:
-                                            searching || sending || uncertain
-                                                ? null
-                                                : (value) => setState(() {
-                                                      recipientType = value!;
-                                                      recipient = null;
-                                                    })),
-                                    const SizedBox(height: 16),
-                                    _field('رقم هاتف المستلم', phone,
-                                        numeric: true,
-                                        changed: (_) =>
-                                            setState(() => recipient = null)),
-                                    OutlinedButton.icon(
-                                        onPressed:
-                                            searching || sending || uncertain
-                                                ? null
-                                                : _find,
-                                        icon: searching
-                                            ? const SizedBox(
-                                                width: 16,
-                                                height: 16,
-                                                child:
-                                                    CircularProgressIndicator(
-                                                        strokeWidth: 2))
-                                            : const Icon(Icons.search),
-                                        label: const Text('البحث عن المستلم')),
-                                    if (recipient != null)
-                                      ListTile(
-                                          contentPadding: EdgeInsets.zero,
-                                          leading:
-                                              const Icon(Icons.person_outline),
-                                          title: Text(
-                                              recipient!['name'].toString()),
-                                          subtitle: Text(
-                                              recipient!['phone'].toString(),
-                                              textDirection:
-                                                  TextDirection.ltr)),
-                                    const SizedBox(height: 20),
-                                    _field('المبلغ بالدينار', amount,
-                                        numeric: true),
-                                    _field('سبب التحويل', reason),
-                                    if (uncertain)
-                                      const Padding(
-                                          padding: EdgeInsets.only(bottom: 12),
-                                          child: Text(
-                                              'يوجد تحويل قيد التحقق. لن تُنشأ عملية جديدة عند إعادة المحاولة.')),
-                                    if (transfersEnabled)
-                                      FilledButton.icon(
-                                          style: FilledButton.styleFrom(
-                                              backgroundColor:
-                                                  WhizzColors.primary,
-                                              foregroundColor:
-                                                  WhizzColors.secondary,
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                      vertical: 16)),
-                                          onPressed: sending ? null : _submit,
-                                          icon: sending
-                                              ? const SizedBox(
-                                                  width: 18,
-                                                  height: 18,
-                                                  child:
-                                                      CircularProgressIndicator(
-                                                          strokeWidth: 2))
-                                              : const Icon(Icons.arrow_outward),
-                                          label: Text(uncertain
-                                              ? 'التحقق وإكمال التحويل'
-                                              : 'مراجعة التحويل')),
-                                  ] else
-                                    const Text(
-                                        'التحويلات غير متاحة حاليًا لهذا الحساب.'),
-                                  if (uncertain)
-                                    TextButton(
-                                        onPressed:
-                                            sending ? null : _cancelAttempt,
-                                        child: const Text(
-                                            'إلغاء المحاولة إذا لم تُنفذ')),
-                                  const SizedBox(height: 32),
-                                  Text('سجل التحويلات',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .titleMedium),
-                                  const SizedBox(height: 12),
-                                  if (history.isEmpty)
-                                    const Text(
-                                        'لا توجد تحويلات في هذه الصفحة.'),
-                                  for (final row in history)
-                                    ListTile(
-                                        contentPadding: EdgeInsets.zero,
-                                        leading: Icon(
-                                            (row['amount'] as num) < 0
-                                                ? Icons.north_east
-                                                : Icons.south_west,
-                                            color: WhizzColors.secondary),
-                                        title: Text(
-                                            '${(row['amount'] as num) < 0 ? 'تحويل صادر' : 'تحويل وارد'} · ${money((row['amount'] as num).abs())}'),
-                                        subtitle: Text(
-                                            '${row['description'] ?? ''}\n${DateTime.tryParse(row['createdAt'] ?? '')?.toLocal().toString().split('.').first ?? ''}'),
-                                        onTap: () => showModalBottomSheet(
-                                            context: context,
-                                            showDragHandle: true,
-                                            builder: (c) => SafeArea(
-                                                child: Padding(
-                                                    padding:
-                                                        const EdgeInsets.all(
-                                                            24),
-                                                    child: Column(
-                                                        mainAxisSize:
-                                                            MainAxisSize.min,
-                                                        crossAxisAlignment:
-                                                            CrossAxisAlignment
-                                                                .start,
-                                                        children: [
-                                                          const Text(
-                                                              'تحويل مكتمل'),
-                                                          Text(money(
-                                                              (row['amount']
-                                                                      as num)
-                                                                  .abs())),
-                                                          Text(
-                                                              row['description'] ??
-                                                                  ''),
-                                                          const SizedBox(
-                                                              height: 12),
-                                                          const Text(
-                                                              'مرجع التحويل'),
-                                                          SelectableText(
-                                                              row['transactionId'] ??
-                                                                  '')
-                                                        ]))))),
-                                  if (cursor != null)
-                                    TextButton(
-                                        onPressed: more ? null : _more,
-                                        child: Text(more
-                                            ? 'جارٍ التحميل…'
-                                            : 'تحميل المزيد')),
-                                ]
-                              ]))))));
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            keyboardDismissBehavior:
+                                ScrollViewKeyboardDismissBehavior.onDrag,
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                            children: [
+                              if (!showForm && error != null)
+                                Semantics(
+                                    liveRegion: true, child: Text(error!)),
+                              if (wallet == null)
+                                OutlinedButton(
+                                  onPressed: _load,
+                                  child: const Text('إعادة المحاولة'),
+                                )
+                              else ...[
+                                _balance(wallet),
+                                const SizedBox(height: 12),
+                                if (showForm)
+                                  _transferForm(transfersEnabled)
+                                else
+                                  const BranchTeamPanel(
+                                    child: Text(
+                                      'التحويلات غير متاحة حاليًا لهذا الحساب.',
+                                    ),
+                                  ),
+                                const SizedBox(height: 12),
+                                _history(),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+              ),
+            ),
+          );
+        },
+      );
 }
 
 class WalletTransferScreen extends StatelessWidget {
@@ -562,9 +692,12 @@ class WalletTransferScreen extends StatelessWidget {
   const WalletTransferScreen._({required this.businessId});
 
   static bool get _requiresVerification =>
-      AppConfig.isStaging || AppConfig.isProduction || merchantFinancialLockEnabled;
+      AppConfig.isStaging ||
+      AppConfig.isProduction ||
+      merchantFinancialLockEnabled;
 
-  static Future<void> open(BuildContext context, {required String businessId}) async {
+  static Future<void> open(BuildContext context,
+      {required String businessId}) async {
     if (_requiresVerification) {
       final confirmed = await MerchantFinancialGate.ensureUnlocked(
         context,

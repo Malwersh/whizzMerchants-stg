@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../core/theme/whizz_colors.dart';
 import '../services/person_onboarding_service.dart';
+import '../widgets/branch_team_panel.dart';
 
 /// Owner management only. The server independently checks ownership; no owner
 /// credential is copied to the kitchen browser.
@@ -18,8 +21,8 @@ class _KitchenScreensState extends State<KitchenScreensScreen> {
   List<Map<String, dynamic>> screens = [];
   bool busy = false;
   String? error;
-  String? displayUrl;
-  static const ink = Color(0xFF062B68);
+  Uri? displayUrl;
+  static const ink = WhizzColors.secondary;
   @override
   void initState() {
     super.initState();
@@ -49,12 +52,38 @@ class _KitchenScreensState extends State<KitchenScreensScreen> {
     if (mounted) {
       setState(() {
         screens = List<Map<String, dynamic>>.from(r['screens'] ?? []);
-        displayUrl = r['displayUrl'] as String?;
+        final url = Uri.tryParse(r['displayUrl']?.toString() ?? '');
+        displayUrl = url != null && url.scheme == 'https' && url.host.isNotEmpty
+            ? url
+            : null;
       });
     }
   }
 
   Future<void> load() => run(fetch);
+  Future<void> openDisplay(Uri url) async {
+    try {
+      if (await launchUrl(url, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // The copy action is available if this device cannot open a browser.
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('تعذّر فتح الرابط. انسخه وافتحه في المتصفح.')),
+      );
+    }
+  }
+
+  Future<void> copyDisplay(Uri url) async {
+    await Clipboard.setData(ClipboardData(text: url.toString()));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تم نسخ رابط شاشة المطبخ.')),
+      );
+    }
+  }
+
   Future<void> editor([Map<String, dynamic>? screen]) async {
     final code = TextEditingController(),
         name = TextEditingController(text: screen?['name'] ?? 'المطبخ الرئيسي');
@@ -91,17 +120,19 @@ class _KitchenScreensState extends State<KitchenScreensScreen> {
                               FilteringTextInputFormatter.digitsOnly,
                               LengthLimitingTextInputFormatter(8)
                             ],
-                            decoration: const InputDecoration(
-                                labelText: 'رمز الشاشة — ٨ أرقام',
-                                border: OutlineInputBorder())),
+                            decoration: branchTeamInput(
+                              label: 'رمز الشاشة (٨ أرقام)',
+                              icon: Icons.pin_outlined,
+                            )),
                         const SizedBox(height: 14)
                       ],
                       TextField(
                           controller: name,
                           maxLength: 60,
-                          decoration: const InputDecoration(
-                              labelText: 'اسم الشاشة',
-                              border: OutlineInputBorder())),
+                          decoration: branchTeamInput(
+                            label: 'اسم الشاشة',
+                            icon: Icons.monitor_outlined,
+                          )),
                       SegmentedButton<String>(
                           segments: const [
                             ButtonSegment(
@@ -133,8 +164,8 @@ class _KitchenScreensState extends State<KitchenScreensScreen> {
                             });
                           },
                           style: FilledButton.styleFrom(
-                              backgroundColor: ink,
-                              foregroundColor: Colors.white,
+                              backgroundColor: WhizzColors.primary,
+                              foregroundColor: ink,
                               minimumSize: const Size.fromHeight(48)),
                           child: Text(screen == null
                               ? 'تأكيد ربط الشاشة بالفرع'
@@ -193,90 +224,164 @@ class _KitchenScreensState extends State<KitchenScreensScreen> {
     });
   }
 
+  Widget _pairedScreen(Map<String, dynamic> screen) {
+    final expired = (screen['expiresAt'] as num? ?? 0) <=
+        DateTime.now().millisecondsSinceEpoch / 1000;
+    final active = screen['status'] == 'ACTIVE' && !expired;
+    final description = active
+        ? (screen['mode'] == 'interactive' ? 'مطبخ تفاعلي' : 'عرض فقط')
+        : (screen['status'] == 'REVOKED'
+            ? 'أُلغي الربط'
+            : 'انتهى اعتماد الشاشة');
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: BranchTeamPanel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            BranchTeamHeading(
+              icon: Icons.monitor_outlined,
+              title: screen['name'] ?? 'شاشة مطبخ',
+              description: description,
+            ),
+            if (active)
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: busy ? null : () => editor(screen),
+                    child: const Text('الإعدادات'),
+                  ),
+                  TextButton(
+                    onPressed: busy ? null : () => revoke(screen),
+                    child: const Text('إلغاء الربط',
+                        style: TextStyle(color: Colors.red)),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
-  Widget build(BuildContext context) => Directionality(
+  Widget build(BuildContext context) {
+    final url = displayUrl;
+    final buttonStyle = FilledButton.styleFrom(
+      foregroundColor: ink,
+      minimumSize: const Size.fromHeight(48),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    );
+    return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-          backgroundColor: const Color(0xFFF3F5F9),
-          appBar: AppBar(
-              title: const Text('شاشات المطبخ'),
-              leading: IconButton(
-                  icon: const Icon(Icons.arrow_forward),
-                  onPressed: () => Navigator.pop(context)),
-              actions: [
-                IconButton(
-                    onPressed: busy ? null : load,
-                    icon: const Icon(Icons.refresh))
-              ]),
-          body: ListView(padding: const EdgeInsets.all(20), children: [
-            const Text(
-                'كل شاشة مرتبطة بهذا الفرع فقط. اختر عرض الطلبات أو السماح بإجراءات المطبخ.',
-                style: TextStyle(color: ink)),
-            if (displayUrl != null) ...[
+        backgroundColor: WhizzColors.grey50,
+        appBar: AppBar(
+          centerTitle: true,
+          title: const Text('شاشات المطبخ',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+          backgroundColor: Colors.white,
+          actions: [
+            IconButton(
+              tooltip: 'تحديث الشاشات',
+              onPressed: busy ? null : load,
+              icon: const Icon(Icons.refresh),
+            ),
+          ],
+        ),
+        body: SafeArea(
+          top: false,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            children: [
+              if (busy) const LinearProgressIndicator(),
+              if (error case final message?) ...[
+                BranchTeamPanel(
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(message,
+                        style: TextStyle(
+                            color: Theme.of(context).colorScheme.error)),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              BranchTeamPanel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const BranchTeamHeading(
+                      icon: Icons.connected_tv,
+                      title: 'تشغيل شاشة المطبخ',
+                      description: 'اعرض طلبات هذا الفرع على جهاز المطبخ.',
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'افتح الرابط في متصفح جهاز المطبخ، ثم أدخل الرمز الذي يظهر هناك باستخدام «ربط شاشة برمز».',
+                    ),
+                    if (url != null) ...[
+                      const SizedBox(height: 14),
+                      FilledButton.icon(
+                        style: buttonStyle.copyWith(
+                          backgroundColor:
+                              const WidgetStatePropertyAll(WhizzColors.primary),
+                        ),
+                        onPressed: () => openDisplay(url),
+                        icon: const Icon(Icons.open_in_new, size: 18),
+                        label: const Text('فتح شاشة المطبخ'),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => copyDisplay(url),
+                        icon: const Icon(Icons.copy_outlined, size: 18),
+                        label: const Text('نسخ الرابط لجهاز آخر'),
+                      ),
+                    ] else if (!busy && error == null) ...[
+                      const SizedBox(height: 10),
+                      const Text(
+                          'رابط شاشة المطبخ غير متاح لهذا الفرع حاليًا.'),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              BranchTeamPanel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const BranchTeamHeading(
+                      icon: Icons.add_link,
+                      title: 'ربط جهاز بهذا الفرع',
+                      description:
+                          'اختر «عرض فقط» للمشاهدة، أو «مطبخ تفاعلي» لبدء التحضير وتحديد الطلب جاهزًا.',
+                    ),
+                    const SizedBox(height: 14),
+                    OutlinedButton.icon(
+                      style: buttonStyle.copyWith(
+                        side: WidgetStatePropertyAll(
+                          BorderSide(color: WhizzColors.borderPrimary),
+                        ),
+                      ),
+                      onPressed: busy ? null : editor,
+                      icon: const Icon(Icons.pin_outlined, size: 18),
+                      label: const Text('ربط شاشة برمز'),
+                    ),
+                  ],
+                ),
+              ),
               const SizedBox(height: 16),
-              const Text('افتح هذا الرابط في متصفح شاشة المطبخ:'),
-              SelectableText(displayUrl!, textDirection: TextDirection.ltr),
-              TextButton.icon(
-                  onPressed: () =>
-                      Clipboard.setData(ClipboardData(text: displayUrl!)),
-                  icon: const Icon(Icons.copy),
-                  label: const Text('نسخ الرابط')),
+              Text('الشاشات المرتبطة',
+                  style: Theme.of(context).textTheme.titleMedium),
+              if (!busy && screens.isEmpty && error == null)
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text('لا توجد شاشات مرتبطة بعد.'),
+                ),
+              for (final screen in screens) _pairedScreen(screen),
             ],
-            const SizedBox(height: 16),
-            FilledButton.icon(
-                onPressed: busy ? null : editor,
-                icon: const Icon(Icons.add_link),
-                label: const Text('ربط شاشة برمز'),
-                style: FilledButton.styleFrom(
-                    backgroundColor: ink,
-                    foregroundColor: Colors.white,
-                    minimumSize: const Size.fromHeight(48))),
-            if (busy) const LinearProgressIndicator(),
-            if (error != null)
-              Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  child:
-                      Text(error!, style: const TextStyle(color: Colors.red))),
-            if (!busy && screens.isEmpty && error == null)
-              const Padding(
-                  padding: EdgeInsets.all(32),
-                  child: Text('لا توجد شاشات مرتبطة بعد.',
-                      textAlign: TextAlign.center)),
-            ...screens.map((s) {
-              final expired = (s['expiresAt'] as num? ?? 0) <=
-                  DateTime.now().millisecondsSinceEpoch / 1000;
-              final active = s['status'] == 'ACTIVE' && !expired;
-              return Card(
-                  margin: const EdgeInsets.only(top: 14),
-                  child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Text(s['name'] ?? 'شاشة مطبخ',
-                                style: const TextStyle(
-                                    color: ink,
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.bold)),
-                            const SizedBox(height: 8),
-                            Text(active
-                                ? (s['mode'] == 'interactive'
-                                    ? 'مطبخ تفاعلي'
-                                    : 'عرض فقط')
-                                : (s['status'] == 'REVOKED'
-                                    ? 'أُلغي الربط'
-                                    : 'انتهى اعتماد الشاشة')),
-                            if (active)
-                              Wrap(spacing: 12, children: [
-                                TextButton(
-                                    onPressed: busy ? null : () => editor(s),
-                                    child: const Text('الإعدادات')),
-                                TextButton(
-                                    onPressed: busy ? null : () => revoke(s),
-                                    child: const Text('إلغاء الربط',
-                                        style: TextStyle(color: Colors.red)))
-                              ])
-                          ])));
-            }),
-          ])));
+          ),
+        ),
+      ),
+    );
+  }
 }

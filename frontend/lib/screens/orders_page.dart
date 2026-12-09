@@ -1,4 +1,4 @@
-import '../widgets/kitchen_board.dart';
+import '../widgets/merchant_order_board.dart';
 import 'merchant_cancellation_screen.dart';
 import 'customer_cancellation_screen.dart';
 import '../services/merchant_order_tabs.dart';
@@ -21,7 +21,6 @@ import '../services/push_notifications_service.dart';
 import '../screens/auth/auth_screen.dart';
 import '../widgets/order_card.dart';
 import '../widgets/cancel_reason_bottom_sheet.dart';
-import '../utils/responsive_helper.dart';
 import '../providers/session_provider.dart';
 import '../core/design_system/design_system.dart';
 import '../core/adaptive/adaptive_widgets.dart';
@@ -49,7 +48,15 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   final OrderService _orderService = OrderService();
   final RealtimeOrderService _realtimeService = RealtimeOrderService();
   List<Order> _orders = [];
-  OrderStatus? _focusedStatus;
+  List<Order> _archiveOrders = [];
+  int? _archiveNextOffset;
+  int _archiveRequest = 0;
+  bool _archiveLoading = false;
+  bool _archiveFailed = false;
+
+  bool get _archiveSelected => merchantArchiveFilters.contains(_selectedFilter);
+
+  bool _didSelectFocusedTab = false;
   String _selectedFilter = 'confirmed'; // عرض الطلبات المؤكدة بشكل افتراضي
   bool _isInitializing = true;
   bool _isLoading = true;
@@ -61,7 +68,6 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   String? _queuedRefreshBusinessId;
   StreamSubscription? _newOrderSubscription;
   StreamSubscription? _orderUpdateSubscription;
-  bool _kitchenMode = false;
   bool _disposed = false; // track disposal to stop timers
   int _sessionWaitAttempts = 0; // attempts waiting for session readiness
   static const int _maxSessionWaitAttempts = 40; // ~40 * 150ms = 6s cap
@@ -785,13 +791,6 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         await _loadOrders(session.businessId!, preserveNewOrders: true);
       }
 
-      // Follow the server-confirmed status after a merchant action.
-      if (mounted) {
-        final matches = _orders.where((o) => o.id == orderId);
-        final actual = matches.isEmpty ? newStatus : matches.first.status;
-        setState(() => _selectedFilter =
-            _getRecommendedFilterForStatus(actual) ?? _selectedFilter);
-      }
       // STEP 5: Show success notification.
       if (mounted) {
         String statusDisplayName =
@@ -994,12 +993,12 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
 
   // Notification focus selects the relevant tab, never bypasses its filter.
   void _syncFocusedTab() {
-    if (widget.focusOrderId == null) return;
+    if (widget.focusOrderId == null || _didSelectFocusedTab) return;
     final matching = _orders.where((o) => o.id == widget.focusOrderId);
-    if (matching.isEmpty || matching.first.status == _focusedStatus) return;
-    _focusedStatus = matching.first.status;
-    _selectedFilter =
-        _getRecommendedFilterForStatus(_focusedStatus!) ?? _selectedFilter;
+    if (matching.isEmpty) return;
+    _didSelectFocusedTab = true;
+    _selectedFilter = _getRecommendedFilterForStatus(matching.first.status) ??
+        _selectedFilter;
   }
 
   /// Get the recommended filter tab for a given order status
@@ -1277,6 +1276,10 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
 
   /// Manual refresh of orders and real-time connection
   Future<void> _refreshOrders() async {
+    if (_archiveSelected) {
+      await _loadArchive(_selectedFilter);
+      return;
+    }
     if (widget.employeeAccess != null) {
       await _loadEmployeeOrders();
       return;
@@ -1342,6 +1345,48 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     }
   }
 
+  Future<void> _loadArchive(String status, {int? offset}) async {
+    final request = ++_archiveRequest;
+    final employee = widget.employeeAccess;
+    final branch = employee?.businessId ??
+        widget.businessId ??
+        ref.read(sessionProvider).businessId;
+    setState(() {
+      _selectedFilter = status;
+      _archiveLoading = true;
+      _archiveFailed = false;
+      if (offset == null) {
+        _archiveOrders = [];
+        _archiveNextOffset = null;
+      }
+    });
+    try {
+      final page = employee != null
+          ? await employee.orderPage(status: status, offset: offset)
+          : await _orderService.getMerchantOrdersPage(branch,
+              status: status, offset: offset, reportFailure: true);
+      if (!mounted || request != _archiveRequest) return;
+      setState(() {
+        _archiveOrders = {
+          for (final order in _archiveOrders) order.id: order,
+          for (final order in page.orders)
+            if (order.businessId.isEmpty || order.businessId == branch)
+              order.id: order,
+        }.values.toList();
+        final next = page.nextOffset;
+        _archiveNextOffset = next != null && next > (offset ?? 0) ? next : null;
+      });
+    } catch (_) {
+      if (mounted && request == _archiveRequest) {
+        setState(() => _archiveFailed = true);
+      }
+    } finally {
+      if (mounted && request == _archiveRequest) {
+        setState(() => _archiveLoading = false);
+      }
+    }
+  }
+
   void _showArchiveStatusMenu(BuildContext context) {
     final loc = AppLocalizations.of(context)!;
 
@@ -1382,10 +1427,11 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                         loc.archiveAndHistory,
                         style:
                             Theme.of(context).textTheme.headlineSmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
+                                  fontSize: 25,
+                                  fontWeight: FontWeight.w700,
                                   color: WhizzColors.textPrimary,
                                 ),
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -1457,7 +1503,8 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     final isSelected = _selectedFilter == value;
 
     return Card(
-      elevation: isSelected ? 4 : 1,
+      margin: EdgeInsets.zero,
+      elevation: isSelected ? 2 : 0,
       shadowColor: isSelected
           ? color.withValues(alpha: 0.2)
           : WhizzColors.textPrimary.withValues(alpha: 0.1),
@@ -1469,25 +1516,13 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         ),
       ),
       child: InkWell(
-        onTap: () async {
-          setState(() {
-            _selectedFilter = value;
-          });
+        onTap: () {
           Navigator.pop(context);
-
-          // Refresh through the employee transport before consulting owner state.
-          if (widget.employeeAccess != null) {
-            await _loadEmployeeOrders();
-            return;
-          }
-          final session = ref.read(sessionProvider);
-          if (session.isAuthenticated && session.businessId != null) {
-            await _loadOrders(session.businessId!, preserveNewOrders: false);
-          }
+          unawaited(_loadArchive(value));
         },
         borderRadius: BorderRadius.circular(16),
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           child: Row(
             children: [
               Container(
@@ -1506,16 +1541,18 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                     Text(
                       label,
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
+                            fontSize: 19,
+                            fontWeight: FontWeight.w700,
                             color: isSelected ? color : WhizzColors.textPrimary,
                           ),
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 4),
                     Text(
                       subtitle,
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            fontSize: 16,
                             color: WhizzColors.textSecondary,
                           ),
                       maxLines: 2,
@@ -1544,75 +1581,65 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     );
   }
 
-  Widget _buildArchiveMenuButton() {
-    final loc = AppLocalizations.of(context)!;
-    final isArchiveSelected = ['cancelled', 'delivered', 'returned', 'expired']
-        .contains(_selectedFilter);
+  Widget _buildArchiveMenuButton() => _filterButton(
+        AppLocalizations.of(context)!.archive,
+        selected: _archiveSelected,
+        onTap: () => _showArchiveStatusMenu(context),
+        trailing: const Icon(Icons.keyboard_arrow_down_rounded, size: 17),
+      );
 
-    // Use design system spacing
-    final isMobile = ResponsiveHelper.isMobile(context);
-
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeInOut,
-      child: FilterChip(
-        selected: isArchiveSelected,
-        onSelected: (_) => _showArchiveStatusMenu(context),
-        avatar: Icon(
-          Icons.archive_rounded,
-          color: isArchiveSelected ? WhizzColors.black : WhizzColors.grey700,
-          size: AppDimensions.iconSizeMD,
-        ),
-        label: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              loc.archive,
-              style: AppTypography.labelLarge.copyWith(
-                fontWeight:
-                    isArchiveSelected ? FontWeight.w600 : FontWeight.w500,
+  Widget _filterButton(
+    String label, {
+    required bool selected,
+    required VoidCallback onTap,
+    Widget? trailing,
+  }) =>
+      Semantics(
+        selected: selected,
+        child: SizedBox(
+          width: 116,
+          height: 52,
+          child: OutlinedButton(
+            onPressed: onTap,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: WhizzColors.secondary,
+              backgroundColor: selected ? WhizzColors.primary : Colors.white,
+              side: BorderSide(
                 color:
-                    isArchiveSelected ? WhizzColors.black : WhizzColors.grey700,
+                    selected ? WhizzColors.primary : WhizzColors.borderPrimary,
               ),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14)),
             ),
-            SizedBox(width: AppSpacing.xs),
-            Icon(
-              Icons.keyboard_arrow_down_rounded,
-              color:
-                  isArchiveSelected ? WhizzColors.black : WhizzColors.grey700,
-              size: AppDimensions.iconSizeMD,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Flexible(
+                  child: Text(label,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.labelMedium.copyWith(
+                        fontSize: 16,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w500,
+                      )),
+                ),
+                if (trailing != null) ...[const SizedBox(width: 4), trailing],
+              ],
             ),
-          ],
+          ),
         ),
-        padding: EdgeInsets.symmetric(
-          horizontal: isMobile ? AppSpacing.lg : AppSpacing.xl,
-          vertical: AppSpacing.md,
-        ),
-        backgroundColor: WhizzColors.white,
-        selectedColor: WhizzColors.primary,
-        side: BorderSide(
-          color: isArchiveSelected ? WhizzColors.primary : WhizzColors.grey300,
-          width: 2,
-        ),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppDimensions.borderRadiusMD),
-        ),
-        labelStyle: AppTypography.labelLarge.copyWith(
-          color: isArchiveSelected ? WhizzColors.black : WhizzColors.grey700,
-        ),
-        elevation: isArchiveSelected ? 4 : 0,
-        shadowColor: isArchiveSelected
-            ? WhizzColors.primary.withValues(alpha: 0.3)
-            : null,
-      ),
-    );
-  }
+      );
 
   @override
   Widget build(BuildContext context) {
     final session =
         widget.employeeAccess == null ? ref.watch(sessionProvider) : null;
-    if (widget.employeeAccess != null && _employeeError != null) {
+    if (!_archiveSelected &&
+        widget.employeeAccess != null &&
+        _employeeError != null) {
       return Center(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
         Text(_employeeError!),
@@ -1665,29 +1692,13 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       );
     }
 
-    if (_kitchenMode) {
-      return KitchenBoard(
-        orders: _orders,
-        loading: _isLoading,
-        close: () => setState(() => _kitchenMode = false),
-        canUpdate: (status) => widget.employeeAccess?.canUpdate(status) ?? true,
-        update: _handleOrderUpdate,
-        refresh: () async {
-          if (widget.employeeAccess != null) {
-            await _loadEmployeeOrders();
-          } else {
-            final branch =
-                widget.businessId ?? ref.read(sessionProvider).businessId;
-            if (branch != null) await _loadOrders(branch);
-          }
-        },
-      );
-    }
     final loc = AppLocalizations.of(context)!;
 
     // Apply filtering logic using _shouldShowInFilter
-    List<Order> filteredOrders =
-        _orders.where((o) => _shouldShowInFilter(o, _selectedFilter)).toList();
+    final compactHeight = MediaQuery.sizeOf(context).height < 500;
+    List<Order> filteredOrders = (_archiveSelected ? _archiveOrders : _orders)
+        .where((o) => _shouldShowInFilter(o, _selectedFilter))
+        .toList();
 
     // Sort orders appropriately
     if (_selectedFilter == 'pending') {
@@ -1703,55 +1714,61 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         child: Column(
           children: [
             Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: TextButton.icon(
-                  onPressed: () => setState(() => _kitchenMode = true),
-                  icon: const Icon(Icons.soup_kitchen_outlined),
-                  label: const Text('شاشة التجهيز'),
-                )),
-            // Filter chips with Material 3 design - Fixed height container
-            Container(
-              height: 67, // Increased height by 20% (56 * 1.2 = 67.2 ≈ 67)
-              padding: EdgeInsets.symmetric(
-                horizontal: AppSpacing.md,
-              ), // Removed vertical padding and margin for no spacing
-              decoration: BoxDecoration(
-                color: WhizzColors.white,
-                borderRadius:
-                    BorderRadius.circular(AppDimensions.borderRadiusXL),
-                border: Border.all(
-                  color: WhizzColors.borderPrimary,
-                  width: 1,
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: MerchantOrderBoard.maxWidth + 32,
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: WhizzColors.shadow.withValues(alpha: 0.04),
-                    blurRadius: AppSpacing.lg,
-                    offset: Offset(0, AppSpacing.xs),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Container(
+                    alignment: AlignmentDirectional.centerStart,
+                    height: 64,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: AppSpacing.md,
+                    ),
+                    decoration: BoxDecoration(
+                      color: WhizzColors.white,
+                      borderRadius:
+                          BorderRadius.circular(AppDimensions.borderRadiusXL),
+                      border: Border.all(
+                        color: WhizzColors.borderPrimary,
+                        width: 1,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: WhizzColors.shadow.withValues(alpha: 0.04),
+                          blurRadius: AppSpacing.lg,
+                          offset: Offset(0, AppSpacing.xs),
+                        ),
+                      ],
+                    ),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _buildFilterChip(loc.pending, 'pending'),
+                          const SizedBox(width: 8),
+                          _buildFilterChip(loc.confirmed, 'confirmed'),
+                          const SizedBox(width: 8),
+                          _buildFilterChip(loc.preparing, 'preparing'),
+                          const SizedBox(width: 8),
+                          _buildFilterChip(loc.orderReady, 'ready'),
+                          const SizedBox(width: 8),
+                          _buildArchiveMenuButton(),
+                        ],
+                      ),
+                    ),
                   ),
-                ],
-              ),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _buildFilterChip(loc.pending, 'pending'),
-                    const SizedBox(width: 12),
-                    _buildFilterChip(loc.confirmed, 'confirmed'),
-                    const SizedBox(width: 12),
-                    _buildFilterChip(loc.preparing, 'preparing'),
-                    const SizedBox(width: 12),
-                    _buildFilterChip(loc.orderReady, 'ready'),
-                    const SizedBox(width: 20),
-                    _buildArchiveMenuButton(),
-                  ],
                 ),
               ),
             ),
 
             // Orders list - Properly constrained
             Expanded(
-              child: _isLoading
+              child: (_archiveSelected
+                      ? _archiveLoading && filteredOrders.isEmpty
+                      : _isLoading)
                   ? Center(
                       child: Container(
                         padding: EdgeInsets.all(AppSpacing.lg),
@@ -1773,87 +1790,116 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                         ),
                       ),
                     )
-                  : filteredOrders.isEmpty
+                  : _archiveSelected && _archiveFailed && filteredOrders.isEmpty
                       ? Center(
-                          child: Container(
-                            margin: EdgeInsets.all(AppSpacing.lg),
-                            padding: EdgeInsets.all(AppSpacing.xl),
-                            decoration: BoxDecoration(
-                              color: WhizzColors.white,
-                              borderRadius: BorderRadius.circular(
-                                  AppDimensions.borderRadiusXL),
-                              border: Border.all(
-                                color: WhizzColors.borderPrimary,
-                                width: 1,
-                              ),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: WhizzColors.shadow
-                                      .withValues(alpha: 0.04),
-                                  blurRadius: AppSpacing.lg,
-                                  offset: Offset(0, AppSpacing.xs),
-                                ),
-                              ],
-                            ),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  padding: EdgeInsets.all(AppSpacing.md),
-                                  decoration: BoxDecoration(
-                                    color: WhizzColors.secondary
-                                        .withValues(alpha: 0.1),
-                                    borderRadius: BorderRadius.circular(
-                                        AppDimensions.borderRadiusXL),
-                                  ),
-                                  child: Icon(
-                                    Icons.inbox_outlined,
-                                    size: AppSpacing.xxl,
-                                    color: WhizzColors.secondary,
-                                  ),
-                                ),
-                                SizedBox(height: AppSpacing.lg),
-                                Text(
-                                  switch (_selectedFilter) {
-                                    'pending' =>
-                                      'لا توجد طلبات بانتظار التأكيد',
-                                    'confirmed' => 'لا توجد طلبات مؤكدة',
-                                    'preparing' => 'لا توجد طلبات قيد التحضير',
-                                    'ready' => 'لا توجد طلبات جاهزة للاستلام',
-                                    'delivered' => 'لا توجد طلبات تم تسليمها',
-                                    'cancelled' => 'لا توجد طلبات ملغاة',
-                                    'returned' => 'لا توجد طلبات مرتجعة',
-                                    'expired' => 'لا توجد طلبات منتهية المهلة',
-                                    _ => 'لا توجد طلبات في هذا القسم',
-                                  },
-                                  style: AppTypography.titleLarge.copyWith(
-                                    color: WhizzColors.textPrimary,
-                                  ),
-                                  textAlign: TextAlign.center,
-                                ),
-                                SizedBox(height: AppSpacing.sm),
-                                Text(
-                                  'ستظهر الطلبات هنا عند وصولها إلى هذه المرحلة.',
-                                  style: AppTypography.bodyMedium.copyWith(
-                                    color: WhizzColors.textPrimary
-                                        .withValues(alpha: 0.7),
-                                  ),
-                                  textAlign: TextAlign.center,
-                                ),
-                              ],
-                            ),
+                          child: TextButton.icon(
+                            onPressed: _refreshOrders,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text(
+                                'تعذّر تحميل الأرشيف. إعادة المحاولة'),
                           ),
                         )
-                      : RefreshIndicator(
-                          onRefresh: _refreshOrders,
-                          color: WhizzColors.secondary,
-                          backgroundColor: WhizzColors.white,
-                          child: ResponsiveHelper.isTablet(context) ||
-                                  ResponsiveHelper.isDesktop(context)
-                              ? _buildGridLayout(filteredOrders)
-                              : _buildListLayout(filteredOrders),
-                        ),
+                      : filteredOrders.isEmpty
+                          ? Center(
+                              child: SingleChildScrollView(
+                              child: Container(
+                                margin: EdgeInsets.all(compactHeight
+                                    ? AppSpacing.xs
+                                    : AppSpacing.lg),
+                                padding: EdgeInsets.all(compactHeight
+                                    ? AppSpacing.md
+                                    : AppSpacing.xl),
+                                decoration: BoxDecoration(
+                                  color: WhizzColors.white,
+                                  borderRadius: BorderRadius.circular(
+                                      AppDimensions.borderRadiusXL),
+                                  border: Border.all(
+                                    color: WhizzColors.borderPrimary,
+                                    width: 1,
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: WhizzColors.shadow
+                                          .withValues(alpha: 0.04),
+                                      blurRadius: AppSpacing.lg,
+                                      offset: Offset(0, AppSpacing.xs),
+                                    ),
+                                  ],
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (!compactHeight) ...[
+                                      Container(
+                                        padding: EdgeInsets.all(AppSpacing.md),
+                                        decoration: BoxDecoration(
+                                          color: WhizzColors.secondary
+                                              .withValues(alpha: 0.1),
+                                          borderRadius: BorderRadius.circular(
+                                              AppDimensions.borderRadiusXL),
+                                        ),
+                                        child: Icon(
+                                          Icons.inbox_outlined,
+                                          size: AppSpacing.xxl,
+                                          color: WhizzColors.secondary,
+                                        ),
+                                      ),
+                                      SizedBox(height: AppSpacing.lg),
+                                    ],
+                                    Text(
+                                      switch (_selectedFilter) {
+                                        'pending' =>
+                                          'لا توجد طلبات بانتظار التأكيد',
+                                        'confirmed' => 'لا توجد طلبات مؤكدة',
+                                        'preparing' =>
+                                          'لا توجد طلبات قيد التحضير',
+                                        'ready' =>
+                                          'لا توجد طلبات جاهزة للاستلام',
+                                        'delivered' =>
+                                          'لا توجد طلبات تم تسليمها',
+                                        'cancelled' => 'لا توجد طلبات ملغاة',
+                                        'returned' => 'لا توجد طلبات مرتجعة',
+                                        'expired' =>
+                                          'لا توجد طلبات منتهية المهلة',
+                                        _ => 'لا توجد طلبات في هذا القسم',
+                                      },
+                                      style: AppTypography.titleLarge.copyWith(
+                                        color: WhizzColors.textPrimary,
+                                      ),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                    SizedBox(height: AppSpacing.sm),
+                                    Text(
+                                      'ستظهر الطلبات هنا عند وصولها إلى هذه المرحلة.',
+                                      style: AppTypography.bodyMedium.copyWith(
+                                        color: WhizzColors.textPrimary
+                                            .withValues(alpha: 0.7),
+                                      ),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ))
+                          : RefreshIndicator(
+                              onRefresh: _refreshOrders,
+                              color: WhizzColors.secondary,
+                              backgroundColor: WhizzColors.white,
+                              child: _buildListLayout(filteredOrders),
+                            ),
             ),
+            if (_archiveSelected && _archiveNextOffset != null)
+              TextButton(
+                onPressed: _archiveLoading
+                    ? null
+                    : () => _loadArchive(_selectedFilter,
+                        offset: _archiveNextOffset),
+                child: Text(_archiveLoading
+                    ? 'جارٍ التحميل…'
+                    : _archiveFailed
+                        ? 'إعادة محاولة تحميل المزيد'
+                        : 'تحميل طلبات أقدم'),
+              ),
           ],
         ),
       ),
@@ -1861,100 +1907,27 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   }
 
   Widget _buildFilterChip(String label, String value) {
-    final isSelected = _selectedFilter == value;
-
-    // Calculate order count for this filter using _shouldShowInFilter
-    int orderCount = _orders.where((o) => _shouldShowInFilter(o, value)).length;
-
-    return GestureDetector(
+    final count = _orders.where((o) => _shouldShowInFilter(o, value)).length;
+    final selected = value == _selectedFilter;
+    return _filterButton(
+      label,
+      selected: selected,
+      trailing: count == 0
+          ? null
+          : Text(count > 99 ? '99+' : '$count',
+              style: AppTypography.labelSmall),
       onTap: () async {
         setState(() => _selectedFilter = value);
-
-        // Load orders immediately when switching filters for main tabs
-        // Skip for archive status filters as they handle their own loading
-        if (value != 'cancelled' &&
-            value != 'delivered' &&
-            value != 'returned' &&
-            value != 'expired') {
-          if (widget.employeeAccess != null) {
-            await _loadEmployeeOrders();
-            return;
-          }
-          final session = ref.read(sessionProvider);
-          if (session.isAuthenticated && session.businessId != null) {
-            AppLogger.info('Loading orders for filter: $value');
-
-            await _loadOrders(session.businessId!, preserveNewOrders: false);
-          }
+        if (widget.employeeAccess != null) {
+          await _loadEmployeeOrders();
+          return;
+        }
+        final session = ref.read(sessionProvider);
+        final branch = widget.businessId ?? session.businessId;
+        if (session.isAuthenticated && branch != null) {
+          await _loadOrders(branch, preserveNewOrders: false);
         }
       },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeInOut,
-        padding: EdgeInsets.symmetric(
-          horizontal: AppSpacing.md,
-          vertical: AppSpacing.sm,
-        ),
-        decoration: BoxDecoration(
-          color: isSelected ? WhizzColors.primary : WhizzColors.white,
-          borderRadius: BorderRadius.circular(AppDimensions.borderRadiusFull),
-          border: Border.all(
-            color: isSelected ? WhizzColors.primary : WhizzColors.grey300,
-            width: isSelected ? 2 : 1,
-          ),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: WhizzColors.primary.withValues(alpha: 0.2),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ]
-              : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (isSelected) ...[
-              Icon(
-                Icons.check_circle,
-                color: WhizzColors.black,
-                size: 16,
-              ),
-              SizedBox(width: AppSpacing.xs),
-            ],
-            Text(
-              label,
-              style: AppTypography.labelLarge.copyWith(
-                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                color: isSelected ? WhizzColors.black : WhizzColors.grey800,
-              ),
-            ),
-            if (orderCount > 0) ...[
-              SizedBox(width: AppSpacing.xs),
-              Container(
-                padding: EdgeInsets.symmetric(
-                  horizontal: AppSpacing.xs,
-                  vertical: AppSpacing.xxs,
-                ),
-                decoration: BoxDecoration(
-                  color: isSelected ? WhizzColors.black : WhizzColors.grey200,
-                  borderRadius:
-                      BorderRadius.circular(AppDimensions.borderRadiusSM),
-                ),
-                child: Text(
-                  orderCount.toString(),
-                  style: AppTypography.labelSmall.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color:
-                        isSelected ? WhizzColors.primary : WhizzColors.grey700,
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
     );
   }
 
@@ -2013,65 +1986,28 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     return null;
   }
 
-  Widget _buildListLayout(List<Order> orders) {
-    return ListView.builder(
-      physics: const BouncingScrollPhysics(),
-      padding: EdgeInsets.all(AppSpacing.lg),
-      itemCount: orders.length,
-      itemBuilder: (context, index) {
-        final order = orders[index];
-        return Padding(
-          padding: EdgeInsets.only(bottom: AppSpacing.md),
-          child: OrderCard(
-            order: order,
-            onHandoverRecorded: () =>
-                _loadOrders(order.businessId, preserveNewOrders: true),
-            onTap: _returnAction(order),
-            actionLabel: _returnAction(order) == null
-                ? null
-                : order.exceptionCancellation?['state'] == 'REQUESTED'
-                    ? 'مراجعة طلب إلغاء الزبون'
-                    : order.financialAssignment?['returnId'] != null
-                        ? 'متابعة واستلام المرتجع'
-                        : 'إلغاء قبل استلام السائق',
-            onOrderUpdated: _handleOrderUpdate,
-            canUpdateStatus: widget.employeeAccess?.canUpdate,
-          ),
-        );
-      },
-    );
-  }
+  Widget _buildListLayout(List<Order> orders) => MerchantOrderBoard(
+        itemCount: orders.length,
+        itemBuilder: (_, index) => _buildOrderCard(orders[index]),
+      );
 
-  Widget _buildGridLayout(List<Order> orders) {
-    final crossAxisCount = ResponsiveHelper.getGridCrossAxisCount(context);
-    return GridView.builder(
-      physics: const BouncingScrollPhysics(),
-      padding: EdgeInsets.all(AppSpacing.lg),
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: crossAxisCount,
-        crossAxisSpacing: AppSpacing.lg,
-        mainAxisSpacing: AppSpacing.lg,
-        childAspectRatio: ResponsiveHelper.isDesktop(context) ? 1.2 : 0.85,
-      ),
-      itemCount: orders.length,
-      itemBuilder: (context, index) {
-        final order = orders[index];
-        return OrderCard(
-          order: order,
-          onHandoverRecorded: () =>
-              _loadOrders(order.businessId, preserveNewOrders: true),
-          onTap: _returnAction(order),
-          actionLabel: _returnAction(order) == null
-              ? null
-              : order.exceptionCancellation?['state'] == 'REQUESTED'
-                  ? 'مراجعة طلب إلغاء الزبون'
-                  : order.financialAssignment?['returnId'] != null
-                      ? 'متابعة واستلام المرتجع'
-                      : 'إلغاء قبل استلام السائق',
-          onOrderUpdated: _handleOrderUpdate,
-          canUpdateStatus: widget.employeeAccess?.canUpdate,
-        );
-      },
+  Widget _buildOrderCard(Order order) {
+    final action = _returnAction(order);
+    return OrderCard(
+      key: ValueKey(order.id),
+      order: order,
+      onHandoverRecorded: () =>
+          _loadOrders(order.businessId, preserveNewOrders: true),
+      onAction: action,
+      actionLabel: action == null
+          ? null
+          : order.exceptionCancellation?['state'] == 'REQUESTED'
+              ? 'مراجعة طلب إلغاء الزبون'
+              : order.financialAssignment?['returnId'] != null
+                  ? 'متابعة واستلام المرتجع'
+                  : OrderCard.cancelBeforePickupLabel,
+      onOrderUpdated: _handleOrderUpdate,
+      canUpdateStatus: widget.employeeAccess?.canUpdate,
     );
   }
 }

@@ -17,6 +17,7 @@ import '../providers/auth_provider_riverpod.dart';
 import '../providers/session_provider.dart';
 import 'dashboards/business_dashboard.dart';
 import 'merchant_owner_branches_screen.dart';
+import 'merchant_wallet_accounts_screen.dart';
 import 'wallet_transfer_screen.dart';
 import 'delete_account_screen.dart';
 
@@ -584,7 +585,7 @@ class _MerchantBusinessesScreenState
                           onPressed: () => Navigator.of(context).push(
                             MaterialPageRoute(
                                 builder: (_) =>
-                                    const MerchantOwnerBranchesScreen.finance()),
+                                    const MerchantWalletAccountsScreen()),
                           ),
                           icon:
                               const Icon(Icons.account_balance_wallet_outlined),

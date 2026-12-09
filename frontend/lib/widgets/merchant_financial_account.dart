@@ -1,19 +1,22 @@
 import 'dart:async';
-import 'package:intl/intl.dart';
+import 'package:intl/intl.dart' show NumberFormat;
 import 'package:flutter/material.dart';
 import '../services/person_onboarding_service.dart';
+import '../core/theme/whizz_colors.dart';
 
 class MerchantFinancialAccount extends StatefulWidget {
   final String businessId;
   final PersonOnboardingService service;
   final bool autoRefresh;
   final int refreshRevision;
+  final VoidCallback? onOpenStatements;
   const MerchantFinancialAccount(
       {super.key,
       required this.businessId,
       required this.service,
       this.autoRefresh = true,
-      this.refreshRevision = 0});
+      this.refreshRevision = 0,
+      this.onOpenStatements});
   @override
   State<MerchantFinancialAccount> createState() =>
       _MerchantFinancialAccountState();
@@ -64,8 +67,8 @@ class _MerchantFinancialAccountState extends State<MerchantFinancialAccount>
   }
 
   static const _states = {
-    'POSTED': 'تم القيد',
     'ALL': 'كل الحركات',
+    'POSTED': 'تم القيد',
     'PENDING_SETTLEMENT': 'بانتظار التسوية',
     'NO_PAYOUT_REQUIRED': 'صافي المستحق صفر — لا يتطلب صرفًا',
     'IN_STATEMENT': 'ضمن كشف محفوظ',
@@ -202,10 +205,11 @@ class _MerchantFinancialAccountState extends State<MerchantFinancialAccount>
   Widget _metric(String title, BigInt amount, {bool complete = true}) =>
       Container(
           width: (MediaQuery.sizeOf(context).width - 48) / 2,
-          constraints: const BoxConstraints(minHeight: 108),
+          constraints: const BoxConstraints(minHeight: 78),
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-              color: const Color(0xfff5f7fb),
+              color: Colors.white,
+              border: Border.all(color: WhizzColors.borderPrimary),
               borderRadius: BorderRadius.circular(12)),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -241,6 +245,46 @@ class _MerchantFinancialAccountState extends State<MerchantFinancialAccount>
     }
   }
 
+  Future<void> _pickMovementState() async {
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: Colors.white,
+      isScrollControlled: true,
+      builder: (sheetContext) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          top: false,
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text('حالة الحركة',
+                    style: Theme.of(sheetContext).textTheme.titleMedium),
+              ),
+              for (final entry in _states.entries)
+                ListTile(
+                  title: Text(entry.value),
+                  selected: _state == entry.key,
+                  selectedColor: WhizzColors.secondary,
+                  trailing:
+                      _state == entry.key ? const Icon(Icons.check) : null,
+                  onTap: () => Navigator.pop(sheetContext, entry.key),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || selected == null || selected == _state) return;
+    setState(() {
+      _state = selected;
+      _visibleLimit = 20;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final verified = _rows.values.where((r) => r['evidenceVerified'] == true),
@@ -252,10 +296,6 @@ class _MerchantFinancialAccountState extends State<MerchantFinancialAccount>
     final visible =
         _rows.values.where((r) => _state == 'ALL' || r['state'] == _state);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Text('حساب المطعم ومستحقاته',
-          style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-      const Text('مستحقاتك من الطلبات والتعويضات، ومتابعة ما تم صرفه.'),
-      const SizedBox(height: 16),
       if (_loaded && _wallet == null)
         const Text('لا يوجد سجل محفظة لهذا الفرع حتى الآن.'),
       if (_wallet != null)
@@ -263,28 +303,34 @@ class _MerchantFinancialAccountState extends State<MerchantFinancialAccount>
           width: double.infinity,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-              color: const Color(0xff00306b),
-              borderRadius: BorderRadius.circular(22)),
+              color: Colors.white,
+              border: Border.all(color: WhizzColors.borderPrimary),
+              borderRadius: BorderRadius.circular(18)),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Text('إجمالي المستحقات غير المصروفة · كل الفترات',
-                style: TextStyle(color: Colors.white, fontSize: 14)),
+                style: TextStyle(color: const Color(0xff00306b), fontSize: 14)),
             const SizedBox(height: 12),
             Text(
                 '${NumberFormat('#,##0', 'en').format(_wallet!['pendingIqd'])} د.ع',
                 style: const TextStyle(
-                    color: Colors.white,
+                    color: const Color(0xff00306b),
                     fontSize: 30,
                     fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            const Text(
-                'يشمل المبالغ قيد الصرف. راجع طلبات الصرف لمتابعة الاستلام.',
+            const Text('يشمل المبالغ قيد الصرف من جميع الفترات.',
                 style: TextStyle(
-                    color: Color(0xffdbe5f5), fontSize: 12, height: 1.5)),
+                    color: Color(0xff40536d), fontSize: 12, height: 1.5)),
+            if (widget.onOpenStatements != null)
+              TextButton.icon(
+                onPressed: widget.onOpenStatements,
+                icon: const Icon(Icons.receipt_long_outlined, size: 18),
+                label: const Text('الانتقال إلى الكشوف'),
+              ),
           ]),
         ),
       const SizedBox(height: 18),
-      const Text('ملخص المستحقات',
+      const Text('ملخص الفترة المختارة',
           style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
       const SizedBox(height: 6),
       Wrap(spacing: 4, children: [
@@ -298,7 +344,7 @@ class _MerchantFinancialAccountState extends State<MerchantFinancialAccount>
                         borderRadius: BorderRadius.circular(14))),
                 icon: const Icon(Icons.date_range_outlined, size: 19),
                 onPressed: _busy ? null : _choose,
-                label: Text('${_date(_from)} إلى ${_date(_through)}'))),
+                label: Text('⁦${_date(_from)}⁩ إلى ⁦${_date(_through)}⁩'))),
         TextButton(
             onPressed: _busy
                 ? null
@@ -398,19 +444,21 @@ class _MerchantFinancialAccountState extends State<MerchantFinancialAccount>
             padding: EdgeInsets.symmetric(vertical: 8),
             child: Text(
                 'المبالغ المصروفة خلال الفترة قد تخص طلبات أقدم. صافي المستحق يحتسب الخصومات والعمولة بالفعل.')),
-        DropdownButton<String>(
-            isExpanded: true,
-            value: _state,
-            items: [
-              for (final e in _states.entries)
-                DropdownMenuItem(value: e.key, child: Text(e.value))
-            ],
-            onChanged: (v) => setState(() {
-                  _state = v!;
-                  _visibleLimit = 20;
-                })),
+        const SizedBox(height: 12),
+        const Text('حركات الفترة',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: _pickMovementState,
+          icon: const Icon(Icons.filter_list),
+          label: Text(_states[_state]!),
+        ),
         if (visible.isEmpty)
-          const Text('لا توجد حركات مطابقة في النتائج المحمّلة.'),
+          Text(_cursor != null
+              ? 'لا توجد حركات مطابقة في النتائج المحمّلة.'
+              : _state == 'ALL'
+                  ? 'لا توجد حركات في الفترة المختارة.'
+                  : 'لا توجد حركات بهذه الحالة في الفترة المختارة.'),
         for (final r in visible.take(_visibleLimit))
           Card(
               key: ValueKey(r['entryId']),

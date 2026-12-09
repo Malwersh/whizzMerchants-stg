@@ -75,15 +75,22 @@ void main() {
     ScaffoldMessenger.of(t.element(find.byType(ProductsManagementScreen)))
         .clearSnackBars();
     await t.pumpAndSettle();
-    await t.tap(find.byIcon(Icons.more_vert_rounded));
+    await t.tap(find.byTooltip('خيارات المنتج'));
     await t.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
   }
 
   testWidgets('failed availability edit keeps product list mounted', (t) async {
     await open(t);
     await t.tap(find.text('جعل غير متاح'));
     await t.pump();
-    expect(find.text('وجبة اختبار'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(ProductsManagementScreen),
+        matching: find.text('وجبة اختبار'),
+      ),
+      findsOneWidget,
+    );
     await t.pump(const Duration(milliseconds: 100));
     await t.pumpAndSettle();
     expect(find.text('وجبة اختبار'), findsOneWidget);
