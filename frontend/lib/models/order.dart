@@ -59,11 +59,13 @@ class OrderItem {
           : _parsePrice(json['unitPrice']) / 1000,
       quantity: json['quantity'] ?? 1,
       notes: json['notes'] ?? json['specialInstructions'],
-      modifiers: (json['modifiers'] as List? ?? [])
-          .whereType<Map>()
-          .map((m) => m['name']?.toString() ?? '')
-          .where((s) => s.isNotEmpty)
-          .toList(),
+      modifiers: [
+        ...(json['optionSummary'] as List? ?? []).whereType<String>(),
+        ...(json['modifiers'] as List? ?? [])
+            .whereType<Map>()
+            .map((m) => m['name']?.toString() ?? '')
+            .where((s) => s.isNotEmpty),
+      ].where((label) => label.trim().isNotEmpty).toSet().toList(),
     );
   }
 

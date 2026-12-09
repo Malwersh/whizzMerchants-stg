@@ -26,6 +26,16 @@ test('actual cancellation state and item modifiers project without financial met
  const r=project({status:'confirmed',exceptionCancellation:{state:'REQUESTED'},items:[{dishName:'بيتزا',quantity:1,modifiers:[{name:'كبير',price:1000}]}]});
  assert.equal(r.cancellationRequested,true);assert.equal(r.items[0].options[0].name,'كبير');assert.equal(project({status:'confirmed',exceptionCancellation:{state:'REJECTED'}}).cancellationRequested,false);
 });
+test('kitchen retains the saved size and add-on count alongside legacy modifiers',()=>{
+ const result=project({status:'confirmed',items:[{
+  name:'بيتزا',quantity:2,modifiers:[{name:'جبن',quantity:1}],
+  optionSummary:['الحجم: كبير','المشروبات: بيبسي × 3'],
+ }]});
+ assert.equal(result.items[0].quantity,2);
+ assert.deepEqual(result.items[0].options,[
+  {name:'جبن',quantity:1},{name:'الحجم: كبير'},{name:'المشروبات: بيبسي × 3'},
+ ]);
+});
 test('uninitialized branch projection cannot pretend kitchen is empty',async()=>{
  await assert.rejects(snapshot({db:{async send(){return {};}},authorize:async()=>({businessId:'b1'}),table:'orders'}),/INCOMPLETE/);
 });

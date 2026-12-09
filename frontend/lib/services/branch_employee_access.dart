@@ -32,9 +32,10 @@ class BranchEmployeeAccess {
         (profile['staff']?['permissions'] as List? ?? []).contains(permission);
   }
 
-  Future<List<Order>> orders() async {
-    final r = await api.operation(token, 'merchant/orders/$businessId',
-        session: session);
+  Future<List<Order>> orders({String? status}) async {
+    final path = Uri(path: 'merchant/orders/$businessId',
+        queryParameters: status == null ? null : {'status': status});
+    final r = await api.operation(token, path.toString(), session: session);
     return (r['orders'] as List? ?? [])
         .map((v) => Order.fromJson(
             {...Map<String, dynamic>.from(v), 'businessId': businessId}))

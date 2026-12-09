@@ -92,6 +92,20 @@ class OrderService {
     throw AuthTokenExpiredException('Could not refresh merchant session');
   }
 
+  Future<List<Order>> getFocusedMerchantOrders(
+      String businessId, String orderId) async {
+    final active = await getMerchantOrders(businessId);
+    final matches = active
+        .where((order) => order.id == orderId && order.businessId == businessId)
+        .toList();
+    if (matches.isNotEmpty) return matches;
+
+    final archive = await getMerchantOrders(businessId, status: 'cancelled');
+    return archive
+        .where((order) => order.id == orderId && order.businessId == businessId)
+        .toList();
+  }
+
   Future<List<Order>> getMerchantOrders(String? businessId,
       {String? status}) async {
     AppLogger.api('OrderService.getMerchantOrders called');

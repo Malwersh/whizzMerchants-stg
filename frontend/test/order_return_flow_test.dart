@@ -134,7 +134,7 @@ void main() {
     await tester.tap(find.text('تأكيد الإلغاء'));
     await tester.pumpAndSettle();
     expect(calls, 1);
-    expect(find.text('أكد الخادم إلغاء الطلب وتحرير الحجز'), findsOneWidget);
+    expect(find.text('تم إلغاء الطلب وفكّ حجزه.'), findsOneWidget);
   });
   testWidgets(
       'owner receipt requires all explicit choices and sends the displayed case version',

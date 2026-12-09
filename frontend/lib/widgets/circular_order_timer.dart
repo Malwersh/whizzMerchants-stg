@@ -1,3 +1,4 @@
+import '../utils/product_numbers.dart';
 import 'package:flutter/material.dart';
 import 'dart:async';
 import 'dart:math' as math;
@@ -128,7 +129,9 @@ class _CircularOrderTimerState extends State<CircularOrderTimer>
   String _formatTime() {
     final minutes = (_remainingSeconds / 60).floor();
     final seconds = (_remainingSeconds % 60).floor();
-    return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+    return arabicProductDigits(
+      '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}',
+    );
   }
 
   /// Get urgency level for visual effects

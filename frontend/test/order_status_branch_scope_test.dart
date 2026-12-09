@@ -8,6 +8,30 @@ import '../lib/services/order_service.dart';
 import '../lib/core/exceptions/auth_exceptions.dart';
 
 void main() {
+  test('focused cancelled order uses the branch archive after active lookup',
+      () async {
+    final statuses = <String?>[];
+    final service = OrderService(
+      tokenProvider: () async => 'test-token',
+      orderTokenProvider: () async => 'test-token',
+    );
+    await http.runWithClient(() async {
+      final orders = await service.getFocusedMerchantOrders('branch-a', 'o1');
+      expect(orders.map((order) => order.id), ['o1']);
+    }, () => MockClient((request) async {
+      final status = request.url.queryParameters['status'];
+      statuses.add(status);
+      expect(request.url.path, endsWith('/merchant/orders/branch-a'));
+      return http.Response(jsonEncode({
+        'orders': [
+          {'orderId': 'o1', 'businessId': status == null ? 'other-branch' : 'branch-a',
+           'items': [], 'status': 'cancelled'},
+        ],
+      }), 200);
+    }));
+    expect(statuses, [null, 'cancelled']);
+  });
+
   test('preparation and ready updates carry the selected branch', () async {
     final requests = <http.Request>[];
     final service = OrderService(

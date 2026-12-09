@@ -1,3 +1,4 @@
+import '../utils/product_numbers.dart';
 import '../widgets/merchant_order_board.dart';
 import 'merchant_cancellation_screen.dart';
 import 'customer_cancellation_screen.dart';
@@ -52,6 +53,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   String _selectedFilter = 'confirmed'; // عرض الطلبات المؤكدة بشكل افتراضي
   bool _isInitializing = true;
   bool _isLoading = true;
+  bool _hasOrderSnapshot = false;
   String? _soundSnapshotBusinessId;
   final Set<String> _observedOrderIds = {};
   StreamSubscription? _arrivalSubscription;
@@ -89,11 +91,14 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       final branch = widget.employeeAccess?.businessId ??
           widget.businessId ??
           ref.read(sessionProvider).businessId;
-      if (snapshot.businessId != branch || !mounted || _disposed) return;
+      if (_focused || snapshot.businessId != branch || !mounted || _disposed) {
+        return;
+      }
       _snapshotRevision++;
       _observedOrderIds.addAll(snapshot.orders.map((o) => o.id));
       setState(() {
         _orders = List<Order>.of(snapshot.orders);
+        _hasOrderSnapshot = true;
         if (!_focused) _observePrinting(_orders, branch!);
       });
     });
@@ -429,16 +434,14 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         _isInitializing = true;
       });
       await _loadOrders(finalBusinessId, preserveNewOrders: false);
-      if (!_focused) {
-        await _realtimeService.initialize(finalBusinessId);
-        _initializeRealtimeService();
-      }
+      if (!mounted) return;
 
-      if (mounted) {
-        setState(() {
-          _isInitializing = false;
-        });
-        AppLogger.success('OrdersPage initialization complete');
+      setState(() {
+        _isInitializing = false;
+      });
+      AppLogger.success('OrdersPage initialization complete');
+      if (!_focused && ref.read(sessionProvider).isAuthenticated) {
+        unawaited(_startRealtimeUpdates(finalBusinessId));
       }
     } on AuthTokenExpiredException catch (e) {
       // Phase 4.3: Handle auth token expired
@@ -473,6 +476,16 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     }
   }
 
+  Future<void> _startRealtimeUpdates(String businessId) async {
+    try {
+      await _realtimeService.initialize(businessId);
+      if (!mounted || !ref.read(sessionProvider).isAuthenticated) return;
+      _initializeRealtimeService();
+    } catch (error) {
+      AppLogger.error('Could not initialize realtime orders: $error');
+    }
+  }
+
   bool _employeeLoading = false;
   String? _employeeError;
   Future<void> _loadEmployeeOrders() async {
@@ -483,6 +496,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       if (!mounted) return;
       setState(() {
         _orders = orders;
+        _hasOrderSnapshot = true;
         if (!_focused) {
           _observePrinting(orders, widget.employeeAccess!.businessId);
         }
@@ -539,8 +553,10 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
 
       AppLogger.api('Calling _orderService.getMerchantOrders...');
 
-      final orders =
-          await _orderService.getMerchantOrders(businessId, status: null);
+      final orderId = widget.focusOrderId;
+      final orders = orderId == null
+          ? await _orderService.getMerchantOrders(businessId)
+          : await _orderService.getFocusedMerchantOrders(businessId, orderId);
       AppLogger.info('Received ${orders.length} orders from API');
       if (!_focused) {
         unawaited(PushNotificationsService.instance
@@ -604,6 +620,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
           }
 
           _orders = processedOrders;
+          _hasOrderSnapshot = true;
 
           _isLoading = false; // Clear loading state
           AppLogger.success(
@@ -1297,6 +1314,72 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     }
   }
 
+  Future<List<Order>>? _archiveOrders;
+
+  Future<List<Order>> _readArchive(String status) async {
+    final employee = widget.employeeAccess;
+    final branch = employee?.businessId ??
+        widget.businessId ??
+        ref.read(sessionProvider).businessId;
+    if (branch == null || branch.isEmpty) return [];
+    final orders = employee == null
+        ? await _orderService.getMerchantOrders(branch, status: status)
+        : await employee.orders(status: status);
+    return orders
+        .where((order) => order.businessId == branch &&
+            _shouldShowInFilter(order, status))
+        .toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  }
+
+  Future<void> _refreshArchive() async {
+    final request = _readArchive(_selectedFilter);
+    setState(() => _archiveOrders = request);
+    try {
+      await request;
+    } catch (_) {
+      // FutureBuilder displays the error and retry control.
+    }
+  }
+
+  Widget _buildArchiveOrders() => FutureBuilder<List<Order>>(
+        future: _archiveOrders,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) {
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('تعذّر تحميل طلبات الأرشيف.'),
+                  TextButton(
+                    onPressed: _refreshArchive,
+                    child: const Text('إعادة المحاولة'),
+                  ),
+                ],
+              ),
+            );
+          }
+          final orders = snapshot.data ?? [];
+          if (orders.isEmpty) {
+            return Center(
+              child: Text(switch (_selectedFilter) {
+                'cancelled' => 'لا توجد طلبات ملغاة',
+                'delivered' => 'لا توجد طلبات تم تسليمها',
+                'returned' => 'لا توجد طلبات مرتجعة',
+                _ => 'لا توجد طلبات منتهية المهلة',
+              }),
+            );
+          }
+          return RefreshIndicator(
+            onRefresh: _refreshArchive,
+            child: _buildListLayout(orders),
+          );
+        },
+      );
+
   void _showArchiveStatusMenu(BuildContext context) {
     final loc = AppLocalizations.of(context)!;
 
@@ -1424,21 +1507,13 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         ),
       ),
       child: InkWell(
-        onTap: () async {
+        onTap: () {
+          final request = _readArchive(value);
           setState(() {
             _selectedFilter = value;
+            _archiveOrders = request;
           });
           Navigator.pop(context);
-
-          // Refresh through the employee transport before consulting owner state.
-          if (widget.employeeAccess != null) {
-            await _loadEmployeeOrders();
-            return;
-          }
-          final session = ref.read(sessionProvider);
-          if (session.isAuthenticated && session.businessId != null) {
-            await _loadOrders(session.businessId!, preserveNewOrders: false);
-          }
         },
         borderRadius: BorderRadius.circular(16),
         child: Padding(
@@ -1617,23 +1692,30 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
           .where((order) =>
               order.id == widget.focusOrderId && order.businessId == branch)
           .toList();
-      if (_isLoading) return const Center(child: CircularProgressIndicator());
-      if (orders.isEmpty) {
-        return Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('تعذّر عرض هذا الطلب.'),
-              TextButton(
-                  onPressed: _refreshOrders,
-                  child: const Text('إعادة المحاولة')),
-            ],
-          ),
-        );
-      }
-      return RefreshIndicator(
-        onRefresh: _refreshOrders,
-        child: _buildListLayout(orders),
+      return Scaffold(
+        appBar: AppBar(title: const Text('تفاصيل الطلب')),
+        backgroundColor: WhizzColors.backgroundPrimary,
+        body: SafeArea(
+          child: _isLoading
+              ? const Center(child: CircularProgressIndicator())
+              : orders.isEmpty
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('تعذّر عرض هذا الطلب.'),
+                          TextButton(
+                            onPressed: _refreshOrders,
+                            child: const Text('إعادة المحاولة'),
+                          ),
+                        ],
+                      ),
+                    )
+                  : RefreshIndicator(
+                      onRefresh: _refreshOrders,
+                      child: _buildListLayout(orders),
+                    ),
+        ),
       );
     }
 
@@ -1710,7 +1792,10 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
 
             // Orders list - Properly constrained
             Expanded(
-              child: _isLoading
+              child: ['cancelled', 'delivered', 'returned', 'expired']
+                      .contains(_selectedFilter)
+                  ? _buildArchiveOrders()
+                  : _isLoading && !_hasOrderSnapshot
                   ? Center(
                       child: Container(
                         padding: EdgeInsets.all(AppSpacing.lg),
@@ -1832,29 +1917,9 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       selected: isSelected,
       trailing: orderCount == 0
           ? null
-          : Text(orderCount > 99 ? '99+' : '$orderCount',
+          : Text(orderCount > 99 ? '٩٩+' : arabicProductDigits('$orderCount'),
               style: AppTypography.labelSmall),
-      onTap: () async {
-        setState(() => _selectedFilter = value);
-
-        // Load orders immediately when switching filters for main tabs
-        // Skip for archive status filters as they handle their own loading
-        if (value != 'cancelled' &&
-            value != 'delivered' &&
-            value != 'returned' &&
-            value != 'expired') {
-          if (widget.employeeAccess != null) {
-            await _loadEmployeeOrders();
-            return;
-          }
-          final session = ref.read(sessionProvider);
-          if (session.isAuthenticated && session.businessId != null) {
-            AppLogger.info('Loading orders for filter: $value');
-
-            await _loadOrders(session.businessId!, preserveNewOrders: false);
-          }
-        }
-      },
+      onTap: () => setState(() => _selectedFilter = value),
     );
   }
 

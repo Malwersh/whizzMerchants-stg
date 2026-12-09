@@ -1,6 +1,6 @@
+import '../utils/product_numbers.dart';
 import 'merchant_handover_button.dart';
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart' show NumberFormat;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/order.dart';
 import '../utils/responsive_helper.dart';
@@ -9,7 +9,7 @@ import '../l10n/app_localizations.dart';
 import 'circular_order_timer.dart';
 
 String formatOrderCardIqd(double amount) =>
-    '${NumberFormat('#,##0.###', 'en').format(amount)} د.ع';
+    formatProductAmount(amount);
 
 class OrderCard extends ConsumerWidget {
   static const cancelBeforePickupLabel = 'إلغاء قبل استلام السائق';
@@ -221,7 +221,7 @@ class OrderCard extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'الأصناف (${order.items.fold<int>(0, (n, i) => n + i.quantity)} قطعة)',
+                      'الأصناف (${arabicProductDigits(order.items.fold<int>(0, (n, i) => n + i.quantity).toString())} قطعة)',
                       style: TypographySystem.titleSmall.copyWith(
                         fontSize: 18,
                         fontWeight: FontWeight.w700,
@@ -235,7 +235,7 @@ class OrderCard extends ConsumerWidget {
                         tilePadding: EdgeInsets.zero,
                         textColor: WhizzColors.secondary,
                         title: Text(
-                            'عرض بقية الأصناف (${order.items.length - 3})'),
+                            'عرض بقية الأصناف (${arabicProductDigits((order.items.length - 3).toString())})'),
                         children:
                             order.items.skip(3).map(_itemSummary).toList(),
                       ),
@@ -809,14 +809,23 @@ class OrderCard extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('${item.quantity} × ${item.name}',
+                  Text('${arabicProductDigits(item.quantity.toString())} × ${item.name}',
                       style: TypographySystem.bodyMedium.copyWith(
-                        fontSize: 16,
+                        fontSize: 18,
                         fontWeight: FontWeight.w700,
                       )),
-                  if (item.modifiers.isNotEmpty)
-                    Text(item.modifiers.join('، '),
-                        style: TextStyle(color: WhizzColors.onSurfaceVariant)),
+                  for (final modifier in item.modifiers)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        arabicProductDigits(modifier),
+                        style: TypographySystem.bodyMedium.copyWith(
+                          color: WhizzColors.secondary,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
                   if (item.notes?.trim().isNotEmpty == true)
                     Text('ملاحظة: ${item.notes!.trim()}',
                         style: const TextStyle(
@@ -828,11 +837,16 @@ class OrderCard extends ConsumerWidget {
             ),
             const SizedBox(width: 8),
             Flexible(
-              child: Text(formatOrderCardIqd(item.price * item.quantity),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  formatOrderCardIqd(item.price * item.quantity),
                   style: TypographySystem.bodyMedium.copyWith(
                     fontSize: 16,
                     fontWeight: FontWeight.w600,
-                  )),
+                  ),
+                ),
+              ),
             ),
           ],
         ),
@@ -892,11 +906,11 @@ class OrderCard extends ConsumerWidget {
     if (difference.inMinutes < 1) {
       return 'الآن';
     } else if (difference.inHours < 1) {
-      return 'منذ ${difference.inMinutes} د';
+      return 'منذ ${arabicProductDigits(difference.inMinutes.toString())} د';
     } else if (difference.inDays < 1) {
-      return 'منذ ${difference.inHours} س';
+      return 'منذ ${arabicProductDigits(difference.inHours.toString())} س';
     } else {
-      return 'منذ ${difference.inDays} يوم';
+      return 'منذ ${arabicProductDigits(difference.inDays.toString())} يوم';
     }
   }
 

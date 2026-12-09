@@ -67,10 +67,20 @@ class BranchDeviceService {
       {String? session, Map<String, dynamic>? body, String? method}) async {
     var base = AppConfig.baseUrl;
     if (AppConfig.isProduction) {
-      final isOrderOperation = RegExp(
-        r'^merchant/(orders/[A-Za-z0-9_.:-]{1,150}|order/[A-Za-z0-9_.:-]{1,150}/(confirm|reject|status))$',
-      ).hasMatch(path);
       final requested = Uri.tryParse(path);
+      final isOrderOperation = requested != null &&
+          !requested.hasScheme &&
+          !requested.hasAuthority &&
+          !requested.hasFragment &&
+          (requested.queryParameters.isEmpty ||
+              (requested.path.startsWith('merchant/orders/') &&
+                  requested.queryParametersAll.length == 1 &&
+                  requested.queryParametersAll['status']?.length == 1 &&
+                  ['cancelled', 'delivered', 'returned', 'expired']
+                      .contains(requested.queryParameters['status']))) &&
+          RegExp(
+        r'^merchant/(orders/[A-Za-z0-9_.:-]{1,150}|order/[A-Za-z0-9_.:-]{1,150}/(confirm|reject|status))$',
+      ).hasMatch(requested.path);
       final isCatalogOrHours = requested != null &&
           !requested.hasScheme &&
           !requested.hasAuthority &&
