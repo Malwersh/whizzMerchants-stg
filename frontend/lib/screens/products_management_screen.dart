@@ -1,3 +1,4 @@
+import '../utils/product_numbers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../l10n/app_localizations.dart';
@@ -5,9 +6,16 @@ import '../models/product.dart';
 import '../models/business.dart';
 import '../providers/product_provider_riverpod.dart';
 import 'add_product_screen.dart';
+import 'product_form_screen.dart';
+import 'product_import_screen.dart';
+import 'branch_categories_screen.dart';
+import 'product_inventory_screen.dart';
 import '../core/design_system/design_system.dart';
 import '../core/adaptive/adaptive_widgets.dart';
 import '../widgets/whizz_search_bar.dart';
+import '../widgets/product_sheet.dart';
+import '../widgets/merchant_order_board.dart';
+import '../services/product_service.dart';
 
 class ProductsManagementScreen extends ConsumerStatefulWidget {
   final Business business;
@@ -23,17 +31,25 @@ class _ProductsManagementScreenState
     extends ConsumerState<ProductsManagementScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  bool _menuBusy = false;
+  bool _publicationPending = false;
+  Map<String, dynamic>? _activeMenu;
+  List<Map<String, dynamic>> _menuVersions = [];
 
   @override
   void initState() {
     super.initState();
+    ProductService.publicationChanges.addListener(_loadPublicationState);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       ref.read(productProviderRiverpod.notifier).loadProducts();
+      _loadPublicationState();
     });
   }
 
   @override
   void dispose() {
+    ProductService.publicationChanges.removeListener(_loadPublicationState);
     _searchController.dispose();
     super.dispose();
   }
@@ -45,6 +61,7 @@ class _ProductsManagementScreenState
       body: SafeArea(
         child: Column(
           children: [
+            if (_publicationPending) _buildPublicationRetry(),
             _buildSearchSection(),
             Expanded(
               child: _buildProductContent(),
@@ -52,24 +69,270 @@ class _ProductsManagementScreenState
           ],
         ),
       ),
-      floatingActionButton: _buildModernFAB(),
+      bottomNavigationBar: _buildAddProductBar(),
     );
   }
+
+  Future<void> _loadMenuVersions() async {
+    try {
+      final result = await ProductService.getMenuVersions(widget.business.id);
+      if (!mounted || result['success'] != true) return;
+      setState(() {
+        _activeMenu = result['active'] is Map
+            ? Map<String, dynamic>.from(result['active'])
+            : null;
+        _menuVersions = (result['versions'] as List? ?? [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      });
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                'تعذر تحميل حالة نشر القائمة. تحقق من الاتصال وأعد المحاولة.')));
+    }
+  }
+
+  Future<void> _publishMenu() async {
+    setState(() => _menuBusy = true);
+    Map<String, dynamic> result;
+    try {
+      result = await ProductService.publishMenu(widget.business.id);
+    } catch (_) {
+      result = {
+        'success': false,
+        'message': 'تعذر نشر القائمة. تحقق من الاتصال وأعد المحاولة.'
+      };
+    }
+    if (!mounted) return;
+    setState(() => _menuBusy = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(result['success'] == true
+            ? (result['active']?['unchanged'] == true
+                ? 'القائمة المنشورة مطابقة لمسودة العمل'
+                : 'تم نشر القائمة للعملاء بأمان')
+            : '${result['message']}')));
+    if (result['success'] == true) await _loadMenuVersions();
+  }
+
+  Future<void> _rollbackMenu(String version) async {
+    final confirmed = await showProductSheet<bool>(
+      context,
+      title: 'استرجاع نسخة سابقة',
+      builder: (context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('ستصبح هذه النسخة هي القائمة الظاهرة للعملاء فورًا.'),
+          const SizedBox(height: 12),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('استرجاع'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('إلغاء'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || _menuBusy) return;
+    setState(() => _menuBusy = true);
+    Map<String, dynamic> result;
+    try {
+      result = await ProductService.rollbackMenu(widget.business.id, version);
+    } catch (_) {
+      result = {
+        'success': false,
+        'message': 'تعذر تأكيد الاسترجاع. حدّث السجل قبل إعادة المحاولة.'
+      };
+    }
+    if (!mounted) return;
+    setState(() => _menuBusy = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(result['success'] == true
+            ? 'تم استرجاع النسخة'
+            : '${result['message']}')));
+    if (result['success'] == true) await _loadMenuVersions();
+  }
+
+  Future<void> _loadPublicationState() async {
+    final pending =
+        await ProductService.hasPendingPublication(widget.business.id);
+    if (mounted) setState(() => _publicationPending = pending);
+  }
+
+  Widget _buildPublicationRetry() => Container(
+        margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+            color: const Color(0xFFF0F4FA),
+            borderRadius: BorderRadius.circular(14)),
+        child: Row(children: [
+          const Icon(Icons.cloud_off_outlined, color: Color(0xFF00296B)),
+          const SizedBox(width: 10),
+          const Expanded(child: Text('حُفظت تغييرات، لكن لم تصل للزبائن بعد.')),
+          TextButton(
+              onPressed: _menuBusy ? null : _publishMenu,
+              child: Text(_menuBusy ? 'جارٍ المحاولة…' : 'إعادة المحاولة')),
+        ]),
+      );
+
+  Future<void> _showMenuHistory() async {
+    await _loadMenuVersions();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (sheetContext) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: SizedBox(
+              height: MediaQuery.sizeOf(sheetContext).height * .6,
+              child: Column(children: [
+                ListTile(
+                    title: const Text('سجل نسخ القائمة',
+                        style: TextStyle(
+                            color: Color(0xFF00296B),
+                            fontWeight: FontWeight.w600)),
+                    trailing: IconButton(
+                        tooltip: 'إغلاق',
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.pop(sheetContext))),
+                const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 20),
+                    child: Text(
+                        'تُنشر تغييرات المنتجات تلقائيًا عند الحفظ. الاسترجاع يستبدل القائمة الظاهرة للزبائن.')),
+                Expanded(
+                    child: _menuVersions.isEmpty
+                        ? const Center(child: Text('لا توجد نسخ محفوظة.'))
+                        : ListView.builder(
+                            itemCount: _menuVersions.length,
+                            itemBuilder: (_, index) {
+                              final version = _menuVersions[index];
+                              final id = (version['version'] ??
+                                      version['publishedVersion'])
+                                  ?.toString();
+                              final active = version['status'] == 'ACTIVE' ||
+                                  id == _activeMenu?['publishedVersion'];
+                              return ListTile(
+                                  leading: Icon(
+                                      active
+                                          ? Icons.check_circle_outline
+                                          : Icons.history,
+                                      color: const Color(0xFF00296B)),
+                                  title: Text(version['publishedAt']
+                                          ?.toString()
+                                          .replaceFirst('T', ' ')
+                                          .split('.')
+                                          .first ??
+                                      ''),
+                                  subtitle: Text(
+                                      '${version['productCount'] ?? 0} منتج${active ? ' · النسخة الحالية' : ''}'),
+                                  trailing: active || id == null
+                                      ? null
+                                      : TextButton(
+                                          onPressed: _menuBusy
+                                              ? null
+                                              : () {
+                                                  Navigator.pop(sheetContext);
+                                                  _rollbackMenu(id);
+                                                },
+                                          child: const Text('استرجاع')));
+                            })),
+              ]))),
+    );
+  }
+
+  Future<void> _showManagementTools() async {
+    FocusScope.of(context).unfocus();
+    final selected = await showProductSheet<String>(
+      context,
+      title: 'إدارة القائمة',
+      builder: (context) => Column(children: [
+        _tool(context, 'categories', Icons.category_outlined, 'أقسام القائمة'),
+        _tool(
+            context, 'inventory', Icons.inventory_2_outlined, 'كميات المخزون'),
+        _tool(context, 'import', Icons.upload_file_outlined,
+            'استيراد Excel أو CSV'),
+        _tool(
+            context, 'history', Icons.history_outlined, 'سجل النسخ والاسترجاع'),
+      ]),
+    );
+    if (!mounted || selected == null) return;
+    final branch = widget.business.id;
+    switch (selected) {
+      case 'categories':
+        await Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) => BranchCategoriesScreen(businessId: branch),
+        ));
+        if (mounted && widget.business.id == branch) {
+          await ref
+              .read(productProviderRiverpod.notifier)
+              .loadCategories('restaurant', force: true);
+        }
+      case 'inventory':
+        await Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) => ProductInventoryScreen(businessId: branch),
+        ));
+        if (mounted && widget.business.id == branch) {
+          await ref.read(productProviderRiverpod.notifier).loadProducts();
+        }
+      case 'import':
+        await Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) => ProductImportScreen(
+            businessId: branch,
+            onCompleted: () async {
+              if (mounted && widget.business.id == branch) {
+                await ref.read(productProviderRiverpod.notifier).loadProducts();
+              }
+            },
+          ),
+        ));
+      case 'history':
+        await _showMenuHistory();
+    }
+  }
+
+  Widget _tool(BuildContext context, String value, IconData icon, String title,
+          {bool destructive = false}) =>
+      ListTile(
+        leading: Icon(icon,
+            color: destructive ? WhizzColors.error : WhizzColors.secondary),
+        title: Text(title,
+            style: TextStyle(
+              color: destructive ? WhizzColors.error : WhizzColors.secondary,
+              fontSize: 16,
+            )),
+        onTap: () => Navigator.pop(context, value),
+      );
 
   Widget _buildSearchSection() {
     final loc = AppLocalizations.of(context)!;
     return Padding(
-      padding: EdgeInsets.all(AppSpacing.lg),
-      child: WhizzSearchBar(
-        controller: _searchController,
-        hintText: loc.searchProducts,
-        onChanged: (value) {
-          setState(() {
-            _searchQuery = value.toLowerCase();
-          });
-        },
-        borderRadius: BorderRadius.circular(100), // Keep the pill shape
-        enableHapticFeedback: true,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      child: Row(
+        children: [
+          Expanded(
+            child: WhizzSearchBar(
+              controller: _searchController,
+              hintText: loc.searchProducts,
+              onChanged: (value) =>
+                  setState(() => _searchQuery = value.trim().toLowerCase()),
+              borderRadius: BorderRadius.circular(14),
+              enableHapticFeedback: true,
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.tonalIcon(
+            onPressed: _showManagementTools,
+            icon: const Icon(Icons.tune_rounded),
+            label: const Text('إدارة القائمة'),
+          ),
+        ],
       ),
     );
   }
@@ -79,11 +342,11 @@ class _ProductsManagementScreenState
       builder: (context, ref, child) {
         final productState = ref.watch(productProviderRiverpod);
 
-        if (productState.isLoading) {
+        if (productState.isLoading && productState.products.isEmpty) {
           return _buildLoadingState();
         }
 
-        if (productState.error != null) {
+        if (productState.error != null && productState.products.isEmpty) {
           return _buildErrorState(productState.error!);
         }
 
@@ -164,7 +427,8 @@ class _ProductsManagementScreenState
       displayMessage = error.message;
     }
 
-    return Center(
+    return SingleChildScrollView(
+        child: Center(
       child: Container(
         margin: EdgeInsets.all(AppSpacing.lg),
         padding: EdgeInsets.all(AppSpacing.xl),
@@ -224,1020 +488,308 @@ class _ProductsManagementScreenState
                 backgroundColor: WhizzColors.black,
                 foregroundColor: WhizzColors.white,
                 minimumSize: Size(200, 56),
-                padding: EdgeInsets.symmetric(
-                    horizontal: AppSpacing.xl, vertical: AppSpacing.md),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                 shape: RoundedRectangleBorder(
                   borderRadius:
                       BorderRadius.circular(AppDimensions.borderRadiusSM),
                 ),
               ),
-              icon: Icon(Icons.refresh_rounded),
+              icon: const Icon(Icons.refresh_rounded, color: Colors.white),
               label: Text(
                 loc.tryAgain,
                 style: AppTypography.labelLarge
-                    .copyWith(fontWeight: FontWeight.bold),
+                    .copyWith(fontWeight: FontWeight.bold, color: Colors.white),
               ),
             ),
           ],
         ),
       ),
-    );
+    ));
   }
 
   Widget _buildEmptyState() {
-    final loc = AppLocalizations.of(context)!;
-    return SingleChildScrollView(
-      child: Center(
-        child: Container(
-          margin: EdgeInsets.all(GoldenRatio.lg),
-          padding: EdgeInsets.all(GoldenRatio.xl),
-          decoration: BoxDecoration(
-            color: WhizzColors.white,
-            borderRadius: BorderRadius.circular(GoldenRatio.xl),
-            border: Border.all(
-              color: WhizzColors.border,
-              width: 1,
-            ),
-            boxShadow: WhizzColors.elevation(1),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                padding: EdgeInsets.all(GoldenRatio.lg),
-                decoration: BoxDecoration(
-                  color: WhizzColors.grey100,
-                  borderRadius: BorderRadius.circular(GoldenRatio.lg),
-                ),
-                child: Icon(
-                  Icons.inventory_2_rounded,
-                  size: GoldenRatio.xxxl,
-                  color: WhizzColors.black,
-                ),
-              ),
-              SizedBox(height: GoldenRatio.lg),
-            Text(
-              _searchQuery.isEmpty
-                    ? loc.yourProductCatalogAwaits
-                    : loc.noProductsFound,
-              style: TypographySystem.headlineSmall.copyWith(
-                  color: WhizzColors.textPrimary,
-                fontWeight: FontWeight.w600,
-              ),
+    final searching = _searchQuery.isNotEmpty;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(
+              searching ? Icons.search_off_rounded : Icons.inventory_2_outlined,
+              color: WhizzColors.secondary,
+              size: 36),
+          const SizedBox(height: 12),
+          Text(
+              searching
+                  ? 'لا توجد منتجات مطابقة'
+                  : 'لا توجد منتجات في هذا الفرع',
               textAlign: TextAlign.center,
-            ),
-            SizedBox(height: GoldenRatio.sm),
-            Text(
-              _searchQuery.isEmpty
-                    ? loc.startBuildingYourMenu(
-                        widget.business.businessType.name)
-                    : loc.tryAdjustingYourSearchTerms,
-              style: TypographySystem.bodyMedium.copyWith(
-                  color: WhizzColors.textSecondary,
-                height: 1.5,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            if (_searchQuery.isEmpty) ...[
-              SizedBox(height: GoldenRatio.lg),
-              // Benefits section
-              _buildBenefitCards(),
-              SizedBox(height: GoldenRatio.xl),
-                ElevatedButton.icon(
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (context) => const AddProductScreen(),
-                      ),
-                    );
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: WhizzColors.primary,
-                    foregroundColor: Theme.of(context).colorScheme.secondary,
-                    padding: EdgeInsets.symmetric(
-                      horizontal: GoldenRatio.xl,
-                      vertical: GoldenRatio.md,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(GoldenRatio.md),
-                    ),
-                    elevation: 2,
-                  ),
-                  icon: Container(
-                    padding: EdgeInsets.all(GoldenRatio.xs),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .secondary
-                          .withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(GoldenRatio.xs),
-                    ),
-                    child: Icon(
-                      Icons.add_rounded,
-                      size: AppDimensions.iconSizeXL,
-                      color: Theme.of(context).colorScheme.secondary,
-                    ),
-                  ),
-                  label: Text(
-                    loc.addYourFirstProduct,
-                    style: TypographySystem.bodyLarge.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: Theme.of(context).colorScheme.secondary,
-                    ),
-                  ),
-                ),
-            ],
-          ],
-        ),
+              style: Theme.of(context).textTheme.titleMedium),
+          if (searching)
+            TextButton(
+                onPressed: () {
+                  _searchController.clear();
+                  setState(() => _searchQuery = '');
+                },
+                child: const Text('مسح البحث')),
+        ]),
       ),
-      ),
-    );
-  }
-
-  Widget _buildBenefitCards() {
-    final loc = AppLocalizations.of(context)!;
-    final benefits = [
-      {
-        'icon': Icons.visibility_rounded,
-        'title': loc.showcaseMenu,
-        'description': loc.displayYourOfferingsBeautifully,
-      },
-      {
-        'icon': Icons.inventory_2_rounded,
-        'title': loc.manageInventory,
-        'description': loc.controlAvailabilityInRealTime,
-      },
-      {
-        'icon': Icons.trending_up_rounded,
-        'title': loc.trackPerformance,
-        'description': loc.monitorSalesAndPopularity,
-      },
-    ];
-
-    return Row(
-      children: benefits.map((benefit) {
-        return Expanded(
-          child: Container(
-            margin: EdgeInsets.symmetric(horizontal: GoldenRatio.xs),
-            padding: EdgeInsets.all(GoldenRatio.md),
-            decoration: BoxDecoration(
-              color: WhizzColors.white,
-              borderRadius: BorderRadius.circular(GoldenRatio.md),
-              boxShadow: WhizzColors.elevation(2),
-            ),
-            child: Column(
-              children: [
-                Container(
-                  padding: EdgeInsets.all(GoldenRatio.sm),
-                  decoration: BoxDecoration(
-                    color: WhizzColors.grey100,
-                    borderRadius: BorderRadius.circular(GoldenRatio.sm),
-                  ),
-                  child: Icon(
-                    benefit['icon'] as IconData,
-                    color: WhizzColors.black,
-                    size: GoldenRatio.lg,
-                  ),
-                ),
-                SizedBox(height: GoldenRatio.sm),
-                Text(
-                  benefit['title'] as String,
-                  style: TypographySystem.bodyMedium.copyWith(
-                    color: WhizzColors.textPrimary,
-                    fontWeight: FontWeight.bold,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-                SizedBox(height: GoldenRatio.xs),
-                Text(
-                  benefit['description'] as String,
-                  style: TypographySystem.bodySmall.copyWith(
-                    color: WhizzColors.textSecondary,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              ],
-            ),
-          ),
-        );
-      }).toList(),
     );
   }
 
   Widget _buildProductList(List<Product> products) {
-    return ListView.builder(
-      padding: EdgeInsets.symmetric(horizontal: GoldenRatio.lg),
-      itemCount: products.length,
-      itemBuilder: (context, index) {
-        final product = products[index];
-        return _buildModernProductCard(product);
-      },
+    return RefreshIndicator(
+      onRefresh: ref.read(productProviderRiverpod.notifier).loadProducts,
+      child: MerchantOrderBoard(
+        itemCount: products.length,
+        itemBuilder: (_, index) => _buildModernProductCard(products[index]),
+      ),
     );
   }
 
   Widget _buildModernProductCard(Product product) {
-    final theme = Theme.of(context);
     final loc = AppLocalizations.of(context)!;
-    return Container(
-      margin: EdgeInsets.only(bottom: GoldenRatio.md),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(GoldenRatio.lg),
-        border: Border.all(
-          color: theme.colorScheme.secondary.withValues(alpha: 0.1),
-          width: 2,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: theme.colorScheme.primary.withValues(alpha: 0.08),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-            spreadRadius: 0,
-          ),
-        ],
+    final imageUrl = product.images.firstOrNull ?? product.imageUrl;
+    final statusColor =
+        product.isAvailable ? const Color(0xFF17614C) : WhizzColors.error;
+    final statusBackground =
+        product.isAvailable ? const Color(0xFFEAF5EF) : const Color(0xFFFBEDEE);
+    const imagePlaceholder = ColoredBox(
+      color: Color(0xFFF0F3F8),
+      child: Center(
+        child:
+            Icon(Icons.restaurant_menu_rounded, color: WhizzColors.secondary),
       ),
-      child: Material(
-        color: Colors.transparent,
+    );
+
+    return Card(
+      margin: EdgeInsets.zero,
+      color: WhizzColors.white,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: Color(0xFFE1E7EF)),
+      ),
+      child: InkWell(
+        onTap: () => _openProductEditor(context, product),
         child: Padding(
-          padding: EdgeInsets.all(GoldenRatio.lg),
+          padding: const EdgeInsets.all(12),
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Product Image
-              Container(
-                  width: 80,
-                  height: 80,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(GoldenRatio.md),
-                  color: theme.colorScheme.primary.withValues(alpha: 0.05),
-                    border: Border.all(
-                    color: theme.colorScheme.primary.withValues(alpha: 0.2),
-                      width: 2,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                      color: theme.colorScheme.primary.withValues(alpha: 0.05),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: (product.images.isNotEmpty || product.imageUrl != null)
-                      ? ClipRRect(
-                          borderRadius: BorderRadius.circular(GoldenRatio.md - 1),
-                          child: Image.network(
-                            product.images.isNotEmpty 
-                                ? product.images.first 
-                                : product.imageUrl!,
-                            fit: BoxFit.cover,
-                            errorBuilder: (context, error, stackTrace) {
-                              return Icon(
-                                Icons.image_not_supported_rounded,
-                                color: theme.colorScheme.primary,
-                                size: GoldenRatio.xl,
-                              );
-                            },
-                          ),
-                        )
-                      : Icon(
-                          Icons.restaurant_menu_rounded,
-                          color: theme.colorScheme.secondary,
-                          size: GoldenRatio.xl,
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: SizedBox(
+                  width: 78,
+                  height: 78,
+                  child: imageUrl == null || imageUrl.isEmpty
+                      ? imagePlaceholder
+                      : Image.network(
+                          imageUrl,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => imagePlaceholder,
                         ),
                 ),
-                SizedBox(width: GoldenRatio.md),
-                // Product Details
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        product.name,
-                        style: TypographySystem.titleMedium.copyWith(
-                        color: WhizzColors.textPrimary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      product.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TypographySystem.titleMedium.copyWith(
+                        color: WhizzColors.secondary,
+                        fontWeight: FontWeight.w700,
                       ),
-                      SizedBox(height: GoldenRatio.xs),
+                    ),
+                    if (product.description.trim().isNotEmpty) ...[
+                      const SizedBox(height: 4),
                       Text(
                         product.description,
-                        style: TypographySystem.bodyMedium.copyWith(
-                        color: WhizzColors.textSecondary,
-                          height: 1.4,
-                        ),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                      ),
-                      SizedBox(height: GoldenRatio.sm),
-                      Row(
-                        children: [
-                          // Price Badge
-                          Container(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: GoldenRatio.sm,
-                              vertical: GoldenRatio.xs,
-                            ),
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.primary,
-                              borderRadius:
-                                  BorderRadius.circular(GoldenRatio.sm),
-                            ),
-                            child: Text(
-                              'IQD ${product.price.toStringAsFixed(0)}',
-                              style: TypographySystem.bodyMedium.copyWith(
-                                color: theme.colorScheme.onPrimary,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                          SizedBox(width: GoldenRatio.sm),
-                          // Availability Status
-                          Container(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: GoldenRatio.sm,
-                              vertical: GoldenRatio.xs,
-                            ),
-                            decoration: BoxDecoration(
-                              color: product.isAvailable
-                                ? theme.colorScheme.secondary
-                                    .withValues(alpha: 0.1)
-                                : theme.colorScheme.error
-                                    .withValues(alpha: 0.1),
-                              borderRadius:
-                                  BorderRadius.circular(GoldenRatio.sm),
-                              border: Border.all(
-                                color: product.isAvailable
-                                    ? theme.colorScheme.secondary
-                                      .withValues(alpha: 0.3)
-                                  : theme.colorScheme.error
-                                      .withValues(alpha: 0.3),
-                                width: 1,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  product.isAvailable
-                                      ? Icons.check_circle_rounded
-                                      : Icons.cancel_rounded,
-                                  color: product.isAvailable
-                                      ? theme.colorScheme.secondary
-                                      : theme.colorScheme.error,
-                                size: AppDimensions.iconSizeSM,
-                                ),
-                                SizedBox(width: GoldenRatio.xs),
-                                Text(
-                                  product.isAvailable
-                                    ? loc.available
-                                    : loc.unavailable,
-                                  style: TypographySystem.bodySmall.copyWith(
-                                    color: product.isAvailable
-                                        ? theme.colorScheme.secondary
-                                        : theme.colorScheme.error,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                // Action Menu
-                Container(
-                  decoration: BoxDecoration(
-                  color: theme.colorScheme.secondary.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(GoldenRatio.sm),
-                  ),
-                  child: PopupMenuButton<String>(
-                    icon: Icon(
-                      Icons.more_vert_rounded,
-                      color: theme.colorScheme.secondary,
-                      size: GoldenRatio.lg,
-                    ),
-                    surfaceTintColor: Colors.white,
-                    color: Colors.white,
-                    elevation: 8,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(GoldenRatio.md),
-                      side: BorderSide(
-                      color: theme.colorScheme.primary.withValues(alpha: 0.1),
-                        width: 1,
-                      ),
-                    ),
-                    onSelected: (value) async {
-                      switch (value) {
-                        case 'edit':
-                        _showEditProductDrawer(context, product);
-                          break;
-                        case 'delete':
-                          _showDeleteConfirmation(product, ref);
-                          break;
-                        case 'toggle_availability':
-                          await ref
-                              .read(productProviderRiverpod.notifier)
-                              .updateProduct(
-                                product.copyWith(
-                                  isAvailable: !product.isAvailable,
-                                ),
-                              );
-                          break;
-                      }
-                    },
-                    itemBuilder: (context) => [
-                      PopupMenuItem(
-                        value: 'edit',
-                        child: ListTile(
-                          leading: Icon(
-                            Icons.edit_rounded,
-                            color: theme.colorScheme.primary,
-                          ),
-                          title: Text(
-                          loc.edit,
-                            style: TypographySystem.bodyMedium.copyWith(
-                              color: theme.colorScheme.onSurface,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: 'toggle_availability',
-                        child: ListTile(
-                          leading: Icon(
-                            product.isAvailable
-                                ? Icons.visibility_off_rounded
-                                : Icons.visibility_rounded,
-                            color: theme.colorScheme.secondary,
-                          ),
-                          title: Text(
-                            product.isAvailable
-                              ? loc.makeUnavailable
-                              : loc.makeAvailable,
-                            style: TypographySystem.bodyMedium.copyWith(
-                              color: theme.colorScheme.onSurface,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: 'delete',
-                        child: ListTile(
-                          leading: Icon(
-                            Icons.delete_rounded,
-                            color: theme.colorScheme.error,
-                          ),
-                          title: Text(
-                          loc.delete,
-                            style: TypographySystem.bodyMedium.copyWith(
-                            color: WhizzColors.error,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          contentPadding: EdgeInsets.zero,
+                        style: TypographySystem.bodySmall.copyWith(
+                          color: WhizzColors.textSecondary,
                         ),
                       ),
                     ],
-                  ),
-                ),
-              ],
-            ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildModernFAB() {
-    return FloatingActionButton(
-      backgroundColor: WhizzColors.primary,
-      foregroundColor: Theme.of(context).colorScheme.secondary,
-      elevation: 4,
-      onPressed: () {
-        Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (context) => const AddProductScreen(),
-          ),
-        );
-      },
-      child: Icon(
-        Icons.add_rounded,
-        size: GoldenRatio.lg * 2,
-      ),
-    );
-  }
-
-  void _showEditProductDrawer(BuildContext context, Product product) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => _EditProductDrawer(product: product),
-    );
-  }
-
-  void _showDeleteConfirmation(Product product, WidgetRef ref) {
-    final loc = AppLocalizations.of(context)!;
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: Colors.white,
-        surfaceTintColor: Colors.white,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(24),
-          side: BorderSide(
-            color: const Color(0xFF00C1E8).withValues(alpha: 0.1),
-            width: 1,
-          ),
-        ),
-        icon: Container(
-          padding: EdgeInsets.all(AppSpacing.sm),
-          decoration: BoxDecoration(
-            color: Colors.red.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Icon(
-            Icons.delete_rounded,
-            color: Colors.red,
-            size: AppDimensions.iconSizeXL,
-          ),
-        ),
-        title: Text(
-          loc.deleteProduct,
-          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                color: Colors.grey.shade800,
-                fontWeight: FontWeight.w600,
-              ),
-        ),
-        content: Text(
-          loc.areYouSureYouWantToDeleteProduct(product.name),
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Colors.grey.shade600,
-              ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            style: TextButton.styleFrom(
-              foregroundColor: Colors.grey.shade600,
-              padding: EdgeInsets.symmetric(
-                  horizontal: AppSpacing.md, vertical: AppSpacing.sm),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-            child: Text(loc.cancel),
-          ),
-          Container(
-            decoration: BoxDecoration(
-              color: Colors.red,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: FilledButton(
-              onPressed: () async {
-                Navigator.of(context).pop();
-                final success = await ref
-                    .read(productProviderRiverpod.notifier)
-                    .deleteProduct(product.id);
-                if (success && mounted) {
-                  showAdaptiveSnackBar(
-                    context: context,
-                    message: loc.productDeletedSuccessfully,
-                    type: AdaptiveSnackBarType.success,
-                  );
-                } else if (mounted) {
-                  final error =
-                      ref.read(productProviderRiverpod).error?.message ??
-                          loc.unknownError;
-                  showAdaptiveSnackBar(
-                    context: context,
-                    message: loc.failedToDeleteProduct(error),
-                    type: AdaptiveSnackBarType.error,
-                  );
-                }
-              },
-              style: FilledButton.styleFrom(
-                backgroundColor: Colors.transparent,
-                foregroundColor: Colors.white,
-                shadowColor: Colors.transparent,
-                padding:
-                    EdgeInsets.symmetric(
-                    horizontal: AppSpacing.md, vertical: AppSpacing.sm),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              child: Text(loc.delete),
-            ),
-          ),
-        ],
-        actionsAlignment: MainAxisAlignment.spaceEvenly,
-      ),
-    );
-  }
-}
-
-class _EditProductDrawer extends ConsumerStatefulWidget {
-  final Product product;
-
-  const _EditProductDrawer({required this.product});
-
-  @override
-  ConsumerState<_EditProductDrawer> createState() => _EditProductDrawerState();
-}
-
-class _EditProductDrawerState extends ConsumerState<_EditProductDrawer> {
-  final _formKey = GlobalKey<FormState>();
-  late TextEditingController _nameController;
-  late TextEditingController _descriptionController;
-  late TextEditingController _priceController;
-
-  String? _selectedCategoryId;
-  bool _isLoading = false;
-  bool _isAvailable = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _nameController = TextEditingController(text: widget.product.name);
-    _descriptionController =
-        TextEditingController(text: widget.product.description);
-    _priceController =
-        TextEditingController(text: widget.product.price.toString());
-    _selectedCategoryId = widget.product.categoryId;
-    _isAvailable = widget.product.isAvailable;
-  }
-
-  @override
-  void dispose() {
-    _nameController.dispose();
-    _descriptionController.dispose();
-    _priceController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _saveProduct() async {
-    final loc = AppLocalizations.of(context)!;
-    if (!_formKey.currentState!.validate()) {
-      return;
-    }
-
-    if (_selectedCategoryId == null) {
-      showAdaptiveSnackBar(
-        context: context,
-        message: loc.pleaseSelectCategory,
-        type: AdaptiveSnackBarType.error,
-      );
-      return;
-    }
-
-    setState(() => _isLoading = true);
-
-    try {
-      final updatedProduct = widget.product.copyWith(
-        name: _nameController.text.trim(),
-        description: _descriptionController.text.trim(),
-        price: double.parse(_priceController.text.trim()),
-        categoryId: _selectedCategoryId,
-        isAvailable: _isAvailable,
-      );
-
-      final success = await ref
-          .read(productProviderRiverpod.notifier)
-          .updateProduct(updatedProduct);
-
-      if (success && mounted) {
-        Navigator.of(context).pop();
-        showAdaptiveSnackBar(
-          context: context,
-          message: loc.productUpdatedSuccessfully,
-          type: AdaptiveSnackBarType.success,
-        );
-      } else if (mounted) {
-        final error =
-            ref.read(productProviderRiverpod).error?.message ??
-            loc.unknownError;
-        showAdaptiveSnackBar(
-          context: context,
-          message: loc.failedToUpdateProduct(error),
-          type: AdaptiveSnackBarType.error,
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        showAdaptiveSnackBar(
-          context: context,
-          message: '${loc.errorOccurred}: $e',
-          type: AdaptiveSnackBarType.error,
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final loc = AppLocalizations.of(context)!;
-    final productState = ref.watch(productProviderRiverpod);
-    final theme = Theme.of(context);
-
-    // Load categories if needed
-    if (productState.categories.isEmpty && !productState.isLoading) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        ref.read(productProviderRiverpod.notifier).loadCategories('restaurant');
-      });
-    }
-
-    return DraggableScrollableSheet(
-      initialChildSize: 0.9,
-      minChildSize: 0.5,
-      maxChildSize: 0.95,
-      builder: (context, scrollController) => Container(
-        decoration: BoxDecoration(
-          color: WhizzColors.backgroundPrimary,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: Column(
-          children: [
-            // Handle bar
-            Container(
-              margin: EdgeInsets.symmetric(vertical: AppSpacing.sm),
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.grey.shade300,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            // Header
-            Padding(
-              padding: EdgeInsets.symmetric(
-                  horizontal: GoldenRatio.spacing16, vertical: 8),
-              child: Row(
-                children: [
-                  const Spacer(),
-                  IconButton(
-                    icon: const Icon(Icons.close),
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            // Form content
-            Expanded(
-              child: Form(
-                key: _formKey,
-                child: ListView(
-                  controller: scrollController,
-                  padding: EdgeInsets.all(GoldenRatio.spacing16),
-                  children: [
-                    // Name field
-                    _buildTextField(
-                      controller: _nameController,
-                      labelText: loc.productName,
-                      hintText: loc.enterProductName,
-                      prefixIcon: Icons.shopping_bag_rounded,
-                      validator: (value) {
-                        if (value == null || value.isEmpty) {
-                          return loc.pleaseEnterProductName;
-                        }
-                        return null;
-                      },
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          formatProductAmount(product.price),
+                          style: TypographySystem.titleSmall.copyWith(
+                            color: WhizzColors.secondary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: statusBackground,
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            product.isAvailable
+                                ? loc.available
+                                : loc.unavailable,
+                            style: TypographySystem.bodySmall.copyWith(
+                              color: statusColor,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    SizedBox(height: GoldenRatio.spacing16),
-                    // Description field
-                    _buildTextField(
-                      controller: _descriptionController,
-                      labelText: loc.description,
-                      hintText: loc.enterProductDescription,
-                      prefixIcon: Icons.description_rounded,
-                      maxLines: 3,
-                      validator: (value) {
-                        if (value == null || value.isEmpty) {
-                          return loc.pleaseEnterProductDescription;
-                        }
-                        return null;
-                      },
-                    ),
-                    SizedBox(height: GoldenRatio.spacing16),
-                    // Price field
-                    _buildTextField(
-                      controller: _priceController,
-                      labelText: loc.priceLabel,
-                      hintText: '0.00',
-                      prefixIcon: Icons.attach_money_rounded,
-                      keyboardType:
-                          TextInputType.numberWithOptions(decimal: true),
-                      validator: (value) {
-                        if (value == null || value.isEmpty) {
-                          return loc.pleaseEnterPrice;
-                        }
-                        if (double.tryParse(value) == null) {
-                          return loc.pleaseEnterValidPrice;
-                        }
-                        return null;
-                      },
-                    ),
-                    SizedBox(height: GoldenRatio.spacing16),
-                    // Category dropdown
-                    _buildCategoryDropdown(productState),
-                    SizedBox(height: GoldenRatio.spacing16),
-                    // Availability toggle
-                    _buildAvailabilityToggle(theme),
-                    SizedBox(height: GoldenRatio.spacing24),
-                    // Save button
-                    _buildSaveButton(),
                   ],
                 ),
               ),
-            ),
-          ],
+              IconButton(
+                tooltip: 'خيارات المنتج',
+                onPressed: () => _showProductActions(product),
+                icon: const Icon(Icons.more_vert_rounded,
+                    color: WhizzColors.secondary),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildTextField({
-    required TextEditingController controller,
-    required String labelText,
-    required String hintText,
-    required IconData prefixIcon,
-    required String? Function(String?) validator,
-    TextInputType? keyboardType,
-    int? maxLines,
-  }) {
-    return TextFormField(
-      controller: controller,
-      keyboardType: keyboardType,
-      maxLines: maxLines ?? 1,
-      style:
-          TypographySystem.bodyLarge.copyWith(color: WhizzColors.textPrimary),
-      decoration: InputDecoration(
-        labelText: labelText,
-        hintText: hintText,
-        prefixIcon: Icon(prefixIcon, color: WhizzColors.secondary),
-        labelStyle: TypographySystem.bodyMedium
-            .copyWith(color: WhizzColors.textSecondary),
-        hintStyle: TypographySystem.bodyMedium
-            .copyWith(color: WhizzColors.textSecondary.withValues(alpha: 0.6)),
-        filled: true,
-        fillColor: Colors.white,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(GoldenRatio.spacing12),
-          borderSide:
-              BorderSide(
-              color: WhizzColors.secondary.withValues(alpha: 0.3), width: 1),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(GoldenRatio.spacing12),
-          borderSide:
-              BorderSide(
-              color: WhizzColors.secondary.withValues(alpha: 0.3), width: 1),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(GoldenRatio.spacing12),
-          borderSide: BorderSide(color: WhizzColors.secondary, width: 2),
-        ),
-        errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(GoldenRatio.spacing12),
-          borderSide: BorderSide(color: WhizzColors.error, width: 1),
-        ),
-        focusedErrorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(GoldenRatio.spacing12),
-          borderSide: BorderSide(color: WhizzColors.error, width: 2),
-        ),
-        contentPadding: EdgeInsets.symmetric(
-          horizontal: GoldenRatio.spacing16,
-          vertical: GoldenRatio.spacing16,
-        ),
-      ),
-      validator: validator,
-    );
-  }
-
-  Widget _buildCategoryDropdown(dynamic productState) {
+  Future<void> _showProductActions(Product product) async {
     final loc = AppLocalizations.of(context)!;
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(GoldenRatio.spacing12),
-        border: Border.all(
-            color: WhizzColors.secondary.withValues(alpha: 0.3), width: 1),
-      ),
-      padding: EdgeInsets.symmetric(horizontal: GoldenRatio.spacing16),
-      child: DropdownButtonFormField<String>(
-        value: _selectedCategoryId,
-        decoration: InputDecoration(
-          labelText: loc.category,
-          border: InputBorder.none,
-          prefixIcon:
-              Icon(Icons.category_rounded, color: WhizzColors.secondary),
-        ),
-        items:
-            productState.categories.map<DropdownMenuItem<String>>((category) {
-          return DropdownMenuItem<String>(
-            value: category.id,
-            child: Text(category.name),
-          );
-        }).toList(),
-        onChanged: (value) {
-          setState(() {
-            _selectedCategoryId = value;
-          });
-        },
-        validator: (value) {
-          if (value == null || value.isEmpty) {
-            return loc.pleaseSelectCategory;
-          }
-          return null;
-        },
-      ),
+    final branch = widget.business.id;
+    final selected = await showProductSheet<String>(
+      context,
+      title: product.name,
+      builder: (context) => Column(children: [
+        _tool(context, 'edit', Icons.edit_outlined, loc.edit),
+        _tool(
+            context,
+            'availability',
+            product.isAvailable
+                ? Icons.visibility_off_outlined
+                : Icons.visibility_outlined,
+            product.isAvailable ? loc.makeUnavailable : loc.makeAvailable),
+        _tool(context, 'delete', Icons.delete_outline, loc.delete,
+            destructive: true),
+      ]),
     );
+    if (!mounted || widget.business.id != branch) return;
+    switch (selected) {
+      case 'edit':
+        _openProductEditor(context, product);
+      case 'delete':
+        await _showDeleteConfirmation(product);
+      case 'availability':
+        final success = await ref
+            .read(productProviderRiverpod.notifier)
+            .updateProduct(product.copyWith(isAvailable: !product.isAvailable));
+        if (!success && mounted && widget.business.id == branch) {
+          showAdaptiveSnackBar(
+            context: context,
+            message: ref.read(productProviderRiverpod).error?.message ??
+                loc.unknownError,
+            type: AdaptiveSnackBarType.error,
+          );
+        }
+    }
   }
 
-  Widget _buildAvailabilityToggle(ThemeData theme) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(GoldenRatio.spacing12),
-        border: Border.all(
-            color: WhizzColors.secondary.withValues(alpha: 0.3), width: 1),
+  Widget _buildAddProductBar() {
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: WhizzColors.white,
+        border: Border(top: BorderSide(color: Color(0xFFE1E7EF))),
       ),
-      padding: EdgeInsets.all(GoldenRatio.spacing16),
-      child: Row(
-        children: [
-          Icon(Icons.store_rounded, color: WhizzColors.secondary),
-          SizedBox(width: GoldenRatio.spacing12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Toggle Availability',
-                  style: TypographySystem.bodyLarge.copyWith(
-                    color: WhizzColors.textPrimary,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+          child: Align(
+            alignment: AlignmentDirectional.centerEnd,
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 360),
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(50),
+                  backgroundColor: WhizzColors.primary,
+                  foregroundColor: WhizzColors.secondary,
+                  textStyle: TypographySystem.titleSmall
+                      .copyWith(fontWeight: FontWeight.w700),
+                ),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        AddProductScreen(businessId: widget.business.id),
                   ),
                 ),
-                Text(
-                  'Toggle Availability',
-                  style: TypographySystem.bodySmall.copyWith(
-                    color: WhizzColors.textSecondary,
-                  ),
-                ),
-              ],
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('إضافة منتج'),
+              ),
             ),
           ),
-          Switch(
-            value: _isAvailable,
-            onChanged: (value) {
-              setState(() {
-                _isAvailable = value;
-              });
-            },
-            activeColor: WhizzColors.secondary,
+        ),
+      ),
+    );
+  }
+
+  void _openProductEditor(BuildContext context, Product product) {
+    Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ProductFormScreen(
+            product: product, businessId: widget.business.id)));
+  }
+
+  Future<void> _showDeleteConfirmation(Product product) async {
+    final loc = AppLocalizations.of(context)!;
+    final branch = widget.business.id;
+    final confirmed = await showProductSheet<bool>(
+      context,
+      title: loc.deleteProduct,
+      builder: (context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(loc.areYouSureYouWantToDeleteProduct(product.name)),
+          const SizedBox(height: 12),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: WhizzColors.error,
+              foregroundColor: WhizzColors.white,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(loc.delete),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(loc.cancel),
           ),
         ],
       ),
     );
-  }
-
-  Widget _buildSaveButton() {
-    final loc = AppLocalizations.of(context)!;
-    return SizedBox(
-      height: 56,
-      child: ElevatedButton(
-        onPressed: _isLoading ? null : _saveProduct,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: WhizzColors.secondary,
-          foregroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(GoldenRatio.spacing12),
-          ),
-          elevation: 2,
-        ),
-        child: _isLoading
-            ? AdaptiveLoadingIndicator(
-                color: Colors.white,
-                size: 24,
-              )
-            : Text(
-                loc.saveChanges,
-                style: TypographySystem.bodyLarge.copyWith(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-      ),
+    if (confirmed != true || !mounted || widget.business.id != branch) return;
+    final success = await ref
+        .read(productProviderRiverpod.notifier)
+        .deleteProduct(product.id);
+    if (!mounted || widget.business.id != branch) return;
+    final error =
+        ref.read(productProviderRiverpod).error?.message ?? loc.unknownError;
+    showAdaptiveSnackBar(
+      context: context,
+      message: success
+          ? loc.productDeletedSuccessfully
+          : loc.failedToDeleteProduct(error),
+      type: success ? AdaptiveSnackBarType.success : AdaptiveSnackBarType.error,
     );
   }
 }

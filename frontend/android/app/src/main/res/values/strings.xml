@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Hadhir Business</string>
+    <string name="app_name">تطبيق التاجر</string>
     
     <!-- Firebase Cloud Messaging -->
     <string name="default_notification_channel_id">hadhir_business_notifications</string>
