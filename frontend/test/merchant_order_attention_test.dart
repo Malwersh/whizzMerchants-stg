@@ -63,6 +63,16 @@ void main() {
             child: const Scaffold(body: Text('orders')))));
     await tester.pump();
     expect(loads, 1);
+    MerchantOrderAlerts.receive({
+      'businessId': 'cancellationBranch',
+      'orderId': 'completedCancellation',
+      'action': 'order_cancellation_confirmed',
+      'cancellationState': 'CANCELLED',
+      'eventId': 'cancelled:v1',
+    });
+    await tester.pumpAndSettle();
+    expect(loads, 2);
+    expect(find.byType(SnackBar), findsNothing);
     final event = {
       'businessId': 'cancellationBranch',
       'orderId': 'cancel434',
@@ -72,15 +82,15 @@ void main() {
     };
     MerchantOrderAlerts.receive({...event, 'businessId': 'foreign'});
     await tester.pump();
-    expect(loads, 1);
+    expect(loads, 2);
     MerchantOrderAlerts.receive(event);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(loads, 2);
+    expect(loads, 3);
     expect(find.textContaining('بانتظار المراجعة'), findsOneWidget);
     MerchantOrderAlerts.receive(event);
     await tester.pump(const Duration(seconds: 31));
-    expect(loads, 2);
+    expect(loads, 3);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }
