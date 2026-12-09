@@ -60,12 +60,12 @@ class OrderItem {
       quantity: json['quantity'] ?? 1,
       notes: json['notes'] ?? json['specialInstructions'],
       modifiers: [
+        ...(json['optionSummary'] as List? ?? []).whereType<String>(),
         ...(json['modifiers'] as List? ?? [])
             .whereType<Map>()
             .map((m) => m['name']?.toString() ?? '')
             .where((s) => s.isNotEmpty),
-        ...(json['optionSummary'] as List? ?? []).whereType<String>(),
-      ],
+      ].where((label) => label.trim().isNotEmpty).toSet().toList(),
     );
   }
 

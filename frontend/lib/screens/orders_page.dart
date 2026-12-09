@@ -1,3 +1,4 @@
+import '../utils/product_numbers.dart';
 import '../widgets/merchant_order_board.dart';
 import 'merchant_cancellation_screen.dart';
 import 'customer_cancellation_screen.dart';
@@ -1934,7 +1935,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       selected: selected,
       trailing: count == 0
           ? null
-          : Text(count > 99 ? '99+' : '$count',
+          : Text(count > 99 ? '٩٩+' : arabicProductDigits('$count'),
               style: AppTypography.labelSmall),
       onTap: () async {
         setState(() => _selectedFilter = value);
