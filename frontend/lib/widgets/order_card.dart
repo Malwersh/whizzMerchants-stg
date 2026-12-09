@@ -814,8 +814,8 @@ class OrderCard extends ConsumerWidget {
                         fontSize: 16,
                         fontWeight: FontWeight.w700,
                       )),
-                  if (item.modifiers.isNotEmpty)
-                    Text(item.modifiers.join('، '),
+                  for (final modifier in item.modifiers)
+                    Text(modifier,
                         style: TextStyle(color: WhizzColors.onSurfaceVariant)),
                   if (item.notes?.trim().isNotEmpty == true)
                     Text('ملاحظة: ${item.notes!.trim()}',

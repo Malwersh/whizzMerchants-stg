@@ -263,7 +263,7 @@ class _MerchantCancellationScreenState
                 if (_done || _uncertain) ...[
                   Text(
                       _done
-                          ? 'أكد الخادم إلغاء الطلب وسجّل السبب وحالة التجهيز.'
+                          ? 'تم إلغاء الطلب. حُفظ سبب الإلغاء وحالة التجهيز.'
                           : 'لم تتأكد النتيجة. ارجع للطلبات للتحقق من حالة الطلب قبل إعادة المحاولة.',
                       style: _heading),
                   const SizedBox(height: 12),

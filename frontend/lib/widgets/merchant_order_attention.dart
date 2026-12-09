@@ -45,9 +45,11 @@ class _MerchantOrderAttentionState extends State<MerchantOrderAttention>
               CommercialNoticeNavigation.navigatorKey.currentContext;
           if (context != null)
             ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-              content: Text(d['cancellationState'] == 'REQUESTED'
-                  ? 'طلب الزبون إلغاء الطلب • بانتظار المراجعة'
-                  : 'تم تحديث قرار إلغاء الطلب'),
+              content: Text(switch (d['cancellationState']) {
+                'REQUESTED' => 'طلب الزبون إلغاء الطلب • بانتظار المراجعة',
+                'CANCELLED' => 'تم إلغاء الطلب',
+                _ => 'تم تحديث حالة الإلغاء',
+              }),
               action: SnackBarAction(
                   label: 'عرض الطلب',
                   onPressed: () => widget.open(d['orderId'].toString())),
