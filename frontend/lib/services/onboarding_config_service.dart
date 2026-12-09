@@ -34,6 +34,16 @@ class OnboardingConfig {
   late final String configVersion, termsVersion, termsTextAr;
   late final int version;
   late final List<Map<String, dynamic>> types;
+
+  bool requiresField(String? typeId, String fieldId) {
+    for (final type in types) {
+      if (type['id'] != typeId) continue;
+      return (type['fields'] as List).whereType<Map>().any(
+            (field) => field['id'] == fieldId && field['required'] == true,
+          );
+    }
+    return false;
+  }
 }
 
 class OnboardingConfigService {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'dart:math' as math;
 import '../core/design_system/design_system.dart';
+import '../l10n/app_localizations.dart';
 
 /// Unique Splash Screen for Whizz Merchant App
 /// Features animated yellow accents and modern design
@@ -298,7 +299,8 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  'Business',
+                  AppLocalizations.of(context)?.merchantAppName ??
+                      'تطبيق التاجر',
                   style: AppTypography.bodyMedium.copyWith(
                     color: Colors.white, // ✅ الأصفر (Primary)
                     fontWeight: FontWeight.w500,

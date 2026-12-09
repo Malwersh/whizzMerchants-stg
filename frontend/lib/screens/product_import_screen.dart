@@ -1,3 +1,4 @@
+import '../widgets/product_sheet.dart';
 import '../widgets/product_operations_theme.dart';
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
@@ -340,49 +341,48 @@ class _ProductImportScreenState extends State<ProductImportScreen> {
           subtitle: const Text(
               'اختر عمود الاسم والسعر، والقسم أو قسمًا افتراضيًا. يمكنك تجاهل الأعمدة الأخرى.'),
           children: [
-            ...productImportFields.entries.map((field) => Padding(
+            for (final field in productImportFields.entries)
+              Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
-                child: DropdownButtonFormField<String>(
-                    key: ValueKey('${field.key}:${mapping[field.key]}'),
-                    initialValue: mapping[field.key],
-                    isExpanded: true,
-                    decoration: InputDecoration(
-                        labelText: field.value,
-                        border: const OutlineInputBorder()),
-                    items: [
-                      const DropdownMenuItem<String>(
-                          value: null, child: Text('تجاهل / غير موجود')),
-                      ...sourceHeaders.toSet().map(
-                          (h) => DropdownMenuItem(value: h, child: Text(h)))
-                    ],
-                    onChanged: busy
-                        ? null
-                        : (v) => setState(() {
-                              if (v == null) {
-                                mapping.remove(field.key);
-                              } else {
-                                mapping.removeWhere((k, value) => value == v);
-                                mapping[field.key] = v;
-                              }
-                              job = null;
-                            })))),
-            DropdownButtonFormField<String>(
-                initialValue: defaultCategoryId,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                    labelText: 'قسم افتراضي للصفوف بدون قسم',
-                    border: OutlineInputBorder()),
-                items: categories
-                    .map((c) => DropdownMenuItem(
-                        value: (c['categoryId'] ?? c['id']).toString(),
-                        child: Text((c['categoryName'] ??
-                                c['name_ar'] ??
-                                c['name'] ??
-                                '')
-                            .toString())))
-                    .toList(),
-                onChanged:
-                    busy ? null : (v) => setState(() => defaultCategoryId = v)),
+                child: ProductSheetField(
+                  label: field.value,
+                  value: mapping[field.key] ?? '',
+                  options: {
+                    '': 'تجاهل / غير موجود',
+                    for (final header in sourceHeaders) header: header,
+                  },
+                  onChanged: busy
+                      ? null
+                      : (value) => setState(() {
+                            if (value.isEmpty) {
+                              mapping.remove(field.key);
+                            } else {
+                              mapping.removeWhere(
+                                  (_, assigned) => assigned == value);
+                              mapping[field.key] = value;
+                            }
+                            job = null;
+                          }),
+                ),
+              ),
+            ProductSheetField(
+              label: 'قسم افتراضي للصفوف بدون قسم',
+              value: defaultCategoryId ?? '',
+              options: {
+                '': 'بدون قسم افتراضي',
+                for (final c in categories)
+                  if (c['categoryId'] != null || c['id'] != null)
+                    (c['categoryId'] ?? c['id']).toString():
+                        (c['categoryName'] ?? c['name_ar'] ?? c['name'] ?? '')
+                            .toString(),
+              },
+              onChanged: busy
+                  ? null
+                  : (value) => setState(() {
+                        defaultCategoryId = value.isEmpty ? null : value;
+                        job = null;
+                      }),
+            ),
           ]);
 
   String get templateCategory =>

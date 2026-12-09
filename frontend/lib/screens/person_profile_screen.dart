@@ -12,7 +12,14 @@ import '../services/person_onboarding_service.dart';
 class PersonProfileScreen extends StatefulWidget {
   final PersonOnboardingService? service;
   final String? businessId;
-  const PersonProfileScreen({super.key, this.service, this.businessId});
+  final VoidCallback? onBranchPhoneChanged;
+
+  const PersonProfileScreen({
+    super.key,
+    this.service,
+    this.businessId,
+    this.onBranchPhoneChanged,
+  });
   @override
   State<PersonProfileScreen> createState() => _PersonProfileScreenState();
 }
@@ -175,6 +182,7 @@ class _PersonProfileScreenState extends State<PersonProfileScreen> {
                 ? 'حُفظ هاتف الفرع بعد إثبات الرقم.'
                 : 'حُفظ هاتف الدخول الجديد. استخدمه في تسجيل الدخول القادم.';
           });
+          if (branch) widget.onBranchPhoneChanged?.call();
         } else {
           setState(() {
             challenge = Map<String, dynamic>.from(r['challenge']);

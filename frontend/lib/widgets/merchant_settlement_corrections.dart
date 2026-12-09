@@ -143,6 +143,11 @@ class _CorrectionsState extends State<MerchantSettlementCorrections> {
   @override
   Widget build(BuildContext context) => Card(
         margin: const EdgeInsets.only(top: 16),
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: const BorderSide(color: Color(0xffe2e8f2)),
+        ),
         child: ExpansionTile(
           key: PageStorageKey('settlement-corrections-${widget.businessId}'),
           title: const Text('تصحيحات التسويات',

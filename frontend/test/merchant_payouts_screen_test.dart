@@ -7,6 +7,7 @@ class PayoutApi extends PersonOnboardingService {
   final calls = <Map<String, dynamic>>[];
   bool requested = false, loseFirst = false, offCycle = false;
   String? payoutState;
+  bool failStatements = false;
   final amount = {
     'currency': 'IQD',
     'moneySchemaVersion': 1,
@@ -81,6 +82,7 @@ class PayoutApi extends PersonOnboardingService {
       };
     }
     if (path.contains('view=payout-statements')) {
+      if (failStatements) throw StateError('statement read failed');
       return {
         'items': [
           {
@@ -169,15 +171,35 @@ Future<void> reveal(WidgetTester t, Finder target) async {
 
 void main() {
   testWidgets(
+      'statement read failure does not hide payouts or claim an empty list',
+      (tester) async {
+    final api = PayoutApi()
+      ..failStatements = true
+      ..payoutState = 'UNDER_REVIEW';
+    await open(tester, api);
+    await tester.tap(find.text('الكشوف'));
+    await tester.pumpAndSettle();
+    expect(find.text('تعذّر تحميل الكشوف.'), findsOneWidget);
+    expect(find.text('لا توجد كشوف محفوظة حتى الآن.'), findsNothing);
+    await tester.tap(find.text('طلبات الصرف'));
+    await tester.pumpAndSettle();
+    expect(find.text('بانتظار مراجعة الإدارة'), findsOneWidget);
+    await tester.tap(find.text('الانتقال إلى الكشوف'));
+    await tester.pumpAndSettle();
+    expect(find.text('تعذّر تحميل الكشوف.'), findsOneWidget);
+    expect(api.calls, isEmpty);
+  });
+
+  testWidgets(
       'separate sections keep long statements lazy and load the next server page without requesting money',
       (t) async {
     final api = ManyStatementsApi();
     await open(t, api);
-    expect(find.text('حساب المطعم ومستحقاته'), findsOneWidget);
+    expect(find.text('ملخص الفترة المختارة'), findsOneWidget);
     expect(find.text('طلب صرف المستحقات'), findsNothing);
     await t.tap(find.text('الكشوف'));
     await t.pumpAndSettle();
-    expect(find.text('حساب المطعم ومستحقاته'), findsNothing);
+    expect(find.text('ملخص الفترة المختارة'), findsNothing);
     expect(find.text('طلب صرف المستحقات').evaluate().length, lessThan(10));
     expect(find.textContaining('MSB:page-'), findsNothing);
     await t.scrollUntilVisible(find.text('تحميل كشوف إضافية'), 500,

@@ -7,6 +7,10 @@ import 'package:whizz_merchants/services/onboarding_config_service.dart';
 import 'package:whizz_merchants/services/person_onboarding_service.dart';
 
 class _Config extends OnboardingConfigService {
+  _Config({this.certificateRequired = false});
+
+  final bool certificateRequired;
+
   @override
   Future<OnboardingConfig> load({String? regionId}) async =>
       OnboardingConfig.fromJson({
@@ -20,16 +24,25 @@ class _Config extends OnboardingConfigService {
             'labelAr': 'مطعم',
             'labelEn': 'Restaurant',
             'model': 'FOOD',
-            'fields': [],
+            'fields': [
+              {
+                'id': 'registrationCertificateAssetId',
+                'required': certificateRequired,
+              },
+            ],
           },
         ],
       });
 }
 
 class _DraftService extends PersonOnboardingService {
-  _DraftService(
-      {this.terms = 'اتفاقية الشراكة للتجربة', this.requiresUpdate = false});
+  _DraftService({
+    this.terms = 'اتفاقية الشراكة للتجربة',
+    this.requiresUpdate = false,
+    this.submitFailure,
+  });
 
+  final BranchDraftFailure? submitFailure;
   final String terms;
   final bool requiresUpdate;
   Map<String, dynamic>? rebased;
@@ -76,6 +89,7 @@ class _DraftService extends PersonOnboardingService {
     }
     if (path == 'branch-drafts/submit') {
       submitted = body;
+      if (submitFailure case final failure?) throw failure;
       return {};
     }
     return {
@@ -122,12 +136,13 @@ void main() {
     WidgetTester tester,
     _DraftService service, {
     Map<String, dynamic>? draft,
+    bool certificateRequired = false,
   }) async {
     tester.view.physicalSize = const Size(390, 840);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final config = _Config();
+    final config = _Config(certificateRequired: certificateRequired);
     addTearDown(config.close);
     await tester.pumpWidget(MaterialApp(
       home: MerchantBranchDraftScreen(
@@ -272,6 +287,8 @@ void main() {
     await tester.tap(confirm);
     await tester.pumpAndSettle();
     expect(service.submitted?['agreementVersion'], 'agreement-1');
+    expect(service.saved, containsPair('registrationCertificateAssetId', null));
+    expect(service.saved, containsPair('businessPhotoAssetId', null));
     expect(tester.takeException(), isNull);
   });
 
@@ -320,6 +337,58 @@ void main() {
       'baseVersion': 3,
       'agreementVersion': 'agreement-2',
     });
+  });
+
+  testWidgets('required certificate is labeled and blocks only submission',
+      (tester) async {
+    final service = _DraftService();
+    await open(tester, service,
+        draft: _readyDraft(), certificateRequired: true);
+    final scrollable = find.byType(Scrollable).first;
+    await tester.scrollUntilVisible(find.text('شهادة التسجيل (مطلوبة)'), 180,
+        scrollable: scrollable);
+    await tester.pumpAndSettle();
+    expect(find.text('شهادة التسجيل (مطلوبة)'), findsOneWidget);
+    expect(find.text('صورة النشاط (اختياري)'), findsOneWidget);
+
+    final submit = find.widgetWithText(
+        FilledButton, 'متابعة إلى الاتفاقية وتقديم للمراجعة');
+    await tester.scrollUntilVisible(submit, 180, scrollable: scrollable);
+    await tester.tap(submit);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.textContaining('أرفق شهادة التسجيل المطلوبة'), findsOneWidget);
+    expect(service.saved, isNotNull);
+    expect(service.submitted, isNull);
+    expect(find.text('اتفاقية الشراكة'), findsNothing);
+  });
+
+  testWidgets('submission errors explain the problem in a bottom sheet',
+      (tester) async {
+    const message = 'موقع الدبوس خارج المنطقة المختارة.';
+    final service =
+        _DraftService(submitFailure: const BranchDraftFailure(message));
+    await open(tester, service, draft: _readyDraft());
+
+    final submit = find.widgetWithText(
+        FilledButton, 'متابعة إلى الاتفاقية وتقديم للمراجعة');
+    await tester.ensureVisible(submit);
+    await tester.pumpAndSettle();
+    await tester.tap(submit);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester
+        .tap(find.widgetWithText(FilledButton, 'أوافق وأقدّم للمراجعة'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.text(message), findsOneWidget);
+    await tester.tap(find.text('العودة إلى النموذج'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MerchantBranchDraftScreen), findsOneWidget);
+    expect(find.byType(BottomSheet), findsNothing);
   });
 
   testWidgets('an unconfigured iOS map can be closed without creating a map',

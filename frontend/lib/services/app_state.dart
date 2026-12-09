@@ -39,8 +39,11 @@ class AppState with ChangeNotifier {
 
   Future<void> syncOnlineStatusFromDatabase(String id) =>
       initializeOnlineStatusFromDatabase(id);
-  void updateOnlineStatus(bool value) {
-    if (_branch == null) return;
+  void updateOnlineStatus(bool value, {String? businessId}) {
+    if (_branch == null ||
+        (businessId != null && (businessId != _branch || _isToggling))) {
+      return;
+    }
     _isOnline = value;
     _known = true;
     notifyListeners();

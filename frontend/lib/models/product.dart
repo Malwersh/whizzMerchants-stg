@@ -183,6 +183,7 @@ class Product {
 class ProductCategory {
   final String id;
   final String name;
+  final String? businessId;
   final String description;
   final String? iconUrl;
   final String businessType;
@@ -194,6 +195,7 @@ class ProductCategory {
   ProductCategory({
     required this.id,
     required this.name,
+    this.businessId,
     this.description = '',
     this.iconUrl,
     this.businessType = '',
@@ -212,6 +214,7 @@ class ProductCategory {
           json['categoryNameEn'] ??
           json['category_name'] ??
           '',
+      businessId: json['businessId'] ?? json['business_id'],
       description: json['description'] ?? '',
       iconUrl: json['iconUrl'] ?? json['icon_url'],
       businessType: json['businessType'] ?? json['business_type'] ?? '',
@@ -230,6 +233,7 @@ class ProductCategory {
     return {
       'id': id,
       'name': name,
+      if (businessId != null) 'businessId': businessId,
       'description': description,
       'iconUrl': iconUrl,
       'sortOrder': sortOrder,
@@ -252,6 +256,7 @@ class ProductCategory {
     return ProductCategory(
       id: id ?? this.id,
       name: name ?? this.name,
+      businessId: businessId,
       description: description ?? this.description,
       iconUrl: iconUrl ?? this.iconUrl,
       sortOrder: sortOrder ?? this.sortOrder,

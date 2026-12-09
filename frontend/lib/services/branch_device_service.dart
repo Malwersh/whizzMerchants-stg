@@ -1,3 +1,4 @@
+import 'merchant_order_tabs.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../config/app_config.dart';
@@ -40,7 +41,8 @@ class BranchDeviceException implements Exception {
         'DISPATCH_ORDER_UNAVAILABLE': 'تعذّر بدء البحث عن سائق لهذا الطلب.',
         'ORDER_LIST_UNAVAILABLE': 'تعذر تحميل طلبات الفرع. أعد المحاولة.',
         'INVALID_WORKING_HOURS': 'تحقق من أوقات الفتح والإغلاق لكل يوم.',
-        'WORKING_HOURS_CHANGED': 'تغيّرت ساعات العمل. حدّث الأسبوع ثم أعد التعديل.',
+        'WORKING_HOURS_CHANGED':
+            'تغيّرت ساعات العمل. حدّث الأسبوع ثم أعد التعديل.',
         'PAYOUT_PERMISSION_REQUIRED': 'ليس لديك تفويض بهذا الإجراء المالي.',
         'PAYOUT_EXPLICIT_STAFF_GRANT_REQUIRED':
             'يلزم أن يحدّث المالك منحك المالية الصريحة. لقب المدير وحده لا يمنح صلاحية الصرف.',
@@ -67,10 +69,22 @@ class BranchDeviceService {
       {String? session, Map<String, dynamic>? body, String? method}) async {
     var base = AppConfig.baseUrl;
     if (AppConfig.isProduction) {
-      final isOrderOperation = RegExp(
-        r'^merchant/(orders/[A-Za-z0-9_.:-]{1,150}|order/[A-Za-z0-9_.:-]{1,150}/(confirm|reject|status))$',
-      ).hasMatch(path);
       final requested = Uri.tryParse(path);
+      final isOrderOperation = requested != null &&
+          !requested.hasScheme &&
+          !requested.hasAuthority &&
+          !requested.hasFragment &&
+          RegExp(
+            r'^merchant/(orders/[A-Za-z0-9_.:-]{1,150}|order/[A-Za-z0-9_.:-]{1,150}/(confirm|reject|status))$',
+          ).hasMatch(requested.path) &&
+          (!requested.hasQuery ||
+              (requested.path.startsWith('merchant/orders/') &&
+                  requested.queryParametersAll.entries.every((entry) =>
+                      entry.value.length == 1 &&
+                      (entry.key == 'status'
+                          ? merchantArchiveFilters.contains(entry.value.single)
+                          : entry.key == 'offset' &&
+                              (int.tryParse(entry.value.single) ?? -1) >= 0))));
       final isCatalogOrHours = requested != null &&
           !requested.hasScheme &&
           !requested.hasAuthority &&

@@ -9,6 +9,7 @@ import '../services/person_onboarding_service.dart';
 
 class _UnlockedCommercialAgreementsScreen extends StatefulWidget {
   final String businessId;
+  final bool agreementOnly;
   final String? focusSharingId;
   final String? focusRequestKind;
   final String? businessName;
@@ -17,6 +18,7 @@ class _UnlockedCommercialAgreementsScreen extends StatefulWidget {
   const _UnlockedCommercialAgreementsScreen(
       {
       required this.businessId,
+      required this.agreementOnly,
       this.focusSharingId,
       this.focusRequestKind,
       this.businessName,
@@ -44,7 +46,8 @@ class _AgreementsState extends State<_UnlockedCommercialAgreementsScreen> {
   @override
   void didUpdateWidget(covariant _UnlockedCommercialAgreementsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.businessId != widget.businessId) {
+    if (oldWidget.businessId != widget.businessId ||
+        oldWidget.agreementOnly != widget.agreementOnly) {
       _confirmed.clear();
       _attempts.clear();
       _load();
@@ -61,15 +64,19 @@ class _AgreementsState extends State<_UnlockedCommercialAgreementsScreen> {
       _confirmed.clear();
     });
     try {
-      final data = await _api.call(
-          'commercial-agreements?businessId=${Uri.encodeComponent(widget.businessId)}');
+      final data = await _api.call(commercialAgreementsPath(
+        widget.businessId,
+        agreementOnly: widget.agreementOnly,
+      ));
       if (mounted && epoch == _epoch)
         setState(() {
           _items = data['items'] as List<dynamic>? ?? [];
           _direct = data['can']?['direct'] == true;
         });
     } catch (e) {
-      if (mounted && epoch == _epoch) setState(() => _error = e.toString());
+      if (mounted && epoch == _epoch) {
+        setState(() => _error = 'تعذّر تحميل الاتفاقيات. أعد المحاولة.');
+      }
     } finally {
       if (mounted && epoch == _epoch) setState(() => _busy = false);
     }
@@ -481,14 +488,16 @@ class _AgreementsState extends State<_UnlockedCommercialAgreementsScreen> {
 
 class CommercialAgreementsScreen extends StatelessWidget {
  final String businessId;
+ final bool forSharing;
  final String? focusSharingId,focusRequestKind,businessName;
  final Map<String,String> branchNames;
  final PersonOnboardingService? service;
- const CommercialAgreementsScreen({super.key,required this.businessId,this.focusSharingId,this.focusRequestKind,this.businessName,this.branchNames=const {},this.service});
+ const CommercialAgreementsScreen({super.key,required this.businessId,this.focusSharingId,this.focusRequestKind,this.businessName,this.branchNames=const {},this.service,this.forSharing=false});
  @override
  Widget build(BuildContext context){
-  final child=_UnlockedCommercialAgreementsScreen(businessId:businessId,focusSharingId:focusSharingId,focusRequestKind:focusRequestKind,businessName:businessName,branchNames:branchNames,service:service);
-  return !AppConfig.isProduction && merchantFinancialLockEnabled
+  final agreementOnly = !forSharing && (focusRequestKind == null || focusRequestKind == 'AGREEMENT');
+  final child=_UnlockedCommercialAgreementsScreen(businessId:businessId,agreementOnly:agreementOnly,focusSharingId:focusSharingId,focusRequestKind:focusRequestKind,businessName:businessName,branchNames:branchNames,service:service);
+  return !agreementOnly && !AppConfig.isProduction && merchantFinancialLockEnabled
       ? MerchantFinancialGate(branchId: businessId, child: child)
       : child;
  }

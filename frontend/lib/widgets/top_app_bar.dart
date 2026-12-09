@@ -11,9 +11,10 @@ import '../l10n/app_localizations.dart';
 class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
   final String title;
   final String? businessId;
+  final String? businessPhotoUrl;
+  final bool compact;
   final bool isOnline;
   final Future<void> Function(bool)? onToggleStatus;
-  final VoidCallback? onReturnOrder;
   final Function(int)? onNavigate;
   final bool showToggle;
   final bool isLoading;
@@ -22,9 +23,10 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
     super.key,
     required this.title,
     this.businessId,
+    this.businessPhotoUrl,
+    this.compact = false,
     required this.isOnline,
     required this.onToggleStatus,
-    this.onReturnOrder,
     this.onNavigate,
     this.showToggle = true,
     this.isLoading = false,
@@ -36,141 +38,200 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
     final theme = Theme.of(context);
     final isIOS = theme.platform == TargetPlatform.iOS;
 
-    return AppBar(
-      title: Text(
-        title.isEmpty ? 'Wizz Business' : title,
-        textAlign: TextAlign.center,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          fontSize: 22,
-          fontWeight: FontWeight.w700,
-          color: WhizzColors.secondary,
-        ),
-      ),
-      backgroundColor: Colors.white,
+    final photo = businessPhotoUrl?.trim();
+    const placeholder = CircleAvatar(
+      radius: 19,
+      backgroundColor: WhizzColors.grey100,
       foregroundColor: WhizzColors.secondary,
-      elevation: 0,
-      centerTitle: true,
-      toolbarHeight: 58,
-      automaticallyImplyLeading: false, // Remove back button
-      bottom: PreferredSize(
-        preferredSize: const Size.fromHeight(62),
-        child: Column(children: [
-          if (isLoading) const LinearProgressIndicator(minHeight:2),
-          SizedBox(height:60,child:SingleChildScrollView(scrollDirection:Axis.horizontal,
-            child:Row(mainAxisAlignment:MainAxisAlignment.center,children: [
-        IconButton(
-          tooltip: 'مطاعمي وأنشطتي',
-          icon: const Icon(Icons.storefront_outlined, color: WhizzColors.secondary),
-          onPressed: () => Navigator.of(context).popUntil((route) => route.isFirst),
-        ),
-        if (businessId != null && businessId!.isNotEmpty)
-          IconButton(tooltip:'الإشعارات',icon:const Icon(Icons.notifications_none_rounded,color:WhizzColors.secondary),
-            onPressed:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>MerchantNotificationsScreen(businessId:businessId!)))),
-        if (businessId != null) IconButton(tooltip:'استقبال الطلبات',icon:const Icon(Icons.tune_rounded),onPressed:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>OrderReceptionSettingsPage(businessId:businessId!)))),
-        IconButton(
-            tooltip: 'محافظ المطاعم',
-            icon: const Icon(Icons.account_balance_wallet_outlined,
-                color: WhizzColors.secondary),
-            onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => const MerchantWalletAccountsScreen()))),
-        if (showToggle) ...[
-          // Online/Offline Status Toggle
-          Container(
-            margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(
-                color: theme.colorScheme.primary,
-                width: 2,
+      child: Icon(Icons.storefront_outlined, size: 20),
+    );
+
+    final size = MediaQuery.sizeOf(context);
+    final controls = SizedBox(
+        height: 60,
+        child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              IconButton(
+                tooltip: 'مطاعمي وأنشطتي',
+                icon: const Icon(Icons.storefront_outlined,
+                    color: WhizzColors.secondary),
+                onPressed: () =>
+                    Navigator.of(context).popUntil((route) => route.isFirst),
               ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // Status indicator
+              if (businessId != null && businessId!.isNotEmpty)
+                IconButton(
+                    tooltip: 'الإشعارات',
+                    icon: const Icon(Icons.notifications_none_rounded,
+                        color: WhizzColors.secondary),
+                    onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => MerchantNotificationsScreen(
+                                businessId: businessId!)))),
+              if (businessId != null)
+                IconButton(
+                    tooltip: 'استقبال الطلبات',
+                    icon: const Icon(Icons.tune_rounded),
+                    onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => OrderReceptionSettingsPage(
+                                businessId: businessId!)))),
+              IconButton(
+                  tooltip: 'محافظ المطاعم',
+                  icon: const Icon(Icons.account_balance_wallet_outlined,
+                      color: WhizzColors.secondary),
+                  onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => MerchantWalletAccountsScreen(
+                              preferredBusinessId: businessId)))),
+              if (showToggle) ...[
+                // Online/Offline Status Toggle
                 Container(
-                  width: 12,
-                  height: 12,
+                  margin:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   decoration: BoxDecoration(
-                    color: isOnline
-                        ? theme.colorScheme.primary
-                        : theme.colorScheme.secondary,
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: (isOnline
-                                ? theme.colorScheme.primary
-                                : theme.colorScheme.secondary)
-                            .withValues(alpha: 0.5),
-                        blurRadius: 3,
-                        spreadRadius: 1,
+                    color: Colors.white.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: theme.colorScheme.primary,
+                      width: 2,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Status indicator
+                      Container(
+                        width: 12,
+                        height: 12,
+                        decoration: BoxDecoration(
+                          color: isOnline
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.secondary,
+                          shape: BoxShape.circle,
+                          boxShadow: [
+                            BoxShadow(
+                              color: (isOnline
+                                      ? theme.colorScheme.primary
+                                      : theme.colorScheme.secondary)
+                                  .withValues(alpha: 0.5),
+                              blurRadius: 3,
+                              spreadRadius: 1,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+
+                      // Status text
+                      Text(
+                        isOnline ? loc.online : loc.offline,
+                        style: TextStyle(
+                          color: theme.colorScheme.secondary,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                        ),
+                      ),
+
+                      const SizedBox(width: 10),
+
+                      // Toggle Switch
+                      Transform.scale(
+                        scale: 0.85, // Make switch smaller to fit
+                        child: isIOS
+                            ? CupertinoSwitch(
+                                value: isOnline,
+                                onChanged: onToggleStatus == null
+                                    ? null
+                                    : _handleToggle,
+                                activeTrackColor: theme.colorScheme.primary,
+                                inactiveTrackColor: theme.colorScheme.secondary,
+                              )
+                            : Switch.adaptive(
+                                value: isOnline,
+                                onChanged: onToggleStatus == null
+                                    ? null
+                                    : _handleToggle,
+                                activeColor: theme.colorScheme.primary,
+                                activeTrackColor: theme.colorScheme.secondary
+                                    .withValues(alpha: 0.5),
+                                inactiveTrackColor: theme.colorScheme.primary
+                                    .withValues(alpha: 0.3),
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                              ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(width: 10),
-
-                // Status text
-                Text(
-                  isOnline ? loc.online : loc.offline,
-                  style: TextStyle(
-                    color: theme.colorScheme.secondary,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 14,
-                  ),
-                ),
-
-                const SizedBox(width: 10),
-
-                // Toggle Switch
-                Transform.scale(
-                  scale: 0.85, // Make switch smaller to fit
-                  child: isIOS
-                      ? CupertinoSwitch(
-                          value: isOnline,
-                          onChanged:
-                              onToggleStatus == null ? null : _handleToggle,
-                          activeTrackColor: theme.colorScheme.primary,
-                          inactiveTrackColor: theme.colorScheme.secondary,
-                        )
-                      : Switch.adaptive(
-                          value: isOnline,
-                          onChanged:
-                              onToggleStatus == null ? null : _handleToggle,
-                          activeColor: theme.colorScheme.primary,
-                          activeTrackColor: theme.colorScheme.secondary
-                              .withValues(alpha: 0.5),
-                          inactiveTrackColor:
-                              theme.colorScheme.primary.withValues(alpha: 0.3),
-                          materialTapTargetSize:
-                              MaterialTapTargetSize.shrinkWrap,
-                        ),
-                ),
               ],
+            ])));
+
+    return AppBar(
+      title: Row(
+        textDirection: TextDirection.rtl,
+        children: [
+          if (photo != null && photo.isNotEmpty)
+            ClipOval(
+              child: Image.network(
+                photo,
+                width: 38,
+                height: 38,
+                fit: BoxFit.cover,
+                excludeFromSemantics: true,
+                frameBuilder: (context, child, frame, synchronous) =>
+                    frame == null && !synchronous ? placeholder : child,
+                errorBuilder: (context, error, stackTrace) => placeholder,
+              ),
+            )
+          else
+            placeholder,
+          const SizedBox(width: 10),
+          Flexible(
+            child: Text(
+              title.isEmpty ? 'Wizz Business' : title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w700,
+                color: WhizzColors.secondary,
+              ),
             ),
           ),
         ],
-
-        // Menu button for return order (if needed)
-        if (onReturnOrder != null)
-          IconButton(
-            onPressed: () => _showQuickMenu(context),
-            icon: Icon(
-              Icons.more_vert,
-              color: WhizzColors.secondary,
-              size: 24,
-            ),
-            tooltip: loc.menu,
-          ),
-      ]))),
-        ]),
       ),
+      backgroundColor: Colors.white,
+      foregroundColor: WhizzColors.secondary,
+      elevation: 0,
+      toolbarHeight: 58,
+      automaticallyImplyLeading: false, // Remove back button
+      actions: compact
+          ? [
+              SizedBox(
+                  width: (size.width * 0.62).clamp(0.0, 500.0).toDouble(),
+                  child: controls)
+            ]
+          : null,
+      bottom: compact
+          ? (isLoading
+              ? const PreferredSize(
+                  preferredSize: Size.fromHeight(2),
+                  child: LinearProgressIndicator(minHeight: 2),
+                )
+              : null)
+          : PreferredSize(
+              preferredSize: const Size.fromHeight(62),
+              child: Column(children: [
+                if (isLoading) const LinearProgressIndicator(minHeight: 2),
+                controls,
+              ]),
+            ),
     );
   }
 
@@ -185,36 +246,6 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
     }
   }
 
-  void _showQuickMenu(BuildContext context) {
-    if (onReturnOrder == null) return;
-
-    final loc = AppLocalizations.of(context)!;
-    showModalBottomSheet(
-      context: context,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (context) => Container(
-        padding: const EdgeInsets.symmetric(vertical: 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading:
-                  Icon(Icons.assignment_return, color: WhizzColors.primary),
-              title: Text(loc.returnOrder),
-              onTap: () {
-                Navigator.pop(context);
-                onReturnOrder!();
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   @override
-  Size get preferredSize =>
-      const Size.fromHeight(120);
+  Size get preferredSize => Size.fromHeight(compact ? 60 : 120);
 }

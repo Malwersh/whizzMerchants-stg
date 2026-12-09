@@ -59,6 +59,15 @@ class AppConfig {
           : 'https://x066k4dftk.execute-api.us-east-1.amazonaws.com/staging',
     );
   }
+  static const merchantInboxUrl = String.fromEnvironment(
+    'MERCHANT_INBOX_URL',
+    defaultValue: environment == 'production'
+        ? 'https://h1lbh1nw3f.execute-api.us-east-1.amazonaws.com/production/merchant-notifications'
+        : environment == 'staging'
+            ? 'https://ffthj4ws9e.execute-api.us-east-1.amazonaws.com/staging/merchant-notifications'
+            : '',
+  );
+
   static String get pushDeviceRegistryBaseUrl => isProduction
       ? productionPushBase
       : pushNotificationsUrl;
