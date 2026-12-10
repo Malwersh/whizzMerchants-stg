@@ -31,7 +31,11 @@ class OrderPrintEntry extends StatelessWidget {
                       color: const Color(0xFF00296B)),
                   label: Text(
                       attention ? 'الطباعة تحتاج مراجعة' : 'الوصولات والطباعة',
-                      style: const TextStyle(color: Color(0xFF00296B))),
+                      style: const TextStyle(
+                        color: Color(0xFF00296B),
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      )),
                   onPressed: () => Navigator.push(
                       context,
                       MaterialPageRoute(

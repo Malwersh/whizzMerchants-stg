@@ -1,3 +1,7 @@
+import 'orders_page.dart';
+import '../services/secure_token_storage.dart';
+import '../services/merchant_order_notice_target.dart';
+import 'package:jwt_decoder/jwt_decoder.dart';
 import '../config/app_config.dart';
 import '../core/design_system/design_system.dart';
 import 'ownership_transfer_screen.dart';
@@ -34,6 +38,7 @@ class _MerchantBusinessesScreenState
   List<Map<String, dynamic>>? _businesses;
   String? _error, _draftError;
   bool _opening = false;
+  bool _checkingOrderNotice = false;
   bool _checkedRestoredBranch = false;
   int _businessLoadEpoch = 0;
   List<Map<String, dynamic>> _drafts = [];
@@ -42,6 +47,7 @@ class _MerchantBusinessesScreenState
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     CommercialNoticeNavigation.ownershipChanges.addListener(_loadBusinesses);
+    MerchantOrderNoticeTarget.pending.addListener(_openOrderNotice);
     _load();
   }
 
@@ -49,6 +55,7 @@ class _MerchantBusinessesScreenState
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     CommercialNoticeNavigation.ownershipChanges.removeListener(_loadBusinesses);
+    MerchantOrderNoticeTarget.pending.removeListener(_openOrderNotice);
     CommercialNoticeNavigation.ownerReady = false;
     super.dispose();
   }
@@ -76,11 +83,67 @@ class _MerchantBusinessesScreenState
         if (!mounted || epoch != _businessLoadEpoch) return;
         CommercialNoticeNavigation.ownerReady = true;
         CommercialNoticeNavigation.tryOpen();
-        _restoreLastBranch(rows, selection);
+        if (MerchantOrderNoticeTarget.pending.value != null) {
+          _openOrderNotice();
+        } else {
+          _restoreLastBranch(rows, selection);
+        }
       });
     } catch (_) {
       if (mounted && epoch == _businessLoadEpoch) {
         setState(() => _error = 'تعذر تحميل أنشطتك. أعد المحاولة.');
+      }
+    }
+  }
+
+  Future<void> _openOrderNotice() async {
+    final target = MerchantOrderNoticeTarget.pending.value;
+    if (target == null ||
+        !mounted ||
+        !CommercialNoticeNavigation.ownerReady ||
+        _checkingOrderNotice) return;
+    _checkingOrderNotice = true;
+    try {
+      final token = await SecureTokenStorage.getAccessToken();
+      if (token == null || JwtDecoder.isExpired(token)) return;
+      final subject = JwtDecoder.decode(token)['sub'];
+      if (subject is! String) return;
+      if (!target.allowsOwner(subject)) {
+        target.consume();
+        return;
+      }
+      final branches = await ApiService().getUserBusinesses();
+      final current = await SecureTokenStorage.getAccessToken();
+      if (!mounted ||
+          current == null ||
+          JwtDecoder.isExpired(current) ||
+          JwtDecoder.decode(current)['sub'] != subject ||
+          !identical(MerchantOrderNoticeTarget.pending.value, target)) return;
+      target.consume();
+      final ownsBranch = branches.any((branch) =>
+          branch['businessId'] == target.businessId &&
+          branch['deletionRequestId'] == null &&
+          const ['approved', 'active']
+              .contains(branch['status']?.toString().toLowerCase()));
+      if (ownsBranch) {
+        Navigator.of(context).push<void>(MaterialPageRoute(
+            builder: (_) => Scaffold(
+                appBar: AppBar(title: const Text('تفاصيل الطلب')),
+                body: OrdersPage(
+                    businessId: target.businessId,
+                    focusOrderId: target.orderId))));
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('هذا الفرع غير متاح لحسابك الحالي.')),
+        );
+      }
+    } catch (_) {
+      // Keep the destination so the next resume or successful reload can retry.
+    } finally {
+      _checkingOrderNotice = false;
+      final pending = MerchantOrderNoticeTarget.pending.value;
+      if (pending != null && !identical(pending, target)) {
+        _openOrderNotice();
       }
     }
   }

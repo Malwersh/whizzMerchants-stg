@@ -1,9 +1,10 @@
-const {merchantLifecycleClient,merchantHandler}=require('../shared/merchant-lifecycle');
+const {merchantLifecycleClient,merchantHandler,merchantRequestContext}=require('../shared/merchant-lifecycle');
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
 const { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand, QueryCommand, ScanCommand, BatchGetCommand } = require('@aws-sdk/lib-dynamodb');
 const { SNSClient, PublishCommand, CreatePlatformEndpointCommand } = require('@aws-sdk/client-sns');
 const { ApiGatewayManagementApiClient, PostToConnectionCommand } = require('@aws-sdk/client-apigatewaymanagementapi');
 
+const { parseAnalyticsPeriod, readMerchantAnalytics } = require('./merchant-analytics.cjs');
 const { sendMerchantOrderPush } = require('./central_push_service');
 const { triggerDriverAssignment } = require('./central-platform-integration');
 const { forwardAcceptedOrder } = require('./pos_forwarding_service');
@@ -144,6 +145,28 @@ exports.handler = async (event) => {
     try {
         // Route based on endpoint (updated for new path structure)
         if (httpMethod === 'GET' && path.includes('/merchant/orders/') && pathParameters?.businessId) {
+            if (event.queryStringParameters?.view === 'analytics') {
+                const actor = merchantRequestContext.getStore();
+                if (!actor?.sub || actor.deviceId || actor.businessId !== pathParameters.businessId) {
+                    return createResponse(403, { success: false, code: 'OWNER_REQUIRED' });
+                }
+                const period = parseAnalyticsPeriod(event.queryStringParameters);
+                if (!period) return createResponse(400, { success: false, code: 'INVALID_ANALYTICS_PERIOD' });
+                try {
+                    const analytics = await readMerchantAnalytics({
+                        query: input => lifecycleRawDb.send(new QueryCommand(input)),
+                        ordersTable: ORDERS_TABLE,
+                        favoritesTable: process.env.CUSTOMER_FAVORITES_TABLE || 'WizzUser_favorites_staging',
+                        businessId: actor.businessId,
+                        period,
+                        indexByStore: true,
+                    });
+                    return createResponse(200, { success: true, analytics });
+                } catch (error) {
+                    console.error('Merchant analytics failed', { name: error.name });
+                    return createResponse(503, { success: false, code: 'ANALYTICS_UNAVAILABLE' });
+                }
+            }
             return await handleGetOrdersForBusiness(pathParameters.businessId, event.queryStringParameters);
         }
 
