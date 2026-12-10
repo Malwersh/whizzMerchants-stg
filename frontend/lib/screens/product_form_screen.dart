@@ -20,12 +20,40 @@ import '../widgets/branch_options_editor.dart';
 import '../widgets/product_operations_theme.dart';
 import 'product_inventory_screen.dart';
 
+/// Adapter allowing branch staff accounts to use the exact same ProductFormScreen
+/// UI as owners while routing category/create/update calls through staff permissions.
+class StaffProductDelegate {
+  final Future<List<ProductCategory>> Function() loadCategories;
+  final Future<Map<String, dynamic>> Function(Product product, String requestId)
+      createProduct;
+  final Future<Map<String, dynamic>> Function(
+      Product original, Product updated, String requestId) updateProduct;
+  final bool canEditInfo;
+  final bool canEditPrice;
+  final bool canEditAvailability;
+
+  const StaffProductDelegate({
+    required this.loadCategories,
+    required this.createProduct,
+    required this.updateProduct,
+    this.canEditInfo = true,
+    this.canEditPrice = true,
+    this.canEditAvailability = true,
+  });
+}
+
 /// One editor for both entry points. Existing images/options remain untouched
 /// unless explicitly replaced.
 class ProductFormScreen extends ConsumerStatefulWidget {
   final Product? product;
   final String? businessId;
-  const ProductFormScreen({super.key, this.product, this.businessId});
+  final StaffProductDelegate? staffDelegate;
+  const ProductFormScreen({
+    super.key,
+    this.product,
+    this.businessId,
+    this.staffDelegate,
+  });
   @override
   ConsumerState<ProductFormScreen> createState() => _ProductFormScreenState();
 }
@@ -43,6 +71,8 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
   Uint8List? imageBytes;
   bool busy = false, picking = false, creatingCategory = false;
   final List<ProductCategory> _createdCategories = [];
+  List<ProductCategory> _staffCategories = [];
+  bool get _isStaffMode => widget.staffDelegate != null;
   String? _categoryRequestId, _categoryRequestName;
   String? error;
   List<String> cuisineIds = [];
@@ -98,10 +128,16 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
           p?.businessId ??
           ref.read(productProviderRiverpod.notifier).businessId;
       loadTaxonomy();
-      ref.read(productProviderRiverpod.notifier).loadCategories(
-            'restaurant',
-            force: true,
-          );
+      if (_isStaffMode) {
+        widget.staffDelegate!.loadCategories().then((loaded) {
+          if (mounted) setState(() => _staffCategories = loaded);
+        }).catchError((_) {});
+      } else {
+        ref.read(productProviderRiverpod.notifier).loadCategories(
+              'restaurant',
+              force: true,
+            );
+      }
     });
   }
 
@@ -343,7 +379,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
       _metadataTile.expand();
       return;
     }
-    if (!editing && imageBytes == null && imageUrl == null) {
+    if (!editing && !_isStaffMode && imageBytes == null && imageUrl == null) {
       setState(() => error = 'أضف صورة واضحة للمنتج قبل الحفظ.');
       return;
     }
@@ -425,6 +461,21 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
           lastCreatePayload = payload;
           createRequestId = const Uuid().v4();
         }
+      }
+      if (_isStaffMode) {
+        final reqId = createRequestId ?? const Uuid().v4();
+        createRequestId = reqId;
+        final result = editing
+            ? await widget.staffDelegate!.updateProduct(p!, updated, reqId)
+            : await widget.staffDelegate!.createProduct(updated, reqId);
+        if (!mounted) return;
+        final pending = result['publication']?['status'] == 'pending';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(pending
+                ? 'حُفظ التعديل. نشره في قائمة الزبائن ما زال قيد الانتظار.'
+                : 'حُفظ المنتج ونُشر للزبائن.')));
+        Navigator.of(context).pop(true);
+        return;
       }
       final success = editing
           ? await notifier.updateProduct(updated)
@@ -536,7 +587,10 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
   Widget build(BuildContext context) {
     final state = ref.watch(productProviderRiverpod);
     final categories = {
-      for (final c in [...state.categories, ..._createdCategories])
+      for (final c in [
+        if (_isStaffMode) ..._staffCategories else ...state.categories,
+        ..._createdCategories
+      ])
         if (c.isActive || c.id == category) c.id: c
     }.values.toList()
       ..sort((a, b) {

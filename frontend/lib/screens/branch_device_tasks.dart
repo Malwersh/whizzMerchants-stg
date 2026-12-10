@@ -1,8 +1,9 @@
 import 'dart:convert';
-import 'package:uuid/uuid.dart';
 import 'package:flutter/material.dart';
 import '../config/app_config.dart';
+import '../models/product.dart';
 import '../services/branch_device_service.dart';
+import 'product_form_screen.dart';
 
 class BranchDeviceTasks extends StatefulWidget {
   final BranchDeviceService api;
@@ -171,18 +172,100 @@ class _TasksState extends State<BranchDeviceTasks> {
                 : {'status': action});
   }
 
+  StaffProductDelegate _staffProductDelegate({
+    required bool allowInfo,
+    required bool allowPrice,
+    required bool allowAvailability,
+    List<ProductCategory>? preloadedCategories,
+  }) {
+    final session = widget.session;
+    final token = widget.token;
+    final branch = widget.businessId;
+    return StaffProductDelegate(
+      canEditInfo: allowInfo,
+      canEditPrice: allowPrice,
+      canEditAvailability: allowAvailability,
+      loadCategories: () async {
+        if (preloadedCategories != null && preloadedCategories.isNotEmpty) {
+          return preloadedCategories;
+        }
+        final result = await call('categories');
+        return List<Map<String, dynamic>>.from(result['categories'] ?? [])
+            .where((c) => c['isActive'] != false && c['is_active'] != false)
+            .map((c) => ProductCategory(
+                  id: '${c['categoryId'] ?? c['id'] ?? ''}',
+                  name: '${c['categoryName'] ?? c['name_ar'] ?? c['name'] ?? 'قسم'}',
+                  description: '${c['description'] ?? ''}',
+                  businessId: c['businessId']?.toString(),
+                  sortOrder: (c['sortOrder'] as num?)?.toInt() ?? 0,
+                  isActive: true,
+                  createdAt: DateTime.now(),
+                  updatedAt: DateTime.now(),
+                ))
+            .where((c) => c.id.isNotEmpty)
+            .toList();
+      },
+      createProduct: (product, requestId) => call(
+        'products',
+        method: 'POST',
+        body: {
+          'businessId': branch,
+          'name': product.name,
+          'description': product.description,
+          'price': product.price.round(),
+          'categoryId': product.categoryId,
+          'isAvailable': product.isAvailable,
+          if (product.imageUrls.isNotEmpty) 'imageUrls': product.imageUrls,
+          if (product.imageUrls.isNotEmpty) 'imageUrl': product.imageUrls.first,
+          if (product.barcode != null && product.barcode!.isNotEmpty)
+            'barcode': product.barcode,
+          if (product.optionGroups.isNotEmpty)
+            'optionGroups': product.optionGroups,
+          if (product.cuisineIds.isNotEmpty) 'cuisineIds': product.cuisineIds,
+          'requestId': requestId,
+        },
+      ),
+      updateProduct: (original, updated, requestId) {
+        final changes = <String, dynamic>{
+          if (allowInfo && updated.name != original.name) 'name': updated.name,
+          if (allowInfo && updated.description != original.description)
+            'description': updated.description,
+          if (allowInfo &&
+              jsonEncode(updated.cuisineIds) != jsonEncode(original.cuisineIds))
+            'cuisineIds': updated.cuisineIds,
+          if (allowPrice && updated.price.round() != original.price.round())
+            'price': updated.price.round(),
+          if (allowAvailability && updated.isAvailable != original.isAvailable)
+            'isAvailable': updated.isAvailable,
+        };
+        if (changes.isEmpty) return Future.value(<String, dynamic>{});
+        return widget.api.operation(
+          token,
+          'products/${original.id}',
+          session: session,
+          body: {
+            'businessId': branch,
+            ...changes,
+            'requestId': requestId,
+          },
+        );
+      },
+    );
+  }
+
   Future<void> createProduct() async {
     if (!createAllowed) return;
     setState(() {
       busy = true;
       error = null;
     });
-    List<Map<String, dynamic>> categories;
+    List<ProductCategory> categories;
     try {
-      final result = await call('categories');
-      categories = List<Map<String, dynamic>>.from(result['categories'] ?? [])
-          .where((c) => c['isActive'] != false && c['is_active'] != false)
-          .toList();
+      categories = await _staffProductDelegate(
+        allowInfo: true,
+        allowPrice: true,
+        allowAvailability: true,
+      ).loadCategories();
     } catch (e) {
       if (mounted)
         setState(() {
@@ -197,131 +280,21 @@ class _TasksState extends State<BranchDeviceTasks> {
       setState(() => error = 'لا توجد أقسام متاحة لإضافة المنتج.');
       return;
     }
-    final name = TextEditingController(text: createDraft?['name'] ?? ''),
-        description =
-            TextEditingController(text: createDraft?['description'] ?? ''),
-        price = TextEditingController(
-            text: createDraft?['price']?.toString() ?? '');
-    String? categoryId = createDraft?['categoryId'];
-    if (!categories.any((c) => c['categoryId'] == categoryId))
-      categoryId = null;
-    bool available = createDraft?['isAvailable'] != false, sending = false;
-    String? failure;
-    var publicationPending = false;
-    final route = DialogRoute<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialog) => StatefulBuilder(
-            builder: (dialog, update) => AlertDialog(
-                  title: const Text('إضافة منتج'),
-                  content: SingleChildScrollView(
-                      child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    TextField(
-                        controller: name,
-                        enabled: !sending,
-                        decoration:
-                            const InputDecoration(labelText: 'اسم المنتج')),
-                    TextField(
-                        controller: description,
-                        enabled: !sending,
-                        decoration:
-                            const InputDecoration(labelText: 'وصف المنتج')),
-                    TextField(
-                        controller: price,
-                        enabled: !sending,
-                        keyboardType: TextInputType.number,
-                        decoration:
-                            const InputDecoration(labelText: 'السعر بالدينار')),
-                    DropdownButtonFormField<String>(
-                        initialValue: categoryId,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'القسم'),
-                        items: categories
-                            .map((c) => DropdownMenuItem<String>(
-                                value: c['categoryId'],
-                                child: Text(c['categoryName'] ??
-                                    c['name_ar'] ??
-                                    c['name'] ??
-                                    'قسم')))
-                            .toList(),
-                        onChanged: sending
-                            ? null
-                            : (v) => update(() => categoryId = v)),
-                    SwitchListTile(
-                        title: const Text('متاح للطلب'),
-                        value: available,
-                        onChanged: sending
-                            ? null
-                            : (v) => update(() => available = v)),
-                    if (failure != null) Text(failure!),
-                    if (sending) const LinearProgressIndicator(),
-                  ])),
-                  actions: [
-                    TextButton(
-                        onPressed:
-                            sending ? null : () => Navigator.pop(dialog, false),
-                        child: const Text('رجوع')),
-                    FilledButton(
-                        onPressed: sending
-                            ? null
-                            : () async {
-                                final amount = int.tryParse(price.text.trim());
-                                if (name.text.trim().isEmpty ||
-                                    categoryId == null ||
-                                    amount == null ||
-                                    amount <= 0) {
-                                  update(() => failure =
-                                      'أكمل الاسم والقسم والسعر الصحيح.');
-                                  return;
-                                }
-                                createDraft = {
-                                  'name': name.text.trim(),
-                                  'description': description.text,
-                                  'price': amount,
-                                  'categoryId': categoryId,
-                                  'isAvailable': available
-                                };
-                                final fingerprint = jsonEncode(createDraft);
-                                if (createFingerprint != fingerprint) {
-                                  createFingerprint = fingerprint;
-                                  createRequestId = const Uuid().v4();
-                                }
-                                update(() {
-                                  sending = true;
-                                  failure = null;
-                                });
-                                try {
-                                  final result = await call('products',
-                                      body: {
-                                        'businessId': widget.businessId,
-                                        ...createDraft!,
-                                        'requestId': createRequestId
-                                      },
-                                      method: 'POST');
-                                  publicationPending = result['publication']?['status'] == 'pending';
-                                  if (dialog.mounted)
-                                    Navigator.pop(dialog, true);
-                                } catch (e) {
-                                  if (dialog.mounted)
-                                    update(() {
-                                      sending = false;
-                                      failure = e.toString();
-                                    });
-                                }
-                              },
-                        child: const Text('إضافة')),
-                  ],
-                )));
-    final created = await Navigator.of(context).push(route);
-    await route.completed;
-    name.dispose();
-    description.dispose();
-    price.dispose();
+    final created = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => ProductFormScreen(
+          businessId: widget.businessId,
+          staffDelegate: _staffProductDelegate(
+            allowInfo: true,
+            allowPrice: true,
+            allowAvailability: true,
+            preloadedCategories: categories,
+          ),
+        ),
+      ),
+    );
     if (created == true && mounted) {
-      createDraft = null;
-      createFingerprint = null;
-      createRequestId = null;
-      setState(() => notice = publicationPending ? pendingPublication : 'أضيف المنتج بنجاح.');
+      setState(() => notice = 'أضيف المنتج بنجاح.');
       await load();
     }
   }
@@ -347,156 +320,44 @@ class _TasksState extends State<BranchDeviceTasks> {
 
   Future<void> editProduct(Map<String, dynamic> p) async {
     if (!editProductAllowed) return;
-    final name = TextEditingController(text: p['name'] ?? ''),
-        price = TextEditingController(text: '${p['price'] ?? ''}'),
-        description = TextEditingController(text: p['description'] ?? '');
-    bool available = p['isAvailable'] == true, sending = false;
-    String? failure;
-    final session = widget.session,
-        token = widget.token,
-        branch = widget.businessId;
-    final allowInfo = editInfo,
-        allowPrice = editPrice,
-        allowAvailability = editAvailability;
-    bool stillAuthorized() =>
-        mounted &&
-        widget.session == session &&
-        widget.token == token &&
-        widget.businessId == branch &&
-        editInfo == allowInfo &&
-        editPrice == allowPrice &&
-        editAvailability == allowAvailability;
-    var publicationPending = false;
-    final route = DialogRoute<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialog) => StatefulBuilder(
-            builder: (dialog, update) => AlertDialog(
-                    title: const Text('تعديل المنتج'),
-                    content: SingleChildScrollView(
-                        child:
-                            Column(mainAxisSize: MainAxisSize.min, children: [
-                      if (allowInfo)
-                        TextField(
-                            controller: name,
-                            enabled: !sending,
-                            decoration:
-                                const InputDecoration(labelText: 'اسم المنتج')),
-                      if (allowInfo)
-                        TextField(
-                            controller: description,
-                            enabled: !sending,
-                            decoration:
-                                const InputDecoration(labelText: 'وصف المنتج')),
-                      if (allowPrice)
-                        TextField(
-                            controller: price,
-                            enabled: !sending,
-                            keyboardType: TextInputType.number,
-                            textDirection: TextDirection.ltr,
-                            decoration: const InputDecoration(
-                                labelText: 'السعر بالدينار')),
-                      if (allowAvailability)
-                        SwitchListTile(
-                            title: const Text('متاح للطلب'),
-                            value: available,
-                            onChanged: sending
-                                ? null
-                                : (v) => update(() => available = v)),
-                      if (failure != null) Text(failure!),
-                      if (sending) const LinearProgressIndicator(),
-                    ])),
-                    actions: [
-                      TextButton(
-                          onPressed: sending
-                              ? null
-                              : () => Navigator.pop(dialog, false),
-                          child: const Text('رجوع')),
-                      FilledButton(
-                          onPressed: sending
-                              ? null
-                              : () async {
-                                  if (!stillAuthorized()) {
-                                    Navigator.pop(dialog, false);
-                                    return;
-                                  }
-                                  final value = int.tryParse(price.text.trim());
-                                  if (allowPrice &&
-                                      (value == null || value <= 0)) {
-                                    update(() => failure =
-                                        'أدخل سعرًا صحيحًا أكبر من صفر.');
-                                    return;
-                                  }
-                                  if (allowInfo && name.text.trim().isEmpty) {
-                                    update(() => failure = 'أدخل اسم المنتج.');
-                                    return;
-                                  }
-                                  final changes = <String, dynamic>{
-                                    if (allowInfo &&
-                                        name.text.trim() != p['name'])
-                                      'name': name.text.trim(),
-                                    if (allowInfo &&
-                                        description.text !=
-                                            (p['description'] ?? ''))
-                                      'description': description.text,
-                                    if (allowPrice && value != p['price'])
-                                      'price': value,
-                                    if (allowAvailability &&
-                                        available != p['isAvailable'])
-                                      'isAvailable': available
-                                  };
-                                  if (changes.isEmpty) {
-                                    Navigator.pop(dialog, false);
-                                    return;
-                                  }
-                                  final id = p['productId'] ?? p['id'];
-                                  final fingerprint =
-                                      jsonEncode([id, p['updatedAt'], changes]);
-                                  final requestId = editRequests.putIfAbsent(
-                                      fingerprint, () => const Uuid().v4());
-                                  update(() {
-                                    sending = true;
-                                    failure = null;
-                                  });
-                                  try {
-                                    final result = await widget.api.operation(
-                                        token, 'products/$id',
-                                        session: session,
-                                        body: {
-                                          'businessId': branch,
-                                          ...changes,
-                                          'requestId': requestId
-                                        });
-                                    publicationPending = result['publication']?['status'] == 'pending';
-                                    if (stillAuthorized()) {
-                                      editRequests.remove(fingerprint);
-                                      if (dialog.mounted)
-                                        Navigator.pop(dialog, true);
-                                    } else if (dialog.mounted) {
-                                      Navigator.pop(dialog, false);
-                                    }
-                                  } catch (e) {
-                                    if (dialog.mounted) {
-                                      if (!stillAuthorized()) {
-                                        Navigator.pop(dialog, false);
-                                        return;
-                                      }
-                                      update(() {
-                                        sending = false;
-                                        failure = e.toString();
-                                      });
-                                    }
-                                  }
-                                },
-                          child: const Text('حفظ'))
-                    ])));
-    final edited = await Navigator.of(context).push(route);
-    await route.completed;
-    name.dispose();
-    price.dispose();
-    description.dispose();
-    if (edited == true && stillAuthorized()) {
-      setState(() => notice = publicationPending ? pendingPublication : 'تم الحفظ على الخادم.');
+    final product = Product(
+      id: '${p['productId'] ?? p['id'] ?? ''}',
+      businessId: widget.businessId,
+      name: '${p['name'] ?? ''}',
+      description: '${p['description'] ?? ''}',
+      price: (p['price'] as num?)?.toDouble() ??
+          double.tryParse('${p['price'] ?? 0}') ??
+          0,
+      categoryId: '${p['categoryId'] ?? ''}',
+      imageUrls: (p['imageUrls'] as List?)?.map((e) => '$e').toList() ??
+          (p['imageUrl'] != null ? ['${p['imageUrl']}'] : const []),
+      barcode: p['barcode']?.toString(),
+      optionGroups: (p['optionGroups'] as List?)
+              ?.whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList() ??
+          const [],
+      cuisineIds:
+          (p['cuisineIds'] as List?)?.map((e) => '$e').toList() ?? const [],
+      isAvailable: p['isAvailable'] == true,
+      createdAt: DateTime.tryParse('${p['createdAt'] ?? ''}') ?? DateTime.now(),
+      updatedAt: DateTime.tryParse('${p['updatedAt'] ?? ''}') ?? DateTime.now(),
+    );
+    final edited = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => ProductFormScreen(
+          product: product,
+          businessId: widget.businessId,
+          staffDelegate: _staffProductDelegate(
+            allowInfo: editInfo,
+            allowPrice: editPrice,
+            allowAvailability: editAvailability,
+          ),
+        ),
+      ),
+    );
+    if (edited == true && mounted) {
+      setState(() => notice = 'تم الحفظ على الخادم.');
       await load();
     }
   }
