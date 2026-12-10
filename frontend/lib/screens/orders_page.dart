@@ -1,3 +1,4 @@
+import '../utils/product_numbers.dart';
 import '../widgets/merchant_order_board.dart';
 import 'merchant_cancellation_screen.dart';
 import 'customer_cancellation_screen.dart';
@@ -56,7 +57,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
 
   bool get _archiveSelected => merchantArchiveFilters.contains(_selectedFilter);
 
-  bool _didSelectFocusedTab = false;
+  bool get _focused => widget.focusOrderId != null;
   String _selectedFilter = 'confirmed'; // عرض الطلبات المؤكدة بشكل افتراضي
   bool _isInitializing = true;
   bool _isLoading = true;
@@ -97,13 +98,12 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       final branch = widget.employeeAccess?.businessId ??
           widget.businessId ??
           ref.read(sessionProvider).businessId;
-      if (snapshot.businessId != branch || !mounted || _disposed) return;
+      if (_focused || snapshot.businessId != branch || !mounted || _disposed) return;
       _snapshotRevision++;
       _observedOrderIds.addAll(snapshot.orders.map((o) => o.id));
       setState(() {
         _orders = List<Order>.of(snapshot.orders);
         _observePrinting(_orders, branch!);
-        _syncFocusedTab();
       });
     });
     if (widget.employeeAccess != null) {
@@ -486,12 +486,16 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     if (_employeeLoading || !mounted) return;
     _employeeLoading = true;
     try {
-      final orders = await widget.employeeAccess!.orders();
+      final employee = widget.employeeAccess!;
+      final orderId = widget.focusOrderId;
+      final orders = orderId == null
+          ? await employee.orders()
+          : await _findFocusedOrder(employee.businessId, orderId, (status, offset) =>
+              employee.orderPage(status: status, offset: offset));
       if (!mounted) return;
       setState(() {
         _orders = orders;
         _observePrinting(orders, widget.employeeAccess!.businessId);
-        _syncFocusedTab();
         _employeeError = null;
       });
     } catch (e) {
@@ -545,8 +549,12 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
 
       AppLogger.api('Calling _orderService.getMerchantOrders...');
 
-      final orders =
-          await _orderService.getMerchantOrders(businessId, status: null);
+      final orderId = widget.focusOrderId;
+      final orders = orderId == null
+          ? await _orderService.getMerchantOrders(businessId)
+          : await _findFocusedOrder(businessId, orderId, (status, offset) =>
+              _orderService.getMerchantOrdersPage(businessId,
+                  status: status, offset: offset, reportFailure: true));
       AppLogger.info('Received ${orders.length} orders from API');
       unawaited(PushNotificationsService.instance
           .registerTokenIfPossible(businessId: businessId));
@@ -607,8 +615,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
 
           _orders = processedOrders;
 
-          _syncFocusedTab();
-          _isLoading = false; // Clear loading state
+            _isLoading = false; // Clear loading state
           AppLogger.success(
               'Orders state updated with ${_orders.length} orders');
 
@@ -991,54 +998,6 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     }
   }
 
-  // Notification focus selects the relevant tab, never bypasses its filter.
-  void _syncFocusedTab() {
-    if (widget.focusOrderId == null || _didSelectFocusedTab) return;
-    final matching = _orders.where((o) => o.id == widget.focusOrderId);
-    if (matching.isEmpty) return;
-    _didSelectFocusedTab = true;
-    _selectedFilter = _getRecommendedFilterForStatus(matching.first.status) ??
-        _selectedFilter;
-  }
-
-  /// Get the recommended filter tab for a given order status
-  String? _getRecommendedFilterForStatus(OrderStatus status) {
-    switch (status) {
-      case OrderStatus.pending:
-        return 'pending';
-      case OrderStatus.confirmed:
-        return 'confirmed';
-      case OrderStatus.preparing:
-        return 'preparing'; // Show preparing orders in their own tab
-      case OrderStatus.ready:
-        return 'ready'; // deprecated
-      case OrderStatus.readyForPickup:
-        return 'ready'; // ✅ نفس التاب للحالتين
-      case OrderStatus
-            .reassigning: // 🔄 Task 6: Show in ready tab while searching for new driver
-        return 'ready'; // Stay in ready tab during reassignment
-      // 🚗 حالات السائق - Driver states (don't auto-switch)
-      case OrderStatus.assigned:
-      case OrderStatus.headingToStore:
-      case OrderStatus.arrivedAtStore:
-      case OrderStatus.pickedUp:
-      case OrderStatus.headingToCustomer:
-      case OrderStatus.arrivedAtCustomer:
-      case OrderStatus.onTheWay:
-        return null; // Don't auto-switch for driver-managed statuses
-      case OrderStatus.delivered:
-      case OrderStatus.completed:
-        return null; // Don't auto-switch for completed orders
-      case OrderStatus.cancelled:
-        return null; // Don't auto-switch to archive tabs automatically
-      case OrderStatus.returning:
-      case OrderStatus.returnArrived:
-      case OrderStatus.returned:
-      case OrderStatus.expired:
-        return null; // Don't auto-switch to archive tabs automatically
-    }
-  }
-
   /// Show notification about status update and tab switch
   void _showStatusUpdateNotification(
       String orderId, OrderStatus newStatus, String newFilter) {
@@ -1280,6 +1239,11 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       await _loadArchive(_selectedFilter);
       return;
     }
+    if (_focused && widget.employeeAccess == null) {
+      final branch = widget.businessId ?? ref.read(sessionProvider).businessId;
+      if (branch != null) await _loadOrders(branch);
+      return;
+    }
     if (widget.employeeAccess != null) {
       await _loadEmployeeOrders();
       return;
@@ -1343,6 +1307,28 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         });
       }
     }
+  }
+
+  Future<List<Order>> _findFocusedOrder(
+    String branch,
+    String id,
+    Future<({List<Order> orders, int? nextOffset})> Function(
+        String? status, int? offset) load,
+  ) async {
+    for (final status in [null, 'cancelled']) {
+      int? offset;
+      do {
+        final page = await load(status, offset);
+        final matches = page.orders
+            .where((order) => order.id == id && order.businessId == branch)
+            .toList();
+        if (matches.isNotEmpty) return matches;
+        final next = page.nextOffset;
+        offset = next != null && next > (offset ?? 0) ? next : null;
+      } while (mounted && offset != null);
+      if (!mounted) return [];
+    }
+    return [];
   }
 
   Future<void> _loadArchive(String status, {int? offset}) async {
@@ -1692,6 +1678,41 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       );
     }
 
+    if (_focused) {
+      final branch = widget.employeeAccess?.businessId ??
+          widget.businessId ??
+          session?.businessId;
+      final orders = _orders
+          .where((order) =>
+              order.id == widget.focusOrderId && order.businessId == branch)
+          .toList();
+      return Scaffold(
+        appBar: AppBar(title: const Text('تفاصيل الطلب')),
+        backgroundColor: WhizzColors.backgroundPrimary,
+        body: SafeArea(
+          child: _isLoading
+              ? const Center(child: CircularProgressIndicator())
+              : orders.isEmpty
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('تعذّر عرض هذا الطلب.'),
+                          TextButton(
+                            onPressed: _refreshOrders,
+                            child: const Text('إعادة المحاولة'),
+                          ),
+                        ],
+                      ),
+                    )
+                  : RefreshIndicator(
+                      onRefresh: _refreshOrders,
+                      child: _buildListLayout(orders),
+                    ),
+        ),
+      );
+    }
+
     final loc = AppLocalizations.of(context)!;
 
     // Apply filtering logic using _shouldShowInFilter
@@ -1914,7 +1935,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       selected: selected,
       trailing: count == 0
           ? null
-          : Text(count > 99 ? '99+' : '$count',
+          : Text(count > 99 ? '٩٩+' : arabicProductDigits('$count'),
               style: AppTypography.labelSmall),
       onTap: () async {
         setState(() => _selectedFilter = value);

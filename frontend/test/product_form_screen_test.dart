@@ -86,6 +86,51 @@ void main() {
     expect(find.text('وصف محفوظ'), findsOneWidget);
     expect(find.text('٣٠٠٠'), findsOneWidget);
   });
+  testWidgets('product form keeps typing focus and the save action above the keyboard',
+      (t) async {
+    await mount(t, EditProductScreen(product: fixture()));
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.resetViewInsets);
+    await t.pumpAndSettle();
+
+    final name = find.widgetWithText(TextFormField, 'اسم المنتج *');
+    await t.ensureVisible(name);
+    await t.enterText(name, 'برغر بالجبن');
+    final field = find.descendant(of: name, matching: find.byType(EditableText));
+    expect(t.widget<EditableText>(field).focusNode.hasFocus, isTrue);
+
+    t.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await t.pumpAndSettle();
+    expect(t.widget<EditableText>(field).focusNode.hasFocus, isTrue);
+    expect(t.widget<EditableText>(field).controller.text, 'برغر بالجبن');
+    expect(t.getBottomLeft(find.byKey(const ValueKey('product-save'))).dy,
+        lessThan(844 - 300));
+
+    await t.tapAt(const Offset(5, 120));
+    await t.pump();
+    expect(t.widget<EditableText>(field).focusNode.hasFocus, isFalse);
+
+    t.view.resetViewInsets();
+    await t.pumpAndSettle();
+    final additions = find.text('إضافات يختارها الزبون');
+    await t.ensureVisible(additions);
+    await t.tap(additions);
+    await t.pumpAndSettle();
+    final price = find.byKey(const ValueKey('price_o'));
+    await t.ensureVisible(price);
+    await t.enterText(price, '١٠٠٠');
+    t.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await t.pumpAndSettle();
+    final priceField =
+        find.descendant(of: price, matching: find.byType(EditableText));
+    expect(t.widget<EditableText>(priceField).focusNode.hasFocus, isTrue);
+    expect(t.widget<EditableText>(priceField).controller.text, '١٠٠٠');
+    await t.tap(find.byTooltip('إخفاء لوحة المفاتيح'));
+    await t.pump();
+    expect(t.widget<EditableText>(priceField).focusNode.hasFocus, isFalse);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
       'failed save preserves image stock options and inputs; double tap submits once',
       (t) async {

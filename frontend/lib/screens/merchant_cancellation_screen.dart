@@ -114,28 +114,41 @@ class _MerchantCancellationScreenState
   Future<void> _submit() async {
     if (!_canReview) return;
     FocusScope.of(context).unfocus();
-    final agree = await showDialog<bool>(
+    final agree = await showModalBottomSheet<bool>(
       context: context,
-      builder: (dialogContext) => Directionality(
+      showDragHandle: true,
+      isScrollControlled: true,
+      backgroundColor: WhizzColors.white,
+      builder: (sheetContext) => Directionality(
         textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          title: const Text('تأكيد إلغاء الطلب'),
-          content: Text(
-            'حالة التجهيز: ${_preparationOptions[_preparation]}\n\n'
-            'يتحقق النظام من عدم استلام السائق للأصناف قبل إلغاء الطلب. '
-            'لا يتحمل الزبون رسومًا، وتُراجع أي تعويضات بشكل مستقل.',
+        child: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('تأكيد إلغاء الطلب', style: _heading),
+                const SizedBox(height: 12),
+                Text('حالة التجهيز: ${_preparationOptions[_preparation]}'),
+                const SizedBox(height: 12),
+                const Text(
+                  'يتحقق النظام من عدم استلام السائق للأصناف قبل إلغاء الطلب. '
+                  'لا يتحمل الزبون رسومًا، وتُراجع أي تعويضات بشكل مستقل.',
+                ),
+                const SizedBox(height: 20),
+                FilledButton(
+                  onPressed: () => Navigator.pop(sheetContext, true),
+                  style: _buttonStyle,
+                  child: const Text('تأكيد الإلغاء'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(sheetContext, false),
+                  child: const Text('رجوع'),
+                ),
+              ],
+            ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('رجوع'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              style: _buttonStyle,
-              child: const Text('تأكيد الإلغاء'),
-            ),
-          ],
         ),
       ),
     );
@@ -263,7 +276,7 @@ class _MerchantCancellationScreenState
                 if (_done || _uncertain) ...[
                   Text(
                       _done
-                          ? 'أكد الخادم إلغاء الطلب وسجّل السبب وحالة التجهيز.'
+                          ? 'تم إلغاء الطلب. حُفظ سبب الإلغاء وحالة التجهيز.'
                           : 'لم تتأكد النتيجة. ارجع للطلبات للتحقق من حالة الطلب قبل إعادة المحاولة.',
                       style: _heading),
                   const SizedBox(height: 12),

@@ -73,7 +73,7 @@ class _OrderCancellationScreenState extends State<OrderCancellationScreen> {
                 'الطلب ${widget.selectors['orderId']} — الفرع ${widget.selectors['businessId']}'),
             if (busy) const LinearProgressIndicator(),
             if (done)
-              const Text('أكد الخادم إلغاء الطلب وتحرير الحجز')
+              const Text('تم إلغاء الطلب وفكّ حجزه.')
             else if (uncertain)
               const Text(
                   'النتيجة غير مؤكدة. عد إلى الطلبات وحدّث حالتها قبل أي إعادة إرسال.')

@@ -52,9 +52,9 @@ void main() {
   test('order card displays already normalized IQD without a second division', () {
     final order = Order.fromJson({'orderId':'canary', 'pricing':{'total':9500000},
       'items':[{'unitPrice':3500000,'quantity':2}]});
-    expect(formatOrderCardIqd(order.items.single.price * order.items.single.quantity), '7,000 د.ع');
-    expect(formatOrderCardIqd(order.totalAmount), '9,500 د.ع');
-    expect(formatOrderCardIqd(6250.125), '6,250.125 د.ع');
+    expect(formatOrderCardIqd(order.items.single.price * order.items.single.quantity), '٧٬٠٠٠ د.ع');
+    expect(formatOrderCardIqd(order.totalAmount), '٩٬٥٠٠ د.ع');
+    expect(formatOrderCardIqd(6250.125), '٦٬٢٥٠٫١٢٥ د.ع');
   });
 
 }

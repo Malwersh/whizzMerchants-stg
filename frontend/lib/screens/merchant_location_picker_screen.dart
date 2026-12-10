@@ -59,7 +59,7 @@ class _MerchantLocationPickerScreenState
 
     MerchantLocation? current;
     String? locationError;
-    if (ready && widget.initial == null) {
+    if (ready) {
       try {
         current = await MerchantLocation.currentDevice();
       } on FormatException catch (error) {
