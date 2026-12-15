@@ -10,7 +10,10 @@ function project(order){
   cancellationRequested:order.exceptionCancellation?.state==='REQUESTED',
   items:(Array.isArray(order.items)?order.items:[]).map(item=>({name:item.name||item.dishName||item.productName,quantity:item.quantity,
    notes:item.notes||item.specialInstructions||'',
-   options:(Array.isArray(item.modifiers)?item.modifiers:Array.isArray(item.selectedOptions)?item.selectedOptions:[]).map(option=>({name:option.name,quantity:option.quantity}))}))};
+   options:[
+    ...(Array.isArray(item.modifiers)?item.modifiers:Array.isArray(item.selectedOptions)?item.selectedOptions:[]).map(option=>({name:option.name,quantity:option.quantity})),
+    ...(Array.isArray(item.optionSummary)?item.optionSummary.filter(label=>typeof label==='string'&&label.trim()).map(name=>({name})):[]),
+   ]}))};
 }
 // Branch projection discovers keys with strong reads. Canonical rows are read
 // again, so delayed stream updates cannot resurrect cancelled/handover orders.

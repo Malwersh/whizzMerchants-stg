@@ -1,3 +1,10 @@
+import 'staff_grant_editor.dart' show staffRoleLabel;
+import '../widgets/store_order_queue.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../providers/branch_device_provider.dart';
+import '../providers/auth_provider_riverpod.dart';
+import 'package:jwt_decoder/jwt_decoder.dart';
+import '../services/secure_token_storage.dart';
 import '../utils/product_numbers.dart';
 import '../widgets/merchant_order_board.dart';
 import 'merchant_cancellation_screen.dart';
@@ -8,6 +15,7 @@ import '../widgets/preparation_time_sheet.dart';
 import 'order_return_screen.dart';
 import 'order_cancellation_screen.dart';
 import '../services/branch_employee_access.dart';
+import '../services/branch_device_service.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,6 +24,9 @@ import '../models/order.dart';
 import '../services/order_service.dart';
 import '../services/audio_notification_service.dart';
 import '../services/order_print_service.dart';
+import '../services/branch_print_worker.dart';
+import '../services/person_onboarding_service.dart';
+import '../widgets/order_print_entry.dart';
 import '../services/realtime_order_service.dart';
 import '../services/order_cache_service.dart';
 import '../services/push_notifications_service.dart';
@@ -28,6 +39,8 @@ import '../core/adaptive/adaptive_widgets.dart';
 import '../utils/snackbar_helper.dart';
 import '../core/utils/app_logger.dart';
 import '../core/exceptions/auth_exceptions.dart';
+
+part 'merchant_order_monitor.dart';
 
 class OrdersPage extends ConsumerStatefulWidget {
   final String? businessId;
@@ -50,12 +63,15 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   final RealtimeOrderService _realtimeService = RealtimeOrderService();
   List<Order> _orders = [];
   List<Order> _archiveOrders = [];
-  int? _archiveNextOffset;
+  static const _allArchived = 'archive';
+  Map<String, int> _archiveNextOffsets = {};
   int _archiveRequest = 0;
   bool _archiveLoading = false;
   bool _archiveFailed = false;
 
-  bool get _archiveSelected => merchantArchiveFilters.contains(_selectedFilter);
+  bool get _archiveSelected =>
+      _selectedFilter == _allArchived ||
+      merchantArchiveFilters.contains(_selectedFilter);
 
   bool get _focused => widget.focusOrderId != null;
   String _selectedFilter = 'confirmed'; // عرض الطلبات المؤكدة بشكل افتراضي
@@ -73,16 +89,20 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   int _sessionWaitAttempts = 0; // attempts waiting for session readiness
   static const int _maxSessionWaitAttempts = 40; // ~40 * 150ms = 6s cap
 
+  bool get _personalMonitor =>
+      merchantDualModePreview && widget.employeeAccess == null;
+
   @override
   void initState() {
     super.initState();
+    if (_personalMonitor) return;
     _arrivalSubscription = MerchantOrderAlerts.events.listen((event) {
       final branch = widget.employeeAccess?.businessId ??
           widget.businessId ??
           ref.read(sessionProvider).businessId;
       if (event['businessId'] != branch || !mounted || _disposed) return;
       if (widget.employeeAccess != null) {
-        unawaited(_loadEmployeeOrders());
+        unawaited(_loadEmployeeOrders(queueIfBusy: true));
         return;
       }
       if (_isLoading && widget.employeeAccess == null) {
@@ -95,10 +115,12 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       }));
     });
     _snapshotSubscription = MerchantOrderAlerts.snapshots.listen((snapshot) {
+      if (widget.employeeAccess != null) return;
       final branch = widget.employeeAccess?.businessId ??
           widget.businessId ??
           ref.read(sessionProvider).businessId;
-      if (_focused || snapshot.businessId != branch || !mounted || _disposed) return;
+      if (_focused || snapshot.businessId != branch || !mounted || _disposed)
+        return;
       _snapshotRevision++;
       _observedOrderIds.addAll(snapshot.orders.map((o) => o.id));
       setState(() {
@@ -151,7 +173,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     _disposed = true;
     _arrivalSubscription?.cancel();
     _snapshotSubscription?.cancel();
-    if (widget.employeeAccess != null) {
+    if (_personalMonitor || widget.employeeAccess != null) {
       super.dispose();
       return;
     }
@@ -480,26 +502,61 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     }
   }
 
+  @override
+  void didUpdateWidget(covariant OrdersPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final current = widget.employeeAccess;
+    final previous = oldWidget.employeeAccess;
+    if (_archiveSelected &&
+        (current?.session != previous?.session ||
+            current?.businessId != previous?.businessId ||
+            widget.businessId != oldWidget.businessId)) {
+      _archiveRequest++;
+      _selectedFilter = 'pending';
+      _archiveOrders = [];
+      _archiveNextOffsets = {};
+      _archiveLoading = false;
+      _archiveFailed = false;
+    }
+    if (current != null &&
+        current.ordersRefreshRevision !=
+            oldWidget.employeeAccess?.ordersRefreshRevision) {
+      unawaited(_loadEmployeeOrders(queueIfBusy: true));
+    }
+  }
+
   bool _employeeLoading = false;
+  bool _employeeRefreshQueued = false;
   String? _employeeError;
-  Future<void> _loadEmployeeOrders() async {
-    if (_employeeLoading || !mounted) return;
+  Future<void> _loadEmployeeOrders({bool queueIfBusy = false}) async {
+    if (!mounted) return;
+    if (_employeeLoading) {
+      _employeeRefreshQueued |= queueIfBusy;
+      return;
+    }
     _employeeLoading = true;
+    final employee = widget.employeeAccess!;
+    bool currentSession() =>
+        mounted &&
+        widget.employeeAccess?.session == employee.session &&
+        widget.employeeAccess?.businessId == employee.businessId;
     try {
-      final employee = widget.employeeAccess!;
       final orderId = widget.focusOrderId;
       final orders = orderId == null
           ? await employee.orders()
-          : await _findFocusedOrder(employee.businessId, orderId, (status, offset) =>
-              employee.orderPage(status: status, offset: offset));
-      if (!mounted) return;
+          : await _findFocusedOrder(
+              employee.businessId,
+              orderId,
+              (status, offset) =>
+                  employee.orderPage(status: status, offset: offset));
+      if (!currentSession()) return;
       setState(() {
         _orders = orders;
         _observePrinting(orders, widget.employeeAccess!.businessId);
         _employeeError = null;
       });
     } catch (e) {
-      if (mounted)
+      if (currentSession())
         setState(() {
           _orders = [];
           _employeeError = e.toString();
@@ -511,6 +568,10 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
           _isLoading = false;
           _isInitializing = false;
         });
+      if (_employeeRefreshQueued && mounted && widget.employeeAccess != null) {
+        _employeeRefreshQueued = false;
+        unawaited(_loadEmployeeOrders());
+      }
     }
   }
 
@@ -552,9 +613,14 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       final orderId = widget.focusOrderId;
       final orders = orderId == null
           ? await _orderService.getMerchantOrders(businessId)
-          : await _findFocusedOrder(businessId, orderId, (status, offset) =>
-              _orderService.getMerchantOrdersPage(businessId,
-                  status: status, offset: offset, reportFailure: true));
+          : await _findFocusedOrder(
+              businessId,
+              orderId,
+              (status, offset) => _orderService.getMerchantOrdersPage(
+                  businessId,
+                  status: status,
+                  offset: offset,
+                  reportFailure: true));
       AppLogger.info('Received ${orders.length} orders from API');
       unawaited(PushNotificationsService.instance
           .registerTokenIfPossible(businessId: businessId));
@@ -569,8 +635,8 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         for (final order in orders) {
           if (order.status == OrderStatus.pending &&
               !_observedOrderIds.contains(order.id)) {
-            unawaited(
-                AudioNotificationService().playNewOrderSoundOnce(order.id));
+            unawaited(AudioNotificationService()
+                .playNewOrderSoundOnce(order.id, branch: businessId));
           }
         }
       } else {
@@ -615,7 +681,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
 
           _orders = processedOrders;
 
-            _isLoading = false; // Clear loading state
+          _isLoading = false; // Clear loading state
           AppLogger.success(
               'Orders state updated with ${_orders.length} orders');
 
@@ -688,22 +754,79 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     }
   }
 
+  Future<({bool enabled, DateTime? after})> _localAutomaticPrinting(
+      String branch) async {
+    if (!centralPrintPreview) return (enabled: true, after: null);
+    ({bool enabled, DateTime? after}) read(Map<String, dynamic> result) {
+      final value = result['legacyResumedAt'];
+      final after = value is String ? DateTime.tryParse(value) : null;
+      return (
+        enabled: result['mode'] == 'LEGACY' &&
+            result['allowLocalAutomatic'] == true &&
+            (value == null || after != null),
+        after: after,
+      );
+    }
+
+    try {
+      final access = widget.employeeAccess;
+      if (access != null) {
+        final result = await access.api
+            .call(access.token, {'action': 'read_device_print_mode'});
+        return read(result);
+      }
+      final service = PersonOnboardingService();
+      try {
+        final result = await service.call('branch-devices', body: {
+          'action': 'read_print_mode',
+          'businessId': branch,
+        });
+        return read(result);
+      } finally {
+        service.client.close();
+      }
+    } catch (_) {
+      return (enabled: false, after: null);
+    }
+  }
+
   void _dispatchToKitchen(Order order) {
-    unawaited(OrderPrintService.printOrder(
+    unawaited(_localAutomaticPrinting(order.businessId)
+        .then((policy) => OrderPrintService.printOrder(
             order.copyWith(status: OrderStatus.confirmed),
-            automatic: true)
+            automatic: true,
+            printersEnabled: policy.enabled,
+            acceptedAfter: policy.after))
         .catchError((Object e) {
       AppLogger.error('Print queue failed: $e');
     }));
   }
 
   void _observePrinting(List<Order> orders, String branch) {
-    unawaited(OrderPrintService.observe(orders, branch).catchError((Object e) {
+    final access = widget.employeeAccess;
+    unawaited(_localAutomaticPrinting(branch)
+        .then((policy) => OrderPrintService.observe(orders, branch,
+            printersEnabled: policy.enabled,
+            acceptedAfter: policy.after,
+            verifyAccess: access?.canPrintOrders == true
+                ? access!.verifyPrintAccess
+                : null))
+        .catchError((Object e) {
       AppLogger.error('Print observation failed: $e');
     }));
   }
 
-  Future<void> _handleOrderUpdate(String orderId, OrderStatus newStatus) async {
+  Future<void> _handleOrderUpdate(String orderId, OrderStatus newStatus,
+      {OrderStatus? expectedStatus}) async {
+    final operating = widget.employeeAccess;
+    bool sameOperator() {
+      final current = widget.employeeAccess;
+      return mounted &&
+          operating?.session == current?.session &&
+          operating?.businessId == current?.businessId &&
+          operating?.token == current?.token;
+    }
+
     int? preparationMinutes;
     final branchId = widget.employeeAccess?.businessId ??
         widget.businessId ??
@@ -713,20 +836,26 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       preparationMinutes = await choosePreparationMinutes(context, branchId);
       if (preparationMinutes == null || !mounted) return;
     }
-    if (widget.employeeAccess != null) {
+    bool stateStillCurrent() =>
+        expectedStatus == null ||
+        _orders.any((o) => o.id == orderId && o.status == expectedStatus);
+    if (!sameOperator() || !stateStillCurrent()) return;
+    if (operating != null) {
       try {
         String? reason;
         if (newStatus == OrderStatus.cancelled) {
           reason = await _showCancelReasonBottomSheet();
-          if (reason == null) return;
+          if (reason == null || !sameOperator() || !stateStillCurrent()) return;
         }
-        await widget.employeeAccess!.update(orderId, newStatus,
+        await operating.update(orderId, newStatus,
             reason: reason, preparationMinutes: preparationMinutes ?? 20);
+        if (!sameOperator()) return;
         if (preparationMinutes != null)
           await rememberPreparationMinutes(branchId!, preparationMinutes);
-        await _loadEmployeeOrders();
+        if (sameOperator()) await _loadEmployeeOrders();
       } catch (e) {
-        if (mounted)
+        if (sameOperator()) await _loadEmployeeOrders();
+        if (sameOperator())
           ScaffoldMessenger.of(context)
               .showSnackBar(SnackBar(content: Text(e.toString())));
       }
@@ -1193,7 +1322,10 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   /// Check if an order should appear in a specific filter tab
   /// ✅ الطلب يبقى في تبويب "جاهز" حتى يتم تسليمه (delivered)
   bool _shouldShowInFilter(Order order, String filterValue) =>
-      merchantOrderMatchesFilter(order.status, filterValue);
+      filterValue == _allArchived
+          ? merchantArchiveFilters
+              .any((status) => merchantOrderMatchesFilter(order.status, status))
+          : merchantOrderMatchesFilter(order.status, filterValue);
 
   OrderStatus? _getStatusFromString(String value) {
     switch (value.toLowerCase()) {
@@ -1312,64 +1444,72 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   Future<List<Order>> _findFocusedOrder(
     String branch,
     String id,
-    Future<({List<Order> orders, int? nextOffset})> Function(
-        String? status, int? offset) load,
-  ) async {
-    for (final status in [null, 'cancelled']) {
-      int? offset;
-      do {
-        final page = await load(status, offset);
-        final matches = page.orders
-            .where((order) => order.id == id && order.businessId == branch)
-            .toList();
-        if (matches.isNotEmpty) return matches;
-        final next = page.nextOffset;
-        offset = next != null && next > (offset ?? 0) ? next : null;
-      } while (mounted && offset != null);
-      if (!mounted) return [];
-    }
-    return [];
-  }
+    Future<({List<Order> orders, int? nextOffset})> Function(String?, int?)
+        load,
+  ) =>
+      _readFocusedOrder(branch, id, load, () => mounted);
 
-  Future<void> _loadArchive(String status, {int? offset}) async {
+  Future<void> _loadArchive(String filter, {bool append = false}) async {
     final request = ++_archiveRequest;
     final employee = widget.employeeAccess;
     final branch = employee?.businessId ??
         widget.businessId ??
         ref.read(sessionProvider).businessId;
+    final statuses = filter == _allArchived ? merchantArchiveFilters : {filter};
+    final offsets = append
+        ? Map<String, int?>.of(_archiveNextOffsets)
+        : {for (final status in statuses) status: null};
+    final filterChanged = _selectedFilter != filter;
     setState(() {
-      _selectedFilter = status;
+      _selectedFilter = filter;
       _archiveLoading = true;
       _archiveFailed = false;
-      if (offset == null) {
+      if (filterChanged) {
         _archiveOrders = [];
-        _archiveNextOffset = null;
+        _archiveNextOffsets = {};
       }
     });
+    bool isCurrent() {
+      if (!mounted || request != _archiveRequest || _selectedFilter != filter) {
+        return false;
+      }
+      final active = widget.employeeAccess;
+      return active?.session == employee?.session &&
+          (active?.businessId ??
+                  widget.businessId ??
+                  ref.read(sessionProvider).businessId) ==
+              branch;
+    }
+
     try {
-      final page = employee != null
-          ? await employee.orderPage(status: status, offset: offset)
-          : await _orderService.getMerchantOrdersPage(branch,
-              status: status, offset: offset, reportFailure: true);
-      if (!mounted || request != _archiveRequest) return;
+      final pages = await Future.wait(offsets.entries.map((entry) async {
+        final page = employee != null
+            ? await employee.orderPage(status: entry.key, offset: entry.value)
+            : await _orderService.getMerchantOrdersPage(branch,
+                status: entry.key, offset: entry.value, reportFailure: true);
+        return (entry, page);
+      }));
+      if (!isCurrent()) return;
       setState(() {
         _archiveOrders = {
-          for (final order in _archiveOrders) order.id: order,
-          for (final order in page.orders)
-            if (order.businessId.isEmpty || order.businessId == branch)
-              order.id: order,
+          if (append)
+            for (final order in _archiveOrders) order.id: order,
+          for (final (entry, page) in pages)
+            for (final order in page.orders)
+              if ((order.businessId.isEmpty || order.businessId == branch) &&
+                  _shouldShowInFilter(order, entry.key))
+                order.id: order,
         }.values.toList();
-        final next = page.nextOffset;
-        _archiveNextOffset = next != null && next > (offset ?? 0) ? next : null;
+        _archiveNextOffsets = {
+          for (final (entry, page) in pages)
+            if (page.nextOffset case final next? when next > (entry.value ?? 0))
+              entry.key: next,
+        };
       });
     } catch (_) {
-      if (mounted && request == _archiveRequest) {
-        setState(() => _archiveFailed = true);
-      }
+      if (isCurrent()) setState(() => _archiveFailed = true);
     } finally {
-      if (mounted && request == _archiveRequest) {
-        setState(() => _archiveLoading = false);
-      }
+      if (isCurrent()) setState(() => _archiveLoading = false);
     }
   }
 
@@ -1621,6 +1761,18 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (_personalMonitor) {
+      final active = ref.watch(sessionProvider);
+      final branch = widget.businessId ?? active.businessId;
+      if (branch == null || branch.isEmpty) {
+        return const Center(child: Text('اختر فرعًا لعرض الطلبات.'));
+      }
+      return MerchantOrderMonitor(
+        key: ValueKey((branch, widget.focusOrderId)),
+        businessId: branch,
+        orderId: widget.focusOrderId,
+      );
+    }
     final session =
         widget.employeeAccess == null ? ref.watch(sessionProvider) : null;
     if (!_archiveSelected &&
@@ -1727,6 +1879,89 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       filteredOrders.sort((a, b) => a.createdAt.compareTo(b.createdAt));
     } else {
       filteredOrders.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    }
+
+    final access = widget.employeeAccess;
+    if (access != null && !access.isAdministration) {
+      final archiveFilters = {
+        _allArchived: 'كل الحالات',
+        'delivered': loc.delivered,
+        'cancelled': loc.cancelled,
+        'returned': loc.orderReturned,
+        'expired': loc.expired,
+      };
+      return SafeArea(
+        child: StoreOrderQueue(
+          key: ValueKey((access.businessId, access.session)),
+          orders: filteredOrders,
+          branchName: (access.profile['business']?['name'] ??
+              access.profile['business']?['businessName']) as String?,
+          operatorName: access.profile['staff']?['displayName'] as String?,
+          operatorRole: staffRoleLabel(access.profile['staff']?['role']),
+          tab: _selectedFilter,
+          tabs: {
+            for (final (label, filter) in [
+              (loc.pending, 'pending'),
+              (loc.confirmed, 'confirmed'),
+              (loc.preparing, 'preparing'),
+              (loc.orderReady, 'ready'),
+            ])
+              filter: (
+                label,
+                _orders.where((o) => _shouldShowInFilter(o, filter)).length
+              ),
+          },
+          selectTab: (filter) {
+            _archiveRequest++;
+            setState(() => _selectedFilter = filter);
+            unawaited(_loadEmployeeOrders());
+          },
+          archive: TextButton.icon(
+            icon: const Icon(Icons.inventory_2_outlined, size: 16),
+            label: Text(loc.archive),
+            style: TextButton.styleFrom(
+              backgroundColor: _archiveSelected
+                  ? WhizzColors.secondary
+                  : const Color(0xffedf2f9),
+              foregroundColor:
+                  _archiveSelected ? Colors.white : WhizzColors.secondary,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            onPressed: () {
+              FocusScope.of(context).unfocus();
+              if (_selectedFilter != _allArchived) {
+                unawaited(_loadArchive(_allArchived));
+              }
+            },
+          ),
+          archiveFilters: _archiveSelected ? archiveFilters : null,
+          selectArchiveFilter: (filter) {
+            if (_selectedFilter != filter) unawaited(_loadArchive(filter));
+          },
+          onRefresh: _refreshOrders,
+          loading: _archiveSelected ? _archiveLoading : _isLoading,
+          failed: _archiveSelected && _archiveFailed,
+          loadMore: _archiveSelected && _archiveNextOffsets.isNotEmpty
+              ? TextButton(
+                  onPressed: _archiveLoading
+                      ? null
+                      : () => _loadArchive(_selectedFilter, append: true),
+                  child: Text(_archiveLoading
+                      ? 'جارٍ التحميل…'
+                      : _archiveFailed
+                          ? 'إعادة محاولة تحميل المزيد'
+                          : 'تحميل طلبات أقدم'),
+                )
+              : null,
+          detail: (order, actionsOnly) => _buildOrderCard(
+            order,
+            queueDetail: true,
+            actionsOnly: actionsOnly,
+          ),
+        ),
+      );
     }
 
     return Scaffold(
@@ -1909,12 +2144,11 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                               child: _buildListLayout(filteredOrders),
                             ),
             ),
-            if (_archiveSelected && _archiveNextOffset != null)
+            if (_archiveSelected && _archiveNextOffsets.isNotEmpty)
               TextButton(
                 onPressed: _archiveLoading
                     ? null
-                    : () => _loadArchive(_selectedFilter,
-                        offset: _archiveNextOffset),
+                    : () => _loadArchive(_selectedFilter, append: true),
                 child: Text(_archiveLoading
                     ? 'جارٍ التحميل…'
                     : _archiveFailed
@@ -1953,7 +2187,10 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   }
 
   VoidCallback? _merchantCancellationAction(Order order) {
-    if (widget.employeeAccess != null ||
+    final access = widget.employeeAccess;
+    if ((access != null &&
+            (!access.hasStorePermission('orders.cancel_after_acceptance') ||
+                order.status == OrderStatus.pending)) ||
         order.exceptionPolicyVersion == null ||
         ![
           OrderStatus.pending,
@@ -1968,7 +2205,8 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         ].contains(order.status)) return null;
     return () async {
       await Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => MerchantCancellationScreen(order: order)));
+          builder: (_) => MerchantCancellationScreen(
+              order: order, service: access?.exceptionService())));
       if (mounted) await _loadOrders(order.businessId, preserveNewOrders: true);
     };
   }
@@ -1976,34 +2214,47 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   VoidCallback? _returnAction(Order order) {
     if (order.merchantHandover?['state'] == 'HANDED_TO_DRIVER' &&
         order.financialAssignment?['returnId'] == null) return null;
-    if (widget.employeeAccess == null &&
+    final access = widget.employeeAccess;
+    final canCancel =
+        access?.hasStorePermission('orders.cancel_after_acceptance') ?? true;
+    if (canCancel &&
+        (access == null || order.status != OrderStatus.pending) &&
         order.exceptionCancellation?['state'] == 'REQUESTED') {
       return () => Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => CustomerCancellationScreen(selectors: {
-                'businessId': order.businessId,
-                'orderId': order.id
-              })));
+          builder: (_) => CustomerCancellationScreen(
+              selectors: {'businessId': order.businessId, 'orderId': order.id},
+              service: access?.exceptionService())));
     }
     final ownCancellation = _merchantCancellationAction(order);
     if (ownCancellation != null) return ownCancellation;
     final a = order.financialAssignment;
-    if (widget.employeeAccess != null || a == null) return null;
+    final readiness =
+        access?.hasStorePermission('orders.return_readiness') ?? true;
+    final receipt = access?.hasStorePermission('orders.return_receipt') ?? true;
+    if (a == null) return null;
     final selectors = {
       'businessId': order.businessId,
       'orderId': order.id,
       'offerId': a['offerId'],
       'attempt': a['attempt']
     };
-    if (a['returnId'] != null)
+    if (a['returnId'] != null && (readiness || receipt))
       return () => Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => OrderReturnScreen(selectors: selectors)));
-    if ([
-      OrderStatus.assigned,
-      OrderStatus.headingToStore,
-      OrderStatus.arrivedAtStore
-    ].contains(order.status))
+          builder: (_) => OrderReturnScreen(
+              selectors: selectors,
+              service: access?.exceptionService(),
+              canRecordReadiness: readiness,
+              canConfirmReceipt: receipt,
+              canManageSettings: access == null)));
+    if (canCancel &&
+        [
+          OrderStatus.assigned,
+          OrderStatus.headingToStore,
+          OrderStatus.arrivedAtStore
+        ].contains(order.status))
       return () => Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => OrderCancellationScreen(selectors: selectors)));
+          builder: (_) => OrderCancellationScreen(
+              selectors: selectors, service: access?.exceptionService())));
     return null;
   }
 
@@ -2012,11 +2263,32 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         itemBuilder: (_, index) => _buildOrderCard(orders[index]),
       );
 
-  Widget _buildOrderCard(Order order) {
+  final _queueActionsInProgress = <(String?, String)>{};
+
+  Future<void> _updateFromQueue(Order order, OrderStatus next) async {
+    final operation = (widget.employeeAccess?.session, order.id);
+    final expected = order.status;
+    if (!_orders.any((latest) =>
+            latest.id == order.id &&
+            latest.status == expected &&
+            _shouldShowInFilter(latest, _selectedFilter)) ||
+        !_queueActionsInProgress.add(operation)) return;
+    try {
+      await _handleOrderUpdate(order.id, next, expectedStatus: expected);
+    } finally {
+      _queueActionsInProgress.remove(operation);
+    }
+  }
+
+  Widget _buildOrderCard(Order order,
+      {bool queueDetail = false, bool actionsOnly = false}) {
     final action = _returnAction(order);
+    final access = widget.employeeAccess;
     return OrderCard(
       key: ValueKey(order.id),
       order: order,
+      queueDetail: queueDetail,
+      actionsOnly: actionsOnly,
       onHandoverRecorded: () =>
           _loadOrders(order.businessId, preserveNewOrders: true),
       onAction: action,
@@ -2027,8 +2299,47 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
               : order.financialAssignment?['returnId'] != null
                   ? 'متابعة واستلام المرتجع'
                   : OrderCard.cancelBeforePickupLabel,
-      onOrderUpdated: _handleOrderUpdate,
+      onOrderUpdated: queueDetail
+          ? (_, next) => _updateFromQueue(order, next)
+          : _handleOrderUpdate,
       canUpdateStatus: widget.employeeAccess?.canUpdate,
+      submitHandover:
+          access?.canHandover == true ? access!.confirmHandover : null,
+      printEntry: access?.canPrintOrders == true &&
+              access!.businessId == order.businessId &&
+              order.status != OrderStatus.pending &&
+              order.status != OrderStatus.expired
+          ? OrderPrintEntry(
+              inOrderOptions: queueDetail,
+              order: order,
+              verifyAccess: () => access.verifyPrintAccess(order),
+              centralAccess: centralPrintPreview ? access : null)
+          : null,
     );
   }
+}
+
+Future<List<Order>> _readFocusedOrder(
+  String branch,
+  String id,
+  Future<({List<Order> orders, int? nextOffset})> Function(
+          String? status, int? offset)
+      load,
+  bool Function() active, {
+  List<String?> statuses = const [null, 'cancelled'],
+}) async {
+  for (final status in statuses) {
+    int? offset;
+    do {
+      final page = await load(status, offset);
+      final matches = page.orders
+          .where((order) => order.id == id && order.businessId == branch)
+          .toList();
+      if (matches.isNotEmpty) return matches;
+      final next = page.nextOffset;
+      offset = next != null && next > (offset ?? 0) ? next : null;
+    } while (active() && offset != null);
+    if (!active()) return [];
+  }
+  return [];
 }

@@ -88,9 +88,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('النجف'), findsNothing);
     expect(find.text('قضاء المناذرة'), findsNothing);
-    final latitude = tester.widget<TextField>(find.byWidgetPredicate(
-        (w) => w is TextField && w.decoration?.labelText == 'خط العرض'));
-    expect(latitude.controller!.text, isEmpty);
+    expect(find.text('تم تحديد موقع الفرع'), findsNothing);
     await tester.ensureVisible(find.text('حفظ المسودة'));
     await tester.tap(find.text('حفظ المسودة'));
     await tester.pumpAndSettle();

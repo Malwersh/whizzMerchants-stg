@@ -478,6 +478,18 @@ module.exports.handler = async (event) => {
 
     try {
     const actor=require('../shared/merchant-lifecycle').merchantRequestContext.getStore();
+    if ((actor?.administrationGuards || actor?.deviceGuards) && path === '/products' && httpMethod === 'POST' &&
+        event.queryStringParameters?.upload === 'product-image') {
+        const body = JSON.parse(event.body || '{}');
+        if (typeof body.image !== 'string' ||
+            Object.keys(body).some(field => !['businessId', 'image'].includes(field))) {
+            return createResponse(400, {success: false, code: 'INVALID_PRODUCT_IMAGE'});
+        }
+        return require('../upload/image_upload_handler').authorizedHandler({
+            ...event,
+            path: '/upload/product-image',
+        });
+    }
     if(path==='/products/inventory'){
       if(!actor||actor.deviceGuards)return createResponse(403,{success:false,code:'INVENTORY_OWNER_REQUIRED'});
       const inv=require('../shared/product-inventory');
@@ -498,8 +510,8 @@ module.exports.handler = async (event) => {
     }
     if(actor&&['POST','PUT','DELETE'].includes(httpMethod)&&!path.startsWith('/products/imports/')&&path.startsWith('/products')){
         const mutationActor={...actor,ownerId:actor.ownerId||actor.sub};
-        const result=await require('../shared/branch-device-menu').mutate(actor.deviceGuards?lifecycleRawDb:docClient,mutationActor,event);
-        const versions=require('./menu_versions').createMenuVersionService(actor.deviceGuards?lifecycleRawDb:docClient,{actor:()=>mutationActor});
+        const result=await require('../shared/branch-device-menu').mutate((actor.administrationGuards||actor.deviceGuards)?lifecycleRawDb:docClient,mutationActor,event);
+        const versions=require('./menu_versions').createMenuVersionService((actor.administrationGuards||actor.deviceGuards)?lifecycleRawDb:docClient,{actor:()=>mutationActor});
         const published=await require('../shared/menu-auto-publish').complete(result,body=>versions.publish(actor.businessId,body));
         return {...published,headers};
     }

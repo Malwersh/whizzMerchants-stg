@@ -115,7 +115,15 @@ class _MerchantPayoutsState extends State<_UnlockedMerchantPayoutsScreen> {
           _loadList(statements: false, append: more != null, epoch: epoch),
       ]);
     } catch (e) {
-      if (mounted && epoch == _epoch) _error = e.toString();
+      if (mounted && epoch == _epoch) {
+        _error = e.toString();
+        if (_api case BranchSettlementService(isPersonal: true)) {
+          _statements.clear();
+          _payouts.clear();
+          _statementCursor = _payoutCursor = null;
+          _staffContext = null;
+        }
+      }
     } finally {
       if (mounted && epoch == _epoch) setState(() => _busy = false);
     }
@@ -152,7 +160,17 @@ class _MerchantPayoutsState extends State<_UnlockedMerchantPayoutsScreen> {
       }
       _listErrors.remove(view);
     } catch (e) {
-      if (mounted && epoch == _epoch) _listErrors[view] = e.toString();
+      if (mounted && epoch == _epoch) {
+        _listErrors[view] = e.toString();
+        if (_api case BranchSettlementService(isPersonal: true)) {
+          (statements ? _statements : _payouts).clear();
+          if (statements) {
+            _statementCursor = null;
+          } else {
+            _payoutCursor = null;
+          }
+        }
+      }
     }
   }
 

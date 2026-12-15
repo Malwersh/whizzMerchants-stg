@@ -5,29 +5,24 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whizz_merchants/screens/auth/person_registration_screen.dart';
 import 'package:whizz_merchants/services/person_onboarding_service.dart';
-import 'package:whizz_merchants/services/merchant_entry_service.dart';
-
-class FixtureEntry extends MerchantEntryService {
-  final bool owner;
-  FixtureEntry({this.owner = false});
-
-  @override
-  Future<MerchantEntryRoles> forPhone(String phone) async => MerchantEntryRoles(
-        hasIdentity: owner,
-        owner: owner,
-        employee: false,
-        invitation: false,
-      );
-}
 
 class FixtureApi extends PersonOnboardingService {
   final calls = <String>[];
   final bool alreadyRegistered;
-  FixtureApi({this.alreadyRegistered = false});
+  final bool validCode;
+  Object? registrationRole;
+  FixtureApi({this.alreadyRegistered = false, this.validCode = false});
   @override
   Future<Map<String, dynamic>> call(String path,
       {Map<String, dynamic>? body, bool authenticated = true}) async {
     calls.add('$path:${body == null ? 'GET' : 'POST'}');
+    if (path == 'person-profile') {
+      if (body == null && alreadyRegistered)
+        return {
+          'profile': {'subjectId': 'existing'}
+        };
+      registrationRole = body?['registrationRole'];
+    }
     if (path == 'person-registration' && body == null)
       return {
         'acknowledgementVersion': 'fixture',
@@ -45,12 +40,60 @@ class FixtureApi extends PersonOnboardingService {
   @override
   Future<bool> verifyPhoneCode(String code) async {
     calls.add('VERIFY_OTP');
-    if (alreadyRegistered) throw const PhoneAlreadyRegisteredException();
-    return false;
+
+    return validCode;
   }
 }
 
 void main() {
+  testWidgets('branch registration returns a verified employee after one OTP',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1150));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final api = FixtureApi(validCode: true);
+    Object? result;
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        home: Builder(
+            builder: (context) => TextButton(
+                  onPressed: () async {
+                    result = await Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => PersonRegistrationScreen(
+                        service: api,
+                        legalService: FakeLegal(),
+                        initialPhone: '07800000000',
+                        forBranchActivation: true,
+                      ),
+                    ));
+                  },
+                  child: const Text('ابدأ'),
+                )),
+      ),
+    ));
+    await tester.tap(find.text('ابدأ'));
+    await tester.pumpAndSettle();
+    expect(find.text('إنشاء حساب موظف'), findsOneWidget);
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), 'Test');
+    await tester.enterText(fields.at(1), 'Employee');
+    for (var i = 0; i < 2; i++) {
+      final consent = find.byType(CheckboxListTile).at(i);
+      await tester.ensureVisible(consent);
+      await tester.tap(consent);
+    }
+    await tester.ensureVisible(find.text('إرسال رمز التحقق'));
+    await tester.pump();
+    await tester.tap(find.text('إرسال رمز التحقق'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '123456');
+    await tester.tap(find.text('تأكيد الهاتف ومتابعة'));
+    await tester.pumpAndSettle();
+    expect(result, true);
+    expect(api.registrationRole, 'employee');
+    expect(api.calls.where((call) => call == 'SEND_OTP'), hasLength(1));
+    expect(api.calls.where((call) => call == 'VERIFY_OTP'), hasLength(1));
+    expect(find.text('ابدأ'), findsOneWidget);
+  });
   testWidgets(
       'phone-sized registration puts the expandable policies below the fields',
       (tester) async {
@@ -119,9 +162,6 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     final api = FixtureApi();
     await tester.pumpWidget(ProviderScope(
-        overrides: [
-          merchantEntryServiceProvider.overrideWithValue(FixtureEntry())
-        ],
         child: MaterialApp(
             home: PersonRegistrationScreen(
                 service: api, legalService: FakeLegal()))));
@@ -152,24 +192,20 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('registered phone returns to sign-in with the same number',
+  testWidgets(
+      'a verified existing account is reused without changing its profile',
       (tester) async {
     tester.view.physicalSize = const Size(1000, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final api = FixtureApi(alreadyRegistered: true);
-    String? signInPhone;
+    final api = FixtureApi(alreadyRegistered: true, validCode: true);
     await tester.pumpWidget(ProviderScope(
-      overrides: [
-        merchantEntryServiceProvider
-            .overrideWithValue(FixtureEntry(owner: true))
-      ],
       child: MaterialApp(
         home: Builder(
             builder: (context) => TextButton(
                   onPressed: () async {
-                    signInPhone = await Navigator.push<String>(
+                    await Navigator.push<void>(
                         context,
                         MaterialPageRoute(
                           builder: (_) => PersonRegistrationScreen(
@@ -196,11 +232,12 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('إرسال رمز التحقق'));
     await tester.pumpAndSettle();
-    expect(find.text('لديك حساب مالك بالفعل'), findsOneWidget);
-    expect(api.calls, isNot(contains('SEND_OTP')));
-    await tester.tap(find.text('تسجيل الدخول'));
+    expect(api.calls, contains('SEND_OTP'));
+    expect(api.calls, isNot(contains('person-profile:GET')));
+    await tester.enterText(find.byType(TextField), '٠۱۲٣45');
+    await tester.tap(find.text('تأكيد الهاتف ومتابعة'));
     await tester.pumpAndSettle();
-    expect(signInPhone, '+9647800000000');
+    expect(api.calls, contains('person-profile:GET'));
     expect(api.calls, isNot(contains('person-profile:POST')));
   });
 }

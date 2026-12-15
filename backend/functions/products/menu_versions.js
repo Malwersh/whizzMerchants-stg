@@ -44,7 +44,7 @@ function createMenuVersionService(db,{
   const taxonomy=await require('../shared/menu-taxonomy').publication(db,b,products,categories);
   const ordered=taxonomy.products.map(row=>({...project(row,PRODUCT_FIELDS.filter(k=>k!=='stock')),publishedCategory:categories.get(row.categoryId)})).sort((x,y)=>x.productId.localeCompare(y.productId));
   const contentHash=createHash('sha256').update(JSON.stringify(ordered)).digest('hex'),previous=await active(b);
-  if(previous?.contentHash===contentHash&&(!readDraftProducts||previous.sourceDraftVersion===(draft?.version||0))){const at=now().toISOString(),result={...previous,unchanged:true};await db.send(new TransactWriteCommand({TransactItems:[...(actor()?.deviceGuards||[]),{ConditionCheck:{TableName:platformTable,Key:{pk:pk(b),sk:'MENU_VERSION#ACTIVE'},ConditionExpression:'publishedVersion=:v AND contentHash=:h',ExpressionAttributeValues:{':v':previous.publishedVersion,':h':contentHash}}},{Put:{TableName:platformTable,Item:{...requestKey,businessId:b,result,createdAt:at,expiresAt:Math.floor(now().getTime()/1000)+90*86400},ConditionExpression:'attribute_not_exists(pk)'}}]}));return result;}
+  if(previous?.contentHash===contentHash&&(!readDraftProducts||previous.sourceDraftVersion===(draft?.version||0))){const at=now().toISOString(),result={...previous,unchanged:true};await db.send(new TransactWriteCommand({TransactItems:[...(actor()?.administrationGuards||actor()?.deviceGuards||[]),{ConditionCheck:{TableName:platformTable,Key:{pk:pk(b),sk:'MENU_VERSION#ACTIVE'},ConditionExpression:'publishedVersion=:v AND contentHash=:h',ExpressionAttributeValues:{':v':previous.publishedVersion,':h':contentHash}}},{Put:{TableName:platformTable,Item:{...requestKey,businessId:b,result,createdAt:at,expiresAt:Math.floor(now().getTime()/1000)+90*86400},ConditionExpression:'attribute_not_exists(pk)'}}]}));return result;}
   const clock=now(),createdAt=clock.toISOString(),epoch=clock.getTime(),version=epoch+'_'+nonce().replaceAll('-','').slice(0,12),expiresAt=Math.floor(epoch/1000)+90*86400;
   for(let i=0;i<ordered.length;i+=20){
    const TransactItems=ordered.slice(i,i+20).map(product=>({Put:{TableName:platformTable,Item:{pk:pk(b),sk:`MENU_VERSION#${version}#PRODUCT#${product.productId}`,businessId:b,version,productId:product.productId,product,createdAt},ConditionExpression:'attribute_not_exists(pk) AND attribute_not_exists(sk)'}}));
@@ -52,7 +52,7 @@ function createMenuVersionService(db,{
   }
   const pointer={pk:pk(b),sk:'MENU_VERSION#ACTIVE',businessId:b,publishedVersion:version,previousVersion:previous?.publishedVersion||null,menuVersion:Math.max(epoch,Number(previous?.menuVersion||0)+1),contentHash,productCount:ordered.length,...(readDraftProducts?{sourceDraftVersion:draft?.version||0}:{}),cuisineIds:[...new Set(ordered.filter(p=>p.isAvailable).flatMap(p=>p.cuisineIds||[]))],publishedAt:createdAt};
   const history={...pointer,sk:'MENU_HISTORY#'+version,version,status:'PUBLISHED',actorId:(actor()||{}).sub||'',createdAt,expiresAt};
-  await db.send(new TransactWriteCommand({TransactItems:[...(actor()?.deviceGuards||[]),...taxonomy.guards,
+  await db.send(new TransactWriteCommand({TransactItems:[...(actor()?.administrationGuards||actor()?.deviceGuards||[]),...taxonomy.guards,
    {ConditionCheck:{TableName:platformTable,Key:{pk:pk(b),sk:'MENU_DRAFT#META'},ConditionExpression:draft?'#v=:v':'attribute_not_exists(pk)',...(draft?{ExpressionAttributeNames:{'#v':'version'},ExpressionAttributeValues:{':v':draft.version}}:{})}},
    {Put:{TableName:platformTable,Item:pointer,ConditionExpression:previous?'publishedVersion=:v':'attribute_not_exists(pk)',...(previous?{ExpressionAttributeValues:{':v':previous.publishedVersion}}:{})}},
    {Put:{TableName:platformTable,Item:history,ConditionExpression:'attribute_not_exists(pk) AND attribute_not_exists(sk)'}},
@@ -73,7 +73,7 @@ function createMenuVersionService(db,{
   const clock=now(),at=clock.toISOString(),menuVersion=Math.max(clock.getTime(),Number(previous.menuVersion||0)+1);
   const pointer={...previous,publishedVersion:body.version,previousVersion:previous.publishedVersion,menuVersion,contentHash:meta.contentHash,productCount:meta.productCount,...(meta.sourceDraftVersion===undefined?{}:{sourceDraftVersion:meta.sourceDraftVersion}),cuisineIds:meta.cuisineIds||[],publishedAt:at};
   await db.send(new TransactWriteCommand({TransactItems:[
-   ...(actor()?.deviceGuards||[]),
+   ...(actor()?.administrationGuards||actor()?.deviceGuards||[]),
    {Put:{TableName:platformTable,Item:pointer,ConditionExpression:'publishedVersion=:v',ExpressionAttributeValues:{':v':previous.publishedVersion}}},
    {Put:{TableName:platformTable,Item:{...requestKey,businessId:b,version:body.version,result:pointer,createdAt:at,expiresAt:Math.floor(clock.getTime()/1000)+90*86400},ConditionExpression:'attribute_not_exists(pk)'}},
    {Update:{TableName:businessTable,Key:{businessId:b},UpdateExpression:'SET menuVersion=:m, menuLastUpdated=:at, publishedCuisineIds=:c',ConditionExpression:'businessId=:b'+branchFence().expression,ExpressionAttributeValues:{':m':menuVersion,':at':at,':b':b,...branchFence().values,':c':pointer.cuisineIds},...(Object.keys(branchFence().names).length?{ExpressionAttributeNames:branchFence().names}:{})}},

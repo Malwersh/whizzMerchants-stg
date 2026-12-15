@@ -4,12 +4,16 @@
   "description": "Wizz Business Authentication Lambda Function with automatic regionId assignment",
   "main": "unified_auth_handler.js",
   "dependencies": {
+    "@aws-crypto/sha256-js": "5.2.0",
     "@aws-sdk/client-cognito-identity-provider": "^3.x",
     "@aws-sdk/client-dynamodb": "^3.x",
     "@aws-sdk/client-lambda": "3.964.0",
     "@aws-sdk/client-s3": "^3.1152.0",
     "@aws-sdk/client-ssm": "3.1152.0",
     "@aws-sdk/lib-dynamodb": "^3.x",
-    "@aws-sdk/s3-request-presigner": "^3.1152.0"
+    "@aws-sdk/s3-request-presigner": "^3.1152.0",
+    "@smithy/signature-v4": "5.7.4",
+    "fast-xml-parser": "5.12.1",
+    "@aws-sdk/client-secrets-manager": "3.1152.0"
   }
 }

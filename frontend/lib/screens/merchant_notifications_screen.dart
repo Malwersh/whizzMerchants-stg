@@ -1,3 +1,6 @@
+import '../services/push_notifications_service.dart';
+import '../providers/branch_device_provider.dart';
+import '../services/merchant_order_notice_target.dart';
 import 'dart:async';
 import '../config/app_config.dart';
 import '../services/branch_employee_access.dart';
@@ -123,6 +126,33 @@ class _MerchantNotificationsScreenState
                   focusRequestKind:
                       item.data['requestKind']?.toString() ?? 'FUNDING')));
     } else if (item.orderId != null) {
+      if (merchantDualModePreview && widget.employeeAccess == null) {
+        final target = MerchantOrderNoticeTarget.parse({
+          ...item.data,
+          'type': 'merchant_order',
+          'action': 'new_order',
+          'businessId': item.businessId ?? widget.businessId,
+          'orderId': item.orderId,
+        });
+        if (target == null || target.businessId != widget.businessId) {
+          MerchantOrderNoticeTarget.feedback.value =
+              MerchantOrderNoticeTarget.accessDenied;
+        } else {
+          await PushNotificationsService.instance.openOrderNotice(target);
+        }
+        return;
+      }
+      final access = widget.employeeAccess;
+      if (access != null &&
+          (!access.canOrders ||
+              access.businessId != widget.businessId ||
+              (item.businessId != null &&
+                  item.businessId != access.businessId))) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text(MerchantOrderNoticeTarget.accessDenied),
+        ));
+        return;
+      }
       await Navigator.push(
           context,
           MaterialPageRoute(

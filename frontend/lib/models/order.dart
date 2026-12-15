@@ -1,3 +1,4 @@
+import '../utils/store_order_reference.dart';
 import 'delivery_address.dart';
 import '../core/utils/app_logger.dart';
 
@@ -33,6 +34,7 @@ class OrderItem {
   int quantity;
   String? notes;
   final List<String> modifiers;
+  final Map<String, int> optionChargesMinor;
 
   OrderItem({
     required this.id,
@@ -41,6 +43,7 @@ class OrderItem {
     required this.quantity,
     this.notes,
     this.modifiers = const [],
+    this.optionChargesMinor = const {},
   });
 
   // Getter for dishId (alias for id for backward compatibility)
@@ -59,6 +62,7 @@ class OrderItem {
           : _parsePrice(json['unitPrice']) / 1000,
       quantity: json['quantity'] ?? 1,
       notes: json['notes'] ?? json['specialInstructions'],
+      optionChargesMinor: _parseOptionCharges(json['optionPrices']),
       modifiers: [
         ...(json['optionSummary'] as List? ?? []).whereType<String>(),
         ...(json['modifiers'] as List? ?? [])
@@ -67,6 +71,20 @@ class OrderItem {
             .where((s) => s.isNotEmpty),
       ].where((label) => label.trim().isNotEmpty).toSet().toList(),
     );
+  }
+
+  static Map<String, int> _parseOptionCharges(dynamic value) {
+    if (value is! List) return const {};
+    final charges = <String, int>{};
+    for (final entry in value.whereType<Map>()) {
+      final label = entry['label'];
+      final charge = entry['unitChargeMinor'];
+      if (label is String && charge is int && charge >= 0) {
+        charges.update(label, (previous) => previous + charge,
+            ifAbsent: () => charge);
+      }
+    }
+    return Map.unmodifiable(charges);
   }
 
   static double _parsePrice(dynamic price) {
@@ -94,6 +112,11 @@ class OrderItem {
       'quantity': quantity,
       'notes': notes,
       'modifiers': modifiers.map((name) => {'name': name}).toList(),
+      if (optionChargesMinor.isNotEmpty)
+        'optionPrices': [
+          for (final entry in optionChargesMinor.entries)
+            {'label': entry.key, 'unitChargeMinor': entry.value},
+        ],
     };
   }
 
@@ -102,6 +125,8 @@ class OrderItem {
 
 class Order {
   final Map<String, num> receiptAmounts;
+  final Map<String, DateTime> monitoringMilestones;
+  final String? cancellationReason, returnReason, reportedPaymentMethod;
   final bool driverReplacementSearch;
   final bool driverSearchUnavailable;
   final Map<String, dynamic>? financialAssignment;
@@ -124,8 +149,14 @@ class Order {
   DateTime? updatedAt;
   String? notes;
   String? orderNumber; // Add order number
+  final String? storeOrderNumber;
+  final String? storeOrderBusinessDate;
   double deliveryFee; // Add delivery fee
   final String paymentMethod;
+  final String? paymentStatus;
+  final DateTime? confirmedAt, estimatedReadyAt, inKitchenAt;
+  final bool scheduled;
+  final DateTime? scheduledAt;
   final String? deliveryInstructions;
 
   // 🚗 معلومات السائق (عند التعيين)
@@ -140,6 +171,10 @@ class Order {
 
   Order({
     this.receiptAmounts = const {},
+    this.monitoringMilestones = const {},
+    this.cancellationReason,
+    this.returnReason,
+    this.reportedPaymentMethod,
     this.driverReplacementSearch = false,
     this.driverSearchUnavailable = false,
     this.financialAssignment,
@@ -162,8 +197,16 @@ class Order {
     this.updatedAt,
     this.notes,
     this.orderNumber,
+    this.storeOrderNumber,
+    this.storeOrderBusinessDate,
     this.deliveryFee = 0.0,
     this.paymentMethod = 'cash',
+    this.paymentStatus,
+    this.confirmedAt,
+    this.inKitchenAt,
+    this.scheduled = false,
+    this.scheduledAt,
+    this.estimatedReadyAt,
     this.deliveryInstructions,
     // Driver information
     this.driverId,
@@ -187,6 +230,9 @@ class Order {
     }
     return 'ORD$id';
   }
+
+  String get queueOrderNumber =>
+      storeOrderNumber ?? storeOrderReference(displayOrderNumber);
 
   factory Order.fromJson(Map<String, dynamic> json) {
     AppLogger.debug('Order.fromJson - Full JSON: ${json.keys.join(', ')}');
@@ -240,14 +286,54 @@ class Order {
           : null,
       items: _parseItems(json['items']),
       totalAmount: _parseTotalAmount(json),
+      monitoringMilestones: {
+        for (final key in const [
+          'createdAt',
+          'confirmedAt',
+          'inKitchenAt',
+          'readyAt',
+          'driverAssignedAt',
+          'startHeadingToStoreAt',
+          'arrivedAtStoreAt',
+          'pickedUpAt',
+          'startHeadingToCustomerAt',
+          'arrivedAtCustomerAt',
+          'deliveredAt',
+          'canceledAt',
+          'returnedAt',
+        ])
+          if (_parseDateTime(json[key]) case final time?) key: time,
+      },
+      cancellationReason: json['cancelReason']?.toString(),
+      returnReason: json['returnReason']?.toString(),
+      reportedPaymentMethod: json['paymentMethod']?.toString(),
       status: _parseOrderStatus(json['status'] ?? 'pending'),
       createdAt: _parseDateTime(json['createdAt']) ?? DateTime.now(),
       updatedAt:
           json['updatedAt'] != null ? _parseDateTime(json['updatedAt']) : null,
       notes: json['notes'],
       orderNumber: json['orderNumber'] ?? json['orderNumber_gsi'],
+      storeOrderNumber: switch (json['storeOrderNumber']) {
+        final String number when RegExp(r'^[0-9]{4,16}$').hasMatch(number) =>
+          number,
+        _ => null,
+      },
+      storeOrderBusinessDate: json['storeOrderBusinessDate']?.toString(),
       deliveryFee: _parseDeliveryFee(json),
       paymentMethod: json['paymentMethod']?.toString() ?? 'cash',
+      paymentStatus: json['paymentStatus']?.toString(),
+      confirmedAt: _parseDateTime(json['confirmedAt']),
+      inKitchenAt: _parseDateTime(json['inKitchenAt']),
+      scheduledAt: _parseDateTime(json['scheduledAt'] ?? json['scheduledTime']),
+      scheduled: json['scheduled'] == true ||
+          [
+            'scheduledAt',
+            'scheduledDate_gsi',
+            'scheduledTime',
+            'scheduledSlotId'
+          ].any((key) =>
+              json[key] is String && (json[key] as String).trim().isNotEmpty),
+      estimatedReadyAt: _parseDateTime(json['estimatedReadyAt']),
       deliveryInstructions: json['deliveryInstructions']?.toString(),
       // Parse driver information
       driverId: json['driverId'],
@@ -283,18 +369,26 @@ class Order {
       'discount_legacy': 'discount',
       'tip_legacy': 'tip',
       'packagingFee_legacy': 'packagingFee',
-      'tax_legacy': 'tax'
+      'tax_legacy': 'tax',
+      'rounding': 'rounding',
     };
     final pricing = json['pricing'];
     final amounts = <String, num>{};
     for (final e in fields.entries) {
       final canonical = pricing is Map ? pricing[e.value] : null;
-      final legacy = json[e.key] ?? (saved is Map ? saved[e.key] : null);
+      final legacy = (e.key == 'rounding' ? null : json[e.key]) ??
+          (saved is Map ? saved[e.key] : null);
       if (canonical is num && canonical.isFinite) {
         amounts[e.key] = canonical / 1000;
       } else if (legacy is num && legacy.isFinite) {
         amounts[e.key] = legacy;
       }
+    }
+    // Delivery completion persists the cash collection in whole IQD.
+    final cashCollected = json['cashCollectedAmount'] ??
+        (saved is Map ? saved['cashCollectedAmount'] : null);
+    if (cashCollected is int && cashCollected >= 0) {
+      amounts['cashCollectedAmount'] = cashCollected;
     }
     return Map<String, num>.unmodifiable(amounts);
   }
@@ -387,6 +481,7 @@ class Order {
       case 'confirmed':
         return OrderStatus.confirmed;
       case 'preparing':
+      case 'in_kitchen':
         return OrderStatus.preparing;
       case 'ready':
         return OrderStatus.ready; // backward compatibility
@@ -396,6 +491,7 @@ class Order {
       case 'reassigning': // 🔄 جاري البحث عن سائق بديل
         return OrderStatus.reassigning;
       // 🚗 حالات السائق - Driver states
+      case 'driver_assigned':
       case 'assigned': // تم تعيين سائق
         return OrderStatus.assigned;
       case 'heading_to_store': // السائق في طريقه للمطعم
@@ -463,6 +559,14 @@ class Order {
           merchantAcceptanceDeadlineAt?.toIso8601String(),
       'estimatedPreparationTime': estimatedPreparationTime,
       'paymentMethod': paymentMethod,
+      if (paymentStatus != null) 'paymentStatus': paymentStatus,
+      if (confirmedAt != null) 'confirmedAt': confirmedAt!.toIso8601String(),
+      if (inKitchenAt != null) 'inKitchenAt': inKitchenAt!.toIso8601String(),
+      if (scheduled) 'scheduled': true,
+      if (scheduledAt != null)
+        'scheduledAt': scheduledAt!.toUtc().toIso8601String(),
+      if (estimatedReadyAt != null)
+        'estimatedReadyAt': estimatedReadyAt!.toIso8601String(),
       'deliveryInstructions': deliveryInstructions,
       'businessId': businessId,
       'customerName': customerName,
@@ -540,8 +644,16 @@ class Order {
       updatedAt: updatedAt ?? this.updatedAt,
       notes: notes ?? this.notes,
       orderNumber: orderNumber ?? this.orderNumber,
+      storeOrderNumber: storeOrderNumber,
+      storeOrderBusinessDate: storeOrderBusinessDate,
       deliveryFee: deliveryFee ?? this.deliveryFee,
       paymentMethod: paymentMethod,
+      paymentStatus: paymentStatus,
+      confirmedAt: confirmedAt,
+      inKitchenAt: inKitchenAt,
+      scheduled: scheduled,
+      scheduledAt: scheduledAt,
+      estimatedReadyAt: estimatedReadyAt,
       deliveryInstructions: deliveryInstructions,
       // 🚗 Preserve driver information
       driverId: driverId ?? this.driverId,

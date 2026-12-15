@@ -1,10 +1,12 @@
+import '../services/branch_employee_access.dart';
+import 'branch_employee_status_control.dart';
+import '../config/app_config.dart';
 import '../screens/order_reception_settings_page.dart';
 import '../screens/merchant_wallet_accounts_screen.dart';
 import '../screens/merchant_notifications_screen.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/cupertino.dart';
 import '../core/theme/whizz_colors.dart';
-import '../l10n/app_localizations.dart';
+import 'branch_reception_toggle.dart';
 
 /// TopAppBar with integrated online/offline toggle
 /// This replaces the hamburger menu with a direct toggle
@@ -18,6 +20,9 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
   final Function(int)? onNavigate;
   final bool showToggle;
   final bool isLoading;
+  final BranchEmployeeAccess? employeeAccess;
+  final VoidCallback? onEmployeeWallet;
+  final VoidCallback? onSwitchMode;
 
   const TopAppBar({
     super.key,
@@ -30,14 +35,13 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.onNavigate,
     this.showToggle = true,
     this.isLoading = false,
+    this.employeeAccess,
+    this.onEmployeeWallet,
+    this.onSwitchMode,
   });
 
   @override
   Widget build(BuildContext context) {
-    final loc = AppLocalizations.of(context)!;
-    final theme = Theme.of(context);
-    final isIOS = theme.platform == TargetPlatform.iOS;
-
     final photo = businessPhotoUrl?.trim();
     const placeholder = CircleAvatar(
       radius: 19,
@@ -47,19 +51,33 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
     );
 
     final size = MediaQuery.sizeOf(context);
+    final access = employeeAccess;
     final controls = SizedBox(
         height: 60,
         child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              IconButton(
-                tooltip: 'مطاعمي وأنشطتي',
-                icon: const Icon(Icons.storefront_outlined,
-                    color: WhizzColors.secondary),
-                onPressed: () =>
-                    Navigator.of(context).popUntil((route) => route.isFirst),
-              ),
-              if (businessId != null && businessId!.isNotEmpty)
+              if (onSwitchMode != null)
+                IconButton(
+                  tooltip: access == null
+                      ? 'الانتقال إلى تشغيل المطعم'
+                      : 'الانتقال إلى إدارة النشاط التجاري',
+                  onPressed: onSwitchMode,
+                  icon: const Icon(Icons.swap_horiz),
+                ),
+              if (access == null)
+                IconButton(
+                  tooltip: 'مطاعمي وأنشطتي',
+                  icon: const Icon(Icons.storefront_outlined,
+                      color: WhizzColors.secondary),
+                  onPressed: () =>
+                      Navigator.of(context).popUntil((route) => route.isFirst),
+                ),
+              if (businessId != null &&
+                  businessId!.isNotEmpty &&
+                  (access == null ||
+                      (access.canOrders &&
+                          AppConfig.merchantInboxUrl.isNotEmpty)))
                 IconButton(
                     tooltip: 'الإشعارات',
                     icon: const Icon(Icons.notifications_none_rounded,
@@ -68,8 +86,10 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
                         context,
                         MaterialPageRoute(
                             builder: (_) => MerchantNotificationsScreen(
-                                businessId: businessId!)))),
-              if (businessId != null)
+                                businessId: businessId!,
+                                employeeAccess: access)))),
+              if (businessId != null &&
+                  (access == null || !AppConfig.isProduction))
                 IconButton(
                     tooltip: 'استقبال الطلبات',
                     icon: const Icon(Icons.tune_rounded),
@@ -77,99 +97,32 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
                         context,
                         MaterialPageRoute(
                             builder: (_) => OrderReceptionSettingsPage(
-                                businessId: businessId!)))),
-              IconButton(
-                  tooltip: 'محافظ المطاعم',
-                  icon: const Icon(Icons.account_balance_wallet_outlined,
-                      color: WhizzColors.secondary),
-                  onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                          builder: (_) => MerchantWalletAccountsScreen(
-                              preferredBusinessId: businessId)))),
-              if (showToggle) ...[
-                // Online/Offline Status Toggle
-                Container(
-                  margin:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: theme.colorScheme.primary,
-                      width: 2,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // Status indicator
-                      Container(
-                        width: 12,
-                        height: 12,
-                        decoration: BoxDecoration(
-                          color: isOnline
-                              ? theme.colorScheme.primary
-                              : theme.colorScheme.secondary,
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: (isOnline
-                                      ? theme.colorScheme.primary
-                                      : theme.colorScheme.secondary)
-                                  .withValues(alpha: 0.5),
-                              blurRadius: 3,
-                              spreadRadius: 1,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-
-                      // Status text
-                      Text(
-                        isOnline ? loc.online : loc.offline,
-                        style: TextStyle(
-                          color: theme.colorScheme.secondary,
-                          fontWeight: FontWeight.w600,
-                          fontSize: 14,
-                        ),
-                      ),
-
-                      const SizedBox(width: 10),
-
-                      // Toggle Switch
-                      Transform.scale(
-                        scale: 0.85, // Make switch smaller to fit
-                        child: isIOS
-                            ? CupertinoSwitch(
-                                value: isOnline,
-                                onChanged: onToggleStatus == null
-                                    ? null
-                                    : _handleToggle,
-                                activeTrackColor: theme.colorScheme.primary,
-                                inactiveTrackColor: theme.colorScheme.secondary,
-                              )
-                            : Switch.adaptive(
-                                value: isOnline,
-                                onChanged: onToggleStatus == null
-                                    ? null
-                                    : _handleToggle,
-                                activeColor: theme.colorScheme.primary,
-                                activeTrackColor: theme.colorScheme.secondary
-                                    .withValues(alpha: 0.5),
-                                inactiveTrackColor: theme.colorScheme.primary
-                                    .withValues(alpha: 0.3),
-                                materialTapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap,
-                              ),
-                      ),
-                    ],
-                  ),
+                                businessId: businessId!, access: access)))),
+              if (access == null || onEmployeeWallet != null)
+                IconButton(
+                    tooltip: 'محافظ المطاعم',
+                    icon: const Icon(Icons.account_balance_wallet_outlined,
+                        color: WhizzColors.secondary),
+                    onPressed: onEmployeeWallet ??
+                        () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => MerchantWalletAccountsScreen(
+                                    preferredBusinessId: businessId)))),
+              if (access != null) ...[
+                if (access.capabilities['editStatus'] == true)
+                  BranchEmployeeStatusControl(access: access),
+                IconButton(
+                  onPressed: access.lock,
+                  tooltip: 'قفل مهامي',
+                  icon: const Icon(Icons.lock_outline),
                 ),
               ],
+              if (access == null && showToggle)
+                BranchReceptionToggle(
+                  isOnline: isOnline,
+                  onChanged: onToggleStatus == null ? null : _handleToggle,
+                ),
             ])));
 
     return AppBar(

@@ -110,7 +110,9 @@ class _OrderReceptionSettingsPageState
   }
 
   Future<void> _save({bool pausing = false}) async {
-    if (!_canEdit || (pausing && (!_accepting || _paused))) return;
+    if (!_canEdit ||
+        (pausing && (!_accepting || _paused)) ||
+        (!pausing && widget.access?.storeOnly == true)) return;
     FocusManager.instance.primaryFocus?.unfocus();
     final raw = _minimumController.text.trim().replaceAllMapped(
           RegExp('[٠-٩]'),
@@ -576,7 +578,7 @@ class _OrderReceptionSettingsPageState
                         ),
                       if (_data != null) ...[
                         _receptionStatus(),
-                        _branchSettings(),
+                        if (widget.access?.storeOnly != true) _branchSettings(),
                         _temporaryPause(),
                       ],
                       _deviceSound(),

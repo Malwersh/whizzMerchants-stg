@@ -1,3 +1,4 @@
+import 'secure_token_storage.dart';
 import 'package:flutter/foundation.dart';
 import 'notification_sound_files.dart';
 export 'notification_sound_files.dart';
@@ -9,7 +10,6 @@ import '../config/app_config.dart';
 import '../providers/branch_device_provider.dart';
 import 'token_refresh_service.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'branch_device_service.dart';
 import 'sound_notification_settings.dart';
 /// Verified uploaded sounds and original assets, cached for offline playback.
@@ -45,7 +45,7 @@ class NotificationSoundPolicy {
   try{await prepareChannels();final prefs=await SharedPreferences.getInstance();final saved=prefs.getString('notification_sound_policy_v1');if(saved!=null){final cached=jsonDecode(saved);if(cached is Map&&cached['values'] is Map){await NotificationSoundFiles.adopt(List<dynamic>.from(cached['catalog']??[]),'merchant_orders');_values={..._values,...Map<String,dynamic>.from(cached['values'])};}}
   final token=await TokenRefreshService.getValidAccessToken();if(token==null){
    if(AppConfig.isProduction)return;
-   final paired=await const FlutterSecureStorage().read(key:BranchDeviceNotifier.key);if(paired==null)return;
+   final paired=await SecureTokenStorage.branchDeviceStorage.read(key:BranchDeviceNotifier.key);if(paired==null)return;
    final device=Map<String,dynamic>.from(jsonDecode(paired)),pushToken=await FirebaseMessaging.instance.getToken();if(pushToken==null)return;
    final response=await BranchDeviceService().call(device['deviceToken'],{'action':'register_push','pushToken':pushToken,'platform':defaultTargetPlatform==TargetPlatform.iOS?'ios':'android','soundReady':ready,'soundEnabled':SoundNotificationSettings().shouldPlaySound('new_order')});
    await adopt(response['notificationPolicy']??response['data']?['notificationPolicy']);return;

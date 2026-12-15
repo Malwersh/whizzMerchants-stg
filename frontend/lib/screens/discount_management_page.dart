@@ -1,3 +1,6 @@
+import '../services/branch_employee_access.dart';
+import 'package:uuid/uuid.dart';
+import 'dart:convert';
 import '../models/item_discount_title.dart';
 import '../models/discount_overlap.dart';
 import 'dart:io';
@@ -35,6 +38,7 @@ String _formatDiscountValue(double value) {
 class DiscountManagementPage extends StatefulWidget {
   final Business business;
   final List<Order> orders;
+  final BranchEmployeeAccess? employeeAccess;
   final VoidCallback? onNavigateToOrders;
   final Function(String, OrderStatus)? onOrderUpdated;
 
@@ -42,6 +46,7 @@ class DiscountManagementPage extends StatefulWidget {
     super.key,
     required this.business,
     required this.orders,
+    this.employeeAccess,
     this.onNavigateToOrders,
     this.onOrderUpdated,
   });
@@ -58,6 +63,113 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
   bool _isInitializing = true;
   bool _isLoading = false;
   String _selectedFilter = 'all'; // all, active, scheduled, expired
+
+  BranchEmployeeAccess? get access => widget.employeeAccess;
+  final _editableEmployeeDiscounts = <String>{};
+  final _employeeDiscountRequests = <String, String>{};
+  String? _employeeLoadError;
+
+  bool _canDiscount(String permission) =>
+      access == null || access!.capabilities[permission] == true;
+
+  bool _canModifyDiscount(Discount discount, String permission) =>
+      access == null ||
+      (_canDiscount(permission) &&
+          _editableEmployeeDiscounts.contains(discount.id) &&
+          (!discount.sharingLocked ||
+              permission == 'activateDiscounts' &&
+                  (discount.sharingCanActivate ||
+                      discount.status == DiscountStatus.active)));
+
+  Future<Map<String, dynamic>> _employeeDiscountCall(
+      Map<String, dynamic> body) {
+    final employee = access!;
+    return employee.managerSettings(body);
+  }
+
+  Future<void> _loadEmployeeDiscounts() async {
+    setState(() {
+      _isLoading = true;
+      _employeeLoadError = null;
+    });
+    try {
+      final discounts = <Discount>[];
+      final editable = <String>{};
+      final cursors = <String>{};
+      String? cursor;
+      do {
+        final result = await _employeeDiscountCall({
+          'action': 'discounts_list',
+          if (cursor != null) 'cursor': cursor,
+        });
+        if (!mounted) return;
+        for (final item in result['discounts'] as List? ?? const []) {
+          final discount = Discount.fromJson(Map<String, dynamic>.from(item));
+          discounts.add(discount);
+          if (item['editable'] == true) editable.add(discount.id);
+        }
+        cursor = result['nextCursor'] as String?;
+        if (cursor != null && !cursors.add(cursor)) {
+          throw StateError('تعذر إكمال تحميل الخصومات.');
+        }
+      } while (cursor != null);
+      if (mounted)
+        setState(() {
+          _discounts = discounts;
+          _editableEmployeeDiscounts
+            ..clear()
+            ..addAll(editable);
+        });
+    } catch (e) {
+      if (mounted)
+        setState(() {
+          _discounts = [];
+          _editableEmployeeDiscounts.clear();
+          _employeeLoadError = e.toString();
+        });
+    } finally {
+      if (mounted)
+        setState(() {
+          _isLoading = false;
+          _isInitializing = false;
+        });
+    }
+  }
+
+  Future<void> _saveEmployeeDiscount(Map<String, dynamic> body,
+      {bool refresh = true}) async {
+    final fingerprint = jsonEncode(body);
+    final requestId = _employeeDiscountRequests.putIfAbsent(
+        fingerprint, () => const Uuid().v4());
+    await _employeeDiscountCall({...body, 'requestId': requestId});
+    if (!mounted) return;
+    _employeeDiscountRequests.remove(fingerprint);
+    if (refresh) await _loadEmployeeDiscounts();
+  }
+
+  Future<void> _changeEmployeeDiscount(Discount discount,
+      {required bool remove}) async {
+    if (_isLoading ||
+        !_canModifyDiscount(
+            discount, remove ? 'deleteDiscounts' : 'activateDiscounts')) return;
+    setState(() => _isLoading = true);
+    try {
+      await _saveEmployeeDiscount({
+        'action': remove ? 'discounts_delete' : 'discounts_status',
+        'discountId': discount.id,
+        'baseRevision': discount.revision,
+        if (!remove) 'active': discount.status != DiscountStatus.active,
+      });
+    } catch (error) {
+      if (mounted)
+        showAdaptiveSnackBar(
+            context: context,
+            message: error.toString(),
+            type: AdaptiveSnackBarType.error);
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
 
   List<Discount> get _filteredDiscounts {
     switch (_selectedFilter) {
@@ -83,6 +195,10 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
   @override
   void initState() {
     super.initState();
+    if (access != null) {
+      _loadEmployeeDiscounts();
+      return;
+    }
     _appState.addListener(_onAppStateChanged);
     _validateAuthenticationAndInitialize();
   }
@@ -102,7 +218,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
 
   @override
   void dispose() {
-    _appState.removeListener(_onAppStateChanged);
+    if (access == null) _appState.removeListener(_onAppStateChanged);
     super.dispose();
   }
 
@@ -502,6 +618,13 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
   }
 
   Future<void> _deleteDiscount(String discountId) async {
+    if (access != null) {
+      final discount =
+          _discounts.where((item) => item.id == discountId).firstOrNull;
+      if (discount != null)
+        await _changeEmployeeDiscount(discount, remove: true);
+      return;
+    }
     final businessId = widget.business.id;
     String? baseRevision;
     for (final value in _discounts) {
@@ -613,6 +736,27 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
   }
 
   Future<void> _toggleDiscountStatus(Discount discount) async {
+    if (access != null) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(discount.status == DiscountStatus.active
+              ? 'إيقاف الخصم؟'
+              : 'تفعيل الخصم؟'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dialog, false),
+                child: const Text('رجوع')),
+            FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: const Text('تأكيد')),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      await _changeEmployeeDiscount(discount, remove: false);
+      return;
+    }
     if (discount.sharingLocked &&
         !discount.sharingCanActivate &&
         discount.status != DiscountStatus.active) {
@@ -763,6 +907,12 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                     children: [
                       // Header Section with Statistics
                       _buildHeaderSection(loc),
+                      if (_employeeLoadError != null)
+                        TextButton.icon(
+                          onPressed: _loadEmployeeDiscounts,
+                          icon: const Icon(Icons.refresh),
+                          label: Text(_employeeLoadError!),
+                        ),
 
                       // Discounts list
                       Expanded(
@@ -779,15 +929,24 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                         bottom: GoldenRatio.spacing12),
                                     child: DiscountCard(
                                       discount: discount,
-                                      onEdit: () =>
-                                          _showEditDiscountDialog(discount),
-                                      onDelete: () => discount.sharingLocked
-                                          ? _showSharedDiscountReplacement(
-                                              discount)
-                                          : _showDeleteConfirmationDialog(
-                                              discount),
-                                      onToggleStatus: () =>
-                                          _toggleDiscountStatus(discount),
+                                      onEdit: _canModifyDiscount(
+                                              discount, 'editDiscounts')
+                                          ? () =>
+                                              _showEditDiscountDialog(discount)
+                                          : null,
+                                      onDelete: _canModifyDiscount(
+                                              discount, 'deleteDiscounts')
+                                          ? () => discount.sharingLocked
+                                              ? _showSharedDiscountReplacement(
+                                                  discount)
+                                              : _showDeleteConfirmationDialog(
+                                                  discount)
+                                          : null,
+                                      onToggleStatus: _canModifyDiscount(
+                                              discount, 'activateDiscounts')
+                                          ? () =>
+                                              _toggleDiscountStatus(discount)
+                                          : null,
                                     ),
                                   );
                                 },
@@ -908,7 +1067,9 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
               ),
               SizedBox(height: GoldenRatio.spacing8),
               Text(
-                loc.createYourFirstDiscount,
+                _canDiscount('createDiscounts')
+                    ? loc.createYourFirstDiscount
+                    : loc.noDiscountsCreated,
                 textAlign: TextAlign.center,
                 style: TypographySystem.bodyLarge.copyWith(
                   color: WhizzColors.onSurface.withValues(alpha: 0.7),
@@ -973,54 +1134,56 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                 ),
               ),
 
-              SizedBox(height: GoldenRatio.spacing24),
-              Container(
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.primary,
-                  borderRadius: BorderRadius.circular(GoldenRatio.radiusLg),
-                  boxShadow: WhizzColors.elevation(2),
-                ),
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    onTap: () => _showCreateDiscountDialog(),
+              if (_canDiscount('createDiscounts'))
+                SizedBox(height: GoldenRatio.spacing24),
+              if (_canDiscount('createDiscounts'))
+                Container(
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.primary,
                     borderRadius: BorderRadius.circular(GoldenRatio.radiusLg),
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: GoldenRatio.spacing24,
-                        vertical: GoldenRatio.spacing16,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            padding:
-                                EdgeInsets.all(GoldenRatio.spacing8 * 0.75),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius:
-                                  BorderRadius.circular(GoldenRatio.spacing8),
+                    boxShadow: WhizzColors.elevation(2),
+                  ),
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: () => _showCreateDiscountDialog(),
+                      borderRadius: BorderRadius.circular(GoldenRatio.radiusLg),
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: GoldenRatio.spacing24,
+                          vertical: GoldenRatio.spacing16,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              padding:
+                                  EdgeInsets.all(GoldenRatio.spacing8 * 0.75),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius:
+                                    BorderRadius.circular(GoldenRatio.spacing8),
+                              ),
+                              child: Icon(
+                                Icons.add_rounded,
+                                color: Theme.of(context).colorScheme.primary,
+                                size: GoldenRatio.spacing18,
+                              ),
                             ),
-                            child: Icon(
-                              Icons.add_rounded,
-                              color: Theme.of(context).colorScheme.primary,
-                              size: GoldenRatio.spacing18,
+                            SizedBox(width: GoldenRatio.spacing12),
+                            Text(
+                              'إنشاء خصم',
+                              style: TypographySystem.titleMedium.copyWith(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
-                          ),
-                          SizedBox(width: GoldenRatio.spacing12),
-                          Text(
-                            'إنشاء خصم',
-                            style: TypographySystem.titleMedium.copyWith(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
             ],
           ),
         ), // Close Container
@@ -1072,10 +1235,11 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
   }
 
   void _showCreateDiscountDialog() {
-    _showDiscountDialog();
+    if (_canDiscount('createDiscounts')) _showDiscountDialog();
   }
 
   void _showEditDiscountDialog(Discount discount) {
+    if (!_canModifyDiscount(discount, 'editDiscounts')) return;
     if (discount.sharingLocked) {
       _showSharedDiscountReplacement(discount);
       return;
@@ -1232,6 +1396,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
               ));
       return;
     }
+    final employeeEditor = access != null;
     final isEditing = discount != null;
     discount ??= seed;
     var perItem = discount?.calculationMode == 'perItem';
@@ -1242,7 +1407,9 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
     final valueController = TextEditingController(
         text: discount != null ? _formatDiscountValue(discount.value) : '');
     final minOrderController = TextEditingController(
-        text: discount?.minimumOrderAmount.toString() ?? '');
+        text: discount?.minimumOrderAmount == null
+            ? ''
+            : _formatDiscountValue(discount!.minimumOrderAmount!));
 
     final totalUsesController =
         TextEditingController(text: discount?.maxUsage?.toString() ?? '');
@@ -1435,43 +1602,52 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                               mainAxisSize: MainAxisSize.min,
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                SwitchListTile.adaptive(
-                                  contentPadding: EdgeInsets.zero,
-                                  title: const Text('خصم على وجبات محددة',
-                                      style: TextStyle(
-                                          color: Color(0xFF00296B),
-                                          fontWeight: FontWeight.w600)),
-                                  subtitle: const Text(
-                                      'يظهر للزبون السعر القديم والجديد لكل وجبة تختارها.'),
-                                  value: perItem,
-                                  onChanged: (value) => setState(() {
-                                    perItem = value;
-                                    if (value) {
-                                      applicability =
-                                          DiscountApplicability.specificItems;
-                                      selectedCategoryIds.clear();
-                                      minOrderController.text = '0';
-                                      customerUsesController.clear();
-                                      discountCapController.clear();
-                                    }
-                                  }),
-                                ),
+                                if (!employeeEditor)
+                                  SwitchListTile.adaptive(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('خصم على وجبات محددة',
+                                        style: TextStyle(
+                                            color: Color(0xFF00296B),
+                                            fontWeight: FontWeight.w600)),
+                                    subtitle: const Text(
+                                        'يظهر للزبون السعر القديم والجديد لكل وجبة تختارها.'),
+                                    value: perItem,
+                                    onChanged: (value) => setState(() {
+                                      perItem = value;
+                                      if (value) {
+                                        applicability =
+                                            DiscountApplicability.specificItems;
+                                        selectedCategoryIds.clear();
+                                        minOrderController.text = '0';
+                                        customerUsesController.clear();
+                                        discountCapController.clear();
+                                      }
+                                    }),
+                                  ),
+                                if (employeeEditor && !isEditing)
+                                  const Text(
+                                      'يُحفظ الخصم متوقفًا إلى أن يفعّله موظف مخوّل.'),
                                 // Section: Basic Information
                                 DiscountFundingNotice(
                                   editing: isEditing,
                                   delivery:
                                       discountType == DiscountType.freeDelivery,
-                                  onReview: () => Navigator.of(context).push(
-                                      MaterialPageRoute(
-                                          builder: (_) =>
-                                              CommercialAgreementsScreen(
-                                                  forSharing: true,
-                                                  businessId:
-                                                      widget.business.id))),
+                                  onReview: employeeEditor
+                                      ? null
+                                      : () => Navigator.of(context).push(
+                                          MaterialPageRoute(
+                                              builder: (_) =>
+                                                  CommercialAgreementsScreen(
+                                                      forSharing: true,
+                                                      businessId:
+                                                          widget.business.id))),
                                 ),
                                 ExpansionTile(
                                   key: ValueKey('offer-details-$perItem'),
-                                  title: const Text('اسم العرض وصورته',
+                                  title: Text(
+                                      employeeEditor
+                                          ? 'اسم العرض'
+                                          : 'اسم العرض وصورته',
                                       style:
                                           TextStyle(color: Color(0xFF00296B))),
                                   subtitle: Text(perItem
@@ -1575,165 +1751,178 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                     ),
                                     SizedBox(height: AppSpacing.lg),
 
-                                    // Section: Discount Image (optional)
-                                    Text(
-                                      AppLocalizations.of(context)!.uploadImage,
-                                      style: AppTypography.titleMedium.copyWith(
-                                        color: WhizzColors.textPrimary,
-                                        fontWeight: FontWeight.w700,
+                                    if (!employeeEditor) ...[
+                                      // Section: Discount Image (optional)
+                                      Text(
+                                        AppLocalizations.of(context)!
+                                            .uploadImage,
+                                        style:
+                                            AppTypography.titleMedium.copyWith(
+                                          color: WhizzColors.textPrimary,
+                                          fontWeight: FontWeight.w700,
+                                        ),
                                       ),
-                                    ),
-                                    SizedBox(height: AppSpacing.sm),
-                                    Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        // Preview of picked file or existing URL
-                                        Container(
-                                          width: 72,
-                                          height: 72,
-                                          decoration: BoxDecoration(
-                                            color: WhizzColors.grey50,
-                                            borderRadius: BorderRadius.circular(
-                                                AppDimensions.borderRadiusMD),
-                                            border: Border.all(
-                                              color: WhizzColors.grey200,
-                                              width: 1,
+                                      SizedBox(height: AppSpacing.sm),
+                                      Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          // Preview of picked file or existing URL
+                                          Container(
+                                            width: 72,
+                                            height: 72,
+                                            decoration: BoxDecoration(
+                                              color: WhizzColors.grey50,
+                                              borderRadius:
+                                                  BorderRadius.circular(
+                                                      AppDimensions
+                                                          .borderRadiusMD),
+                                              border: Border.all(
+                                                color: WhizzColors.grey200,
+                                                width: 1,
+                                              ),
                                             ),
-                                          ),
-                                          clipBehavior: Clip.antiAlias,
-                                          child: _pickedImage != null
-                                              ? Image.file(
-                                                  _pickedImage!,
-                                                  fit: BoxFit.cover,
-                                                  width: 72,
-                                                  height: 72,
-                                                )
-                                              : (_existingImageUrl != null &&
-                                                      _existingImageUrl!
-                                                          .isNotEmpty)
-                                                  ? Image.network(
-                                                      _existingImageUrl!,
-                                                      fit: BoxFit.cover,
-                                                      width: 72,
-                                                      height: 72,
-                                                      errorBuilder: (context,
-                                                              error,
-                                                              stackTrace) =>
-                                                          Icon(
-                                                        Icons
-                                                            .broken_image_outlined,
+                                            clipBehavior: Clip.antiAlias,
+                                            child: _pickedImage != null
+                                                ? Image.file(
+                                                    _pickedImage!,
+                                                    fit: BoxFit.cover,
+                                                    width: 72,
+                                                    height: 72,
+                                                  )
+                                                : (_existingImageUrl != null &&
+                                                        _existingImageUrl!
+                                                            .isNotEmpty)
+                                                    ? Image.network(
+                                                        _existingImageUrl!,
+                                                        fit: BoxFit.cover,
+                                                        width: 72,
+                                                        height: 72,
+                                                        errorBuilder: (context,
+                                                                error,
+                                                                stackTrace) =>
+                                                            Icon(
+                                                          Icons
+                                                              .broken_image_outlined,
+                                                          color: WhizzColors
+                                                              .grey400,
+                                                        ),
+                                                      )
+                                                    : Icon(
+                                                        Icons.image_outlined,
                                                         color:
                                                             WhizzColors.grey400,
+                                                        size: AppDimensions
+                                                            .iconSizeLG,
                                                       ),
-                                                    )
-                                                  : Icon(
-                                                      Icons.image_outlined,
-                                                      color:
-                                                          WhizzColors.grey400,
-                                                      size: AppDimensions
-                                                          .iconSizeLG,
-                                                    ),
-                                        ),
-                                        SizedBox(width: AppSpacing.sm),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              OutlinedButton.icon(
-                                                onPressed: _uploadingImage
-                                                    ? null
-                                                    : () async {
-                                                        try {
-                                                          final XFile?
-                                                              pickedFile =
-                                                              await imagePicker
-                                                                  .pickImage(
-                                                            source: ImageSource
-                                                                .gallery,
-                                                          );
-                                                          if (pickedFile !=
-                                                              null) {
+                                          ),
+                                          SizedBox(width: AppSpacing.sm),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                OutlinedButton.icon(
+                                                  onPressed: _uploadingImage
+                                                      ? null
+                                                      : () async {
+                                                          try {
+                                                            final XFile?
+                                                                pickedFile =
+                                                                await imagePicker
+                                                                    .pickImage(
+                                                              source:
+                                                                  ImageSource
+                                                                      .gallery,
+                                                            );
+                                                            if (pickedFile !=
+                                                                null) {
+                                                              setState(() {
+                                                                _pickedImage =
+                                                                    File(pickedFile
+                                                                        .path);
+                                                                _existingImageUrl =
+                                                                    null;
+                                                              });
+                                                            }
+                                                          } catch (e) {
+                                                            AppLogger.error(
+                                                                '[DiscountManagement] Error picking image: $e');
+                                                            if (context
+                                                                .mounted) {
+                                                              showAdaptiveSnackBar(
+                                                                context:
+                                                                    context,
+                                                                message:
+                                                                    '${AppLocalizations.of(context)!.errorPickingImage}: $e',
+                                                                type:
+                                                                    AdaptiveSnackBarType
+                                                                        .error,
+                                                              );
+                                                            }
+                                                          }
+                                                        },
+                                                  icon: Icon(
+                                                    Icons
+                                                        .photo_library_outlined,
+                                                    size: AppDimensions
+                                                        .iconSizeSM,
+                                                  ),
+                                                  label: Text(
+                                                    (_pickedImage != null ||
+                                                            (_existingImageUrl !=
+                                                                    null &&
+                                                                _existingImageUrl!
+                                                                    .isNotEmpty))
+                                                        ? AppLocalizations.of(
+                                                                context)!
+                                                            .changeImage
+                                                        : AppLocalizations.of(
+                                                                context)!
+                                                            .uploadImage,
+                                                  ),
+                                                ),
+                                                if (_pickedImage != null ||
+                                                    (_existingImageUrl !=
+                                                            null &&
+                                                        _existingImageUrl!
+                                                            .isNotEmpty)) ...[
+                                                  SizedBox(
+                                                      height: AppSpacing.xs),
+                                                  TextButton.icon(
+                                                    onPressed: _uploadingImage
+                                                        ? null
+                                                        : () {
                                                             setState(() {
                                                               _pickedImage =
-                                                                  File(pickedFile
-                                                                      .path);
+                                                                  null;
                                                               _existingImageUrl =
                                                                   null;
                                                             });
-                                                          }
-                                                        } catch (e) {
-                                                          AppLogger.error(
-                                                              '[DiscountManagement] Error picking image: $e');
-                                                          if (context.mounted) {
-                                                            showAdaptiveSnackBar(
-                                                              context: context,
-                                                              message:
-                                                                  '${AppLocalizations.of(context)!.errorPickingImage}: $e',
-                                                              type:
-                                                                  AdaptiveSnackBarType
-                                                                      .error,
-                                                            );
-                                                          }
-                                                        }
-                                                      },
-                                                icon: Icon(
-                                                  Icons.photo_library_outlined,
-                                                  size:
-                                                      AppDimensions.iconSizeSM,
-                                                ),
-                                                label: Text(
-                                                  (_pickedImage != null ||
-                                                          (_existingImageUrl !=
-                                                                  null &&
-                                                              _existingImageUrl!
-                                                                  .isNotEmpty))
-                                                      ? AppLocalizations.of(
+                                                          },
+                                                    icon: Icon(
+                                                      Icons.close_rounded,
+                                                      size: AppDimensions
+                                                          .iconSizeSM,
+                                                      color: WhizzColors.error,
+                                                    ),
+                                                    label: Text(
+                                                      AppLocalizations.of(
                                                               context)!
-                                                          .changeImage
-                                                      : AppLocalizations.of(
-                                                              context)!
-                                                          .uploadImage,
-                                                ),
-                                              ),
-                                              if (_pickedImage != null ||
-                                                  (_existingImageUrl != null &&
-                                                      _existingImageUrl!
-                                                          .isNotEmpty)) ...[
-                                                SizedBox(height: AppSpacing.xs),
-                                                TextButton.icon(
-                                                  onPressed: _uploadingImage
-                                                      ? null
-                                                      : () {
-                                                          setState(() {
-                                                            _pickedImage = null;
-                                                            _existingImageUrl =
-                                                                null;
-                                                          });
-                                                        },
-                                                  icon: Icon(
-                                                    Icons.close_rounded,
-                                                    size: AppDimensions
-                                                        .iconSizeSM,
-                                                    color: WhizzColors.error,
+                                                          .delete,
+                                                      style: TextStyle(
+                                                          color: WhizzColors
+                                                              .error),
+                                                    ),
                                                   ),
-                                                  label: Text(
-                                                    AppLocalizations.of(
-                                                            context)!
-                                                        .delete,
-                                                    style: TextStyle(
-                                                        color:
-                                                            WhizzColors.error),
-                                                  ),
-                                                ),
+                                                ],
                                               ],
-                                            ],
+                                            ),
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                                    SizedBox(height: AppSpacing.lg),
+                                        ],
+                                      ),
+                                      SizedBox(height: AppSpacing.lg),
+                                    ],
                                   ],
                                 ),
                                 // Section: Discount Configuration
@@ -1749,6 +1938,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
 
                                 MerchantDiscountValueFields(
                                   type: discountType,
+                                  simpleOnly: employeeEditor,
                                   controller: valueController,
                                   onTypeChanged: (value) => setState(() {
                                     discountType = value;
@@ -2141,327 +2331,335 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                 ],
 
                                 // Discount Applicability Section
-                                Opacity(
-                                  opacity: (discountType ==
-                                              DiscountType.conditional ||
-                                          discountType == DiscountType.buyXGetY)
-                                      ? 0.5
-                                      : 1.0,
-                                  child: Container(
-                                    padding: const EdgeInsets.all(16),
-                                    decoration: BoxDecoration(
-                                      color: (discountType ==
-                                                  DiscountType.conditional ||
-                                              discountType ==
-                                                  DiscountType.buyXGetY)
-                                          ? WhizzColors.secondary
-                                              .withValues(alpha: 0.08)
-                                          : WhizzColors.secondary
-                                              .withValues(alpha: 0.08),
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(
-                                          color: (discountType ==
-                                                      DiscountType
-                                                          .conditional ||
-                                                  discountType ==
-                                                      DiscountType.buyXGetY)
-                                              ? WhizzColors.secondary
-                                                  .withValues(alpha: 0.2)
-                                              : WhizzColors.secondary
-                                                  .withValues(alpha: 0.2)),
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Icon(Icons.category,
-                                                color: WhizzColors.secondary,
-                                                size: 20),
-                                            const SizedBox(width: 8),
-                                            Text(
-                                              AppLocalizations.of(context)!
-                                                  .discountApplicability,
-                                              style: TextStyle(
-                                                fontWeight: FontWeight.w600,
-                                                color: WhizzColors.secondary,
+                                if (!employeeEditor)
+                                  Opacity(
+                                    opacity: (discountType ==
+                                                DiscountType.conditional ||
+                                            discountType ==
+                                                DiscountType.buyXGetY)
+                                        ? 0.5
+                                        : 1.0,
+                                    child: Container(
+                                      padding: const EdgeInsets.all(16),
+                                      decoration: BoxDecoration(
+                                        color: (discountType ==
+                                                    DiscountType.conditional ||
+                                                discountType ==
+                                                    DiscountType.buyXGetY)
+                                            ? WhizzColors.secondary
+                                                .withValues(alpha: 0.08)
+                                            : WhizzColors.secondary
+                                                .withValues(alpha: 0.08),
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                            color: (discountType ==
+                                                        DiscountType
+                                                            .conditional ||
+                                                    discountType ==
+                                                        DiscountType.buyXGetY)
+                                                ? WhizzColors.secondary
+                                                    .withValues(alpha: 0.2)
+                                                : WhizzColors.secondary
+                                                    .withValues(alpha: 0.2)),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Icon(Icons.category,
+                                                  color: WhizzColors.secondary,
+                                                  size: 20),
+                                              const SizedBox(width: 8),
+                                              Text(
+                                                AppLocalizations.of(context)!
+                                                    .discountApplicability,
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.w600,
+                                                  color: WhizzColors.secondary,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 12),
+                                          DropdownButtonFormField<
+                                              DiscountApplicability>(
+                                            value: applicability,
+                                            decoration: const InputDecoration(
+                                              border: OutlineInputBorder(),
+                                              isDense: true,
+                                              contentPadding:
+                                                  EdgeInsets.symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 8),
+                                            ),
+                                            isExpanded: true,
+                                            items: DiscountApplicability.values
+                                                .where((type) =>
+                                                    type !=
+                                                    DiscountApplicability
+                                                        .minimumOrder)
+                                                .map((applicabilityType) {
+                                              String label;
+                                              switch (applicabilityType) {
+                                                case DiscountApplicability
+                                                      .allItems:
+                                                  label = AppLocalizations.of(
+                                                          context)!
+                                                      .allItems;
+                                                  break;
+                                                case DiscountApplicability
+                                                      .specificItems:
+                                                  label = AppLocalizations.of(
+                                                          context)!
+                                                      .specificItems;
+                                                  break;
+                                                case DiscountApplicability
+                                                      .specificCategories:
+                                                  label = AppLocalizations.of(
+                                                          context)!
+                                                      .specificCategories;
+                                                  break;
+                                                case DiscountApplicability
+                                                      .minimumOrder:
+                                                  label = AppLocalizations.of(
+                                                          context)!
+                                                      .minimumOrder; // This won't be reached due to filter
+                                                  break;
+                                              }
+                                              return DropdownMenuItem<
+                                                  DiscountApplicability>(
+                                                value: applicabilityType,
+                                                child: Text(
+                                                  label,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  maxLines: 1,
+                                                ),
+                                              );
+                                            }).toList(),
+                                            // Disable for conditional and buyXGetY types
+                                            onChanged: (discountType ==
+                                                        DiscountType
+                                                            .conditional ||
+                                                    discountType ==
+                                                        DiscountType.buyXGetY)
+                                                ? null
+                                                : (value) {
+                                                    if (value != null) {
+                                                      setState(() {
+                                                        applicability = value;
+                                                        // Clear selections when changing applicability
+                                                        if (value !=
+                                                            DiscountApplicability
+                                                                .specificItems) {
+                                                          selectedItemIds
+                                                              .clear();
+                                                        }
+                                                        if (value !=
+                                                            DiscountApplicability
+                                                                .specificCategories) {
+                                                          selectedCategoryIds
+                                                              .clear();
+                                                        }
+                                                      });
+                                                    }
+                                                  },
+                                          ),
+
+                                          // Item Selection for Specific Items
+                                          if (applicability ==
+                                              DiscountApplicability
+                                                  .specificItems) ...[
+                                            const SizedBox(height: 12),
+                                            Container(
+                                              padding: const EdgeInsets.all(12),
+                                              decoration: BoxDecoration(
+                                                color:
+                                                    WhizzColors.surfaceVariant,
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                                border: Border.all(
+                                                    color: WhizzColors.border),
+                                              ),
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Row(
+                                                    children: [
+                                                      Icon(
+                                                          Icons.shopping_basket,
+                                                          size: 16,
+                                                          color: WhizzColors
+                                                              .textSecondary),
+                                                      const SizedBox(width: 8),
+                                                      Text(
+                                                        AppLocalizations.of(
+                                                                context)!
+                                                            .selectItems,
+                                                        style: TextStyle(
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          color: WhizzColors
+                                                              .textSecondary,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 8),
+                                                  GestureDetector(
+                                                    onTap: () =>
+                                                        _showItemSelectionDialog(
+                                                            selectedItemIds,
+                                                            setState),
+                                                    child: Container(
+                                                      padding:
+                                                          const EdgeInsets.all(
+                                                              8),
+                                                      decoration: BoxDecoration(
+                                                        border: Border.all(
+                                                            color: WhizzColors
+                                                                .border),
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(4),
+                                                      ),
+                                                      child: Row(
+                                                        children: [
+                                                          Expanded(
+                                                            child: Text(
+                                                              selectedItemIds
+                                                                      .isEmpty
+                                                                  ? AppLocalizations.of(
+                                                                          context)!
+                                                                      .noItemsSelected
+                                                                  : AppLocalizations.of(
+                                                                          context)!
+                                                                      .itemsSelected(
+                                                                          selectedItemIds
+                                                                              .length),
+                                                              style: TextStyle(
+                                                                color: selectedItemIds.isEmpty
+                                                                    ? WhizzColors
+                                                                        .textSecondary
+                                                                    : WhizzColors
+                                                                        .textPrimary,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                          Icon(
+                                                              Icons
+                                                                  .arrow_drop_down,
+                                                              color: WhizzColors
+                                                                  .textSecondary),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
                                               ),
                                             ),
                                           ],
-                                        ),
-                                        const SizedBox(height: 12),
-                                        DropdownButtonFormField<
-                                            DiscountApplicability>(
-                                          value: applicability,
-                                          decoration: const InputDecoration(
-                                            border: OutlineInputBorder(),
-                                            isDense: true,
-                                            contentPadding:
-                                                EdgeInsets.symmetric(
-                                                    horizontal: 8, vertical: 8),
-                                          ),
-                                          isExpanded: true,
-                                          items: DiscountApplicability.values
-                                              .where((type) =>
-                                                  type !=
-                                                  DiscountApplicability
-                                                      .minimumOrder)
-                                              .map((applicabilityType) {
-                                            String label;
-                                            switch (applicabilityType) {
-                                              case DiscountApplicability
-                                                    .allItems:
-                                                label = AppLocalizations.of(
-                                                        context)!
-                                                    .allItems;
-                                                break;
-                                              case DiscountApplicability
-                                                    .specificItems:
-                                                label = AppLocalizations.of(
-                                                        context)!
-                                                    .specificItems;
-                                                break;
-                                              case DiscountApplicability
-                                                    .specificCategories:
-                                                label = AppLocalizations.of(
-                                                        context)!
-                                                    .specificCategories;
-                                                break;
-                                              case DiscountApplicability
-                                                    .minimumOrder:
-                                                label = AppLocalizations.of(
-                                                        context)!
-                                                    .minimumOrder; // This won't be reached due to filter
-                                                break;
-                                            }
-                                            return DropdownMenuItem<
-                                                DiscountApplicability>(
-                                              value: applicabilityType,
-                                              child: Text(
-                                                label,
-                                                overflow: TextOverflow.ellipsis,
-                                                maxLines: 1,
+
+                                          // Category Selection for Specific Categories
+                                          if (applicability ==
+                                              DiscountApplicability
+                                                  .specificCategories) ...[
+                                            const SizedBox(height: 12),
+                                            Container(
+                                              padding: const EdgeInsets.all(12),
+                                              decoration: BoxDecoration(
+                                                color:
+                                                    WhizzColors.surfaceVariant,
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                                border: Border.all(
+                                                    color: WhizzColors.border),
                                               ),
-                                            );
-                                          }).toList(),
-                                          // Disable for conditional and buyXGetY types
-                                          onChanged: (discountType ==
-                                                      DiscountType
-                                                          .conditional ||
-                                                  discountType ==
-                                                      DiscountType.buyXGetY)
-                                              ? null
-                                              : (value) {
-                                                  if (value != null) {
-                                                    setState(() {
-                                                      applicability = value;
-                                                      // Clear selections when changing applicability
-                                                      if (value !=
-                                                          DiscountApplicability
-                                                              .specificItems) {
-                                                        selectedItemIds.clear();
-                                                      }
-                                                      if (value !=
-                                                          DiscountApplicability
-                                                              .specificCategories) {
-                                                        selectedCategoryIds
-                                                            .clear();
-                                                      }
-                                                    });
-                                                  }
-                                                },
-                                        ),
-
-                                        // Item Selection for Specific Items
-                                        if (applicability ==
-                                            DiscountApplicability
-                                                .specificItems) ...[
-                                          const SizedBox(height: 12),
-                                          Container(
-                                            padding: const EdgeInsets.all(12),
-                                            decoration: BoxDecoration(
-                                              color: WhizzColors.surfaceVariant,
-                                              borderRadius:
-                                                  BorderRadius.circular(6),
-                                              border: Border.all(
-                                                  color: WhizzColors.border),
-                                            ),
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Row(
-                                                  children: [
-                                                    Icon(Icons.shopping_basket,
-                                                        size: 16,
-                                                        color: WhizzColors
-                                                            .textSecondary),
-                                                    const SizedBox(width: 8),
-                                                    Text(
-                                                      AppLocalizations.of(
-                                                              context)!
-                                                          .selectItems,
-                                                      style: TextStyle(
-                                                        fontWeight:
-                                                            FontWeight.w600,
-                                                        color: WhizzColors
-                                                            .textSecondary,
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                                const SizedBox(height: 8),
-                                                GestureDetector(
-                                                  onTap: () =>
-                                                      _showItemSelectionDialog(
-                                                          selectedItemIds,
-                                                          setState),
-                                                  child: Container(
-                                                    padding:
-                                                        const EdgeInsets.all(8),
-                                                    decoration: BoxDecoration(
-                                                      border: Border.all(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Row(
+                                                    children: [
+                                                      Icon(Icons.folder,
+                                                          size: 16,
                                                           color: WhizzColors
-                                                              .border),
-                                                      borderRadius:
-                                                          BorderRadius.circular(
-                                                              4),
-                                                    ),
-                                                    child: Row(
-                                                      children: [
-                                                        Expanded(
-                                                          child: Text(
-                                                            selectedItemIds
-                                                                    .isEmpty
-                                                                ? AppLocalizations.of(
-                                                                        context)!
-                                                                    .noItemsSelected
-                                                                : AppLocalizations.of(
-                                                                        context)!
-                                                                    .itemsSelected(
-                                                                        selectedItemIds
-                                                                            .length),
-                                                            style: TextStyle(
-                                                              color: selectedItemIds
+                                                              .textSecondary),
+                                                      const SizedBox(width: 8),
+                                                      Text(
+                                                        AppLocalizations.of(
+                                                                context)!
+                                                            .selectCategories,
+                                                        style: TextStyle(
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          color: WhizzColors
+                                                              .textSecondary,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 8),
+                                                  GestureDetector(
+                                                    onTap: () =>
+                                                        _showCategorySelectionDialog(
+                                                            selectedCategoryIds,
+                                                            setState),
+                                                    child: Container(
+                                                      padding:
+                                                          const EdgeInsets.all(
+                                                              8),
+                                                      decoration: BoxDecoration(
+                                                        border: Border.all(
+                                                            color: WhizzColors
+                                                                .border),
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(4),
+                                                      ),
+                                                      child: Row(
+                                                        children: [
+                                                          Expanded(
+                                                            child: Text(
+                                                              selectedCategoryIds
                                                                       .isEmpty
-                                                                  ? WhizzColors
-                                                                      .textSecondary
-                                                                  : WhizzColors
-                                                                      .textPrimary,
+                                                                  ? AppLocalizations.of(
+                                                                          context)!
+                                                                      .noCategoriesSelected
+                                                                  : AppLocalizations.of(
+                                                                          context)!
+                                                                      .categoriesSelected(
+                                                                          selectedCategoryIds
+                                                                              .length),
+                                                              style: TextStyle(
+                                                                color: selectedCategoryIds.isEmpty
+                                                                    ? WhizzColors
+                                                                        .textSecondary
+                                                                    : WhizzColors
+                                                                        .textPrimary,
+                                                              ),
                                                             ),
                                                           ),
-                                                        ),
-                                                        Icon(
-                                                            Icons
-                                                                .arrow_drop_down,
-                                                            color: WhizzColors
-                                                                .textSecondary),
-                                                      ],
-                                                    ),
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ],
-
-                                        // Category Selection for Specific Categories
-                                        if (applicability ==
-                                            DiscountApplicability
-                                                .specificCategories) ...[
-                                          const SizedBox(height: 12),
-                                          Container(
-                                            padding: const EdgeInsets.all(12),
-                                            decoration: BoxDecoration(
-                                              color: WhizzColors.surfaceVariant,
-                                              borderRadius:
-                                                  BorderRadius.circular(6),
-                                              border: Border.all(
-                                                  color: WhizzColors.border),
-                                            ),
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Row(
-                                                  children: [
-                                                    Icon(Icons.folder,
-                                                        size: 16,
-                                                        color: WhizzColors
-                                                            .textSecondary),
-                                                    const SizedBox(width: 8),
-                                                    Text(
-                                                      AppLocalizations.of(
-                                                              context)!
-                                                          .selectCategories,
-                                                      style: TextStyle(
-                                                        fontWeight:
-                                                            FontWeight.w600,
-                                                        color: WhizzColors
-                                                            .textSecondary,
+                                                          Icon(
+                                                              Icons
+                                                                  .arrow_drop_down,
+                                                              color: WhizzColors
+                                                                  .textSecondary),
+                                                        ],
                                                       ),
                                                     ),
-                                                  ],
-                                                ),
-                                                const SizedBox(height: 8),
-                                                GestureDetector(
-                                                  onTap: () =>
-                                                      _showCategorySelectionDialog(
-                                                          selectedCategoryIds,
-                                                          setState),
-                                                  child: Container(
-                                                    padding:
-                                                        const EdgeInsets.all(8),
-                                                    decoration: BoxDecoration(
-                                                      border: Border.all(
-                                                          color: WhizzColors
-                                                              .border),
-                                                      borderRadius:
-                                                          BorderRadius.circular(
-                                                              4),
-                                                    ),
-                                                    child: Row(
-                                                      children: [
-                                                        Expanded(
-                                                          child: Text(
-                                                            selectedCategoryIds
-                                                                    .isEmpty
-                                                                ? AppLocalizations.of(
-                                                                        context)!
-                                                                    .noCategoriesSelected
-                                                                : AppLocalizations.of(
-                                                                        context)!
-                                                                    .categoriesSelected(
-                                                                        selectedCategoryIds
-                                                                            .length),
-                                                            style: TextStyle(
-                                                              color: selectedCategoryIds
-                                                                      .isEmpty
-                                                                  ? WhizzColors
-                                                                      .textSecondary
-                                                                  : WhizzColors
-                                                                      .textPrimary,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                        Icon(
-                                                            Icons
-                                                                .arrow_drop_down,
-                                                            color: WhizzColors
-                                                                .textSecondary),
-                                                      ],
-                                                    ),
                                                   ),
-                                                ),
-                                              ],
+                                                ],
+                                              ),
                                             ),
-                                          ),
+                                          ],
                                         ],
-                                      ],
+                                      ),
                                     ),
-                                  ),
-                                ), // Close Opacity widget
+                                  ), // Close Opacity widget
 
                                 // Add notice for disabled applicability
                                 if (discountType == DiscountType.conditional ||
@@ -2490,13 +2688,15 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                   ),
                                 ],
 
-                                _alternativeOfferNotice(
-                                    applicability: applicability,
-                                    items: selectedItemIds,
-                                    categories: selectedCategoryIds,
-                                    start: startDate,
-                                    end: endDate,
-                                    currentId: isEditing ? discount?.id : null),
+                                if (!employeeEditor)
+                                  _alternativeOfferNotice(
+                                      applicability: applicability,
+                                      items: selectedItemIds,
+                                      categories: selectedCategoryIds,
+                                      start: startDate,
+                                      end: endDate,
+                                      currentId:
+                                          isEditing ? discount?.id : null),
                                 if (perItem)
                                   ExpansionTile(
                                     title: const Text('إعدادات إضافية',
@@ -2524,12 +2724,13 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                     ],
                                   ),
                                 if (!perItem) ...[
-                                  MerchantDiscountUsageFields(
-                                      total: totalUsesController,
-                                      customer: customerUsesController,
-                                      cap: discountCapController,
-                                      percentage: discountType ==
-                                          DiscountType.percentage),
+                                  if (!employeeEditor)
+                                    MerchantDiscountUsageFields(
+                                        total: totalUsesController,
+                                        customer: customerUsesController,
+                                        cap: discountCapController,
+                                        percentage: discountType ==
+                                            DiscountType.percentage),
                                   const SizedBox(height: 10),
                                   TextFormField(
                                     controller: minOrderController,
@@ -2708,6 +2909,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                               child: Material(
                                 color: Colors.transparent,
                                 child: InkWell(
+                                  key: const ValueKey('discount-save'),
                                   onTap: () async {
                                     if (submitting) return;
                                     submissionMessage.value = '';
@@ -2914,6 +3116,62 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                         imageUrl: imageUrl,
                                       );
 
+                                      if (employeeEditor) {
+                                        final minimum = double.tryParse(
+                                                minOrderController.text) ??
+                                            0;
+                                        final value = newDiscount.value;
+                                        if (minimum < 0 ||
+                                            minimum !=
+                                                minimum.truncateToDouble() ||
+                                            minimum > 1000000000 ||
+                                            discountType ==
+                                                    DiscountType.fixedAmount &&
+                                                (value !=
+                                                        value
+                                                            .truncateToDouble() ||
+                                                    value > 1000000000)) {
+                                          submissionMessage.value =
+                                              'أدخل مبلغًا صحيحًا بالدينار.';
+                                          return;
+                                        }
+                                        try {
+                                          await _saveEmployeeDiscount({
+                                            'action': isEditing
+                                                ? 'discounts_update'
+                                                : 'discounts_create',
+                                            if (isEditing) ...{
+                                              'discountId': newDiscount.id,
+                                              'baseRevision':
+                                                  newDiscount.revision,
+                                            },
+                                            'data': {
+                                              'title': newDiscount.title,
+                                              'description':
+                                                  discount?.description ?? '',
+                                              'type': discountType.name,
+                                              'value': value,
+                                              'minimumOrderAmount':
+                                                  minimum.toInt(),
+                                              'validFrom': startDate
+                                                  .toUtc()
+                                                  .toIso8601String(),
+                                              'validTo': endDate
+                                                  .toUtc()
+                                                  .toIso8601String(),
+                                            },
+                                          }, refresh: false);
+                                          if (!mounted || !context.mounted)
+                                            return;
+                                          Navigator.of(context).pop();
+                                          await _loadEmployeeDiscounts();
+                                        } catch (error) {
+                                          if (context.mounted)
+                                            submissionMessage.value =
+                                                error.toString();
+                                        }
+                                        return;
+                                      }
                                       Navigator.of(context).pop();
 
                                       // Call API methods to create or update the discount
@@ -3451,14 +3709,24 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
       child: Column(
         children: [
           // Filter chips
-          Align(
-            alignment: AlignmentDirectional.centerEnd,
-            child: TextButton.icon(
-              onPressed: _isLoading ? null : _showCreateDiscountDialog,
-              icon: const Icon(Icons.add_rounded),
-              label: Text('إنشاء خصم'),
+          if (access != null)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: IconButton(
+                onPressed: _isLoading ? null : _loadEmployeeDiscounts,
+                tooltip: 'تحديث',
+                icon: const Icon(Icons.refresh),
+              ),
             ),
-          ),
+          if (_canDiscount('createDiscounts'))
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton.icon(
+                onPressed: _isLoading ? null : _showCreateDiscountDialog,
+                icon: const Icon(Icons.add_rounded),
+                label: Text('إنشاء خصم'),
+              ),
+            ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
@@ -3580,9 +3848,9 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
 // Top-level widget for individual discount cards
 class DiscountCard extends StatelessWidget {
   final Discount discount;
-  final VoidCallback onEdit;
-  final VoidCallback onDelete;
-  final VoidCallback onToggleStatus;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
+  final VoidCallback? onToggleStatus;
 
   const DiscountCard({
     super.key,
@@ -3788,8 +4056,9 @@ class DiscountCard extends StatelessWidget {
                   // Explicit actions for approved shared campaigns.
                   if (discount.sharingLocked)
                     Wrap(spacing: 8, runSpacing: 8, children: [
-                      if (discount.status == DiscountStatus.active ||
-                          discount.sharingCanActivate)
+                      if (onToggleStatus != null &&
+                          (discount.status == DiscountStatus.active ||
+                              discount.sharingCanActivate))
                         TextButton.icon(
                             onPressed: onToggleStatus,
                             icon: Icon(discount.status == DiscountStatus.active
@@ -3798,43 +4067,52 @@ class DiscountCard extends StatelessWidget {
                             label: Text(discount.status == DiscountStatus.active
                                 ? 'إيقاف الخصم'
                                 : 'تشغيل الخصم')),
-                      OutlinedButton.icon(
-                          onPressed: onEdit,
-                          icon: const Icon(Icons.copy_outlined),
-                          label: Text(discount.status == DiscountStatus.active
-                              ? 'إيقاف الخصم وإنشاء بديل'
-                              : 'إنشاء خصم بديل')),
+                      if (onEdit != null)
+                        OutlinedButton.icon(
+                            onPressed: onEdit,
+                            icon: const Icon(Icons.copy_outlined),
+                            label: Text(discount.status == DiscountStatus.active
+                                ? 'إيقاف الخصم وإنشاء بديل'
+                                : 'إنشاء خصم بديل')),
                     ]),
                   // Actions for independently funded discounts.
                   if (!discount.sharingLocked)
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
-                        _buildActionButton(
-                          icon: discount.status == DiscountStatus.inactive
-                              ? Icons.play_arrow_outlined
-                              : Icons.pause_outlined,
-                          color: discount.status == DiscountStatus.inactive
-                              ? Colors.green
-                              : WhizzColors.secondary,
-                          onPressed: onToggleStatus,
-                        ),
+                        if (onToggleStatus != null)
+                          _buildActionButton(
+                            icon: discount.status == DiscountStatus.inactive
+                                ? Icons.play_arrow_outlined
+                                : Icons.pause_outlined,
+                            color: discount.status == DiscountStatus.inactive
+                                ? Colors.green
+                                : WhizzColors.secondary,
+                            onPressed: onToggleStatus,
+                            tooltip: discount.status == DiscountStatus.active
+                                ? 'إيقاف الخصم'
+                                : 'تفعيل الخصم',
+                          ),
                         SizedBox(width: GoldenRatio.spacing8),
-                        _buildActionButton(
-                          icon: discount.sharingLocked
-                              ? Icons.copy_outlined
-                              : Icons.edit_outlined,
-                          color: WhizzColors.secondary,
-                          onPressed: onEdit,
-                        ),
+                        if (onEdit != null)
+                          _buildActionButton(
+                            icon: discount.sharingLocked
+                                ? Icons.copy_outlined
+                                : Icons.edit_outlined,
+                            color: WhizzColors.secondary,
+                            onPressed: onEdit,
+                            tooltip: 'تعديل الخصم',
+                          ),
                         SizedBox(width: GoldenRatio.spacing8),
-                        _buildActionButton(
-                          icon: discount.sharingLocked
-                              ? Icons.stop_circle_outlined
-                              : Icons.delete_outline,
-                          color: WhizzColors.error,
-                          onPressed: onDelete,
-                        ),
+                        if (onDelete != null)
+                          _buildActionButton(
+                            icon: discount.sharingLocked
+                                ? Icons.stop_circle_outlined
+                                : Icons.delete_outline,
+                            color: WhizzColors.error,
+                            onPressed: onDelete,
+                            tooltip: 'حذف الخصم',
+                          ),
                       ],
                     ),
                 ],
@@ -3885,7 +4163,8 @@ class DiscountCard extends StatelessWidget {
   Widget _buildActionButton({
     required IconData icon,
     required Color color,
-    required VoidCallback onPressed,
+    required VoidCallback? onPressed,
+    String? tooltip,
   }) {
     return Container(
       decoration: BoxDecoration(
@@ -3899,6 +4178,7 @@ class DiscountCard extends StatelessWidget {
       child: IconButton(
         icon: Icon(icon, color: color, size: GoldenRatio.spacing18),
         onPressed: onPressed,
+        tooltip: tooltip,
         padding: EdgeInsets.all(GoldenRatio.spacing8),
         constraints: BoxConstraints(),
       ),

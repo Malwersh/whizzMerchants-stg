@@ -3,6 +3,56 @@ Transform: AWS::Serverless-2016-10-31
 Description: Wizz Merchants API - Complete Backend Stack v3.0
 
 Parameters:
+  UnifiedAuthKitchenDisplayEnabled:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Description: Preserve the deployed Unified Auth kitchen display switch.
+  UnifiedAuthKitchenDisplayUrl:
+    Type: String
+    NoEcho: true
+    Description: Supply the existing Unified Auth kitchen display endpoint.
+  UnifiedAuthPosLogsTable:
+    Type: String
+    MinLength: 1
+    Description: Preserve the deployed Unified Auth POS logs table.
+  MerchantDevicePairingLimits:
+    Type: String
+    Default: '{}'
+    Description: Server-side overrides for bounded merchant device pairing counters.
+  MerchantLegacyDevicePairing:
+    Type: String
+    Default: 'enabled'
+    AllowedValues: ['enabled', 'disabled']
+  MerchantLegacyDeviceDisconnect:
+    Type: String
+    Default: 'enabled'
+    AllowedValues: ['enabled', 'disabled']
+  PersonalOtpProtectionPolicy:
+    Type: String
+    Default: '{}'
+    Description: JSON overrides for the central personal OTP protection policy
+  MerchantDeviceActivationKey:
+    Type: String
+    NoEcho: true
+    Default: ''
+    MinLength: 0
+    AllowedPattern: '^$|^[A-Za-z0-9_-]{32,128}$'
+  MerchantCentralPrintMode:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [DISABLED, PREVIEW]
+  MerchantPrintVerifiedBranches:
+    Type: String
+    Default: ''
+    Description: Comma-separated branches approved after verifying legacy and external automatic printing is isolated
+  PrintAcceptanceStreamArn:
+    Type: String
+    Default: ''
+    Description: Optional WizzOrders stream with old and new images for the staging print worker
+  PrintAcceptanceFailureBucketArn:
+    Type: String
+    Default: ''
+    Description: Optional private bucket for inspecting and replaying failed print acceptance events
   CommercialAdminEnabled:
     Type: String
     Default: 'false'
@@ -86,6 +136,8 @@ Globals:
     Environment:
       Variables:
         MERCHANT_STAFF_PERMISSION_MODE: !Ref MerchantStaffPermissionMode
+        MERCHANT_CENTRAL_PRINT_MODE: !Ref MerchantCentralPrintMode
+        MERCHANT_PRINT_VERIFIED_BRANCHES: !Ref MerchantPrintVerifiedBranches
         ENVIRONMENT: !Ref Stage
         USERS_TABLE: WhizzMerchants_Users
         BUSINESSES_TABLE: WhizzMerchants_Businesses
@@ -128,10 +180,64 @@ Globals:
     Tracing: Active
 
 Conditions:
+  ConfigurePrintAcceptanceConsumer: !And
+    - !Equals [!Ref Stage, staging]
+    - !Equals [!Ref MerchantCentralPrintMode, PREVIEW]
+    - !Not [!Equals [!Ref PrintAcceptanceStreamArn, '']]
+    - !Not [!Equals [!Ref PrintAcceptanceFailureBucketArn, '']]
   IsFinancialReturnStaging: !Equals [!Ref Stage, staging]
   CreateBusinessPhotosBucket: !Equals [!Ref BusinessPhotosBucketName, ""]
 
 Resources:
+  PrintAcceptanceConsumer:
+    Type: AWS::Serverless::Function
+    Condition: ConfigurePrintAcceptanceConsumer
+    Properties:
+      CodeUri: functions/streams/
+      Handler: print_acceptance_handler.handler
+      Environment:
+        Variables:
+          PRINT_PLATFORM_TABLE: staging-MerchantPlatform
+          PRINT_LIFECYCLE_TABLE: staging-AccountDeletion
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:DescribeStream, dynamodb:GetRecords, dynamodb:GetShardIterator, dynamodb:ListStreams]
+              Resource: !Ref PrintAcceptanceStreamArn
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
+              Resource:
+                - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/WizzOrders
+                - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/WhizzMerchants_Businesses
+                - !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-AccountDeletion
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem, dynamodb:PutItem]
+              Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-MerchantPlatform
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !Ref PrintAcceptanceFailureBucketArn
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub '${PrintAcceptanceFailureBucketArn}/aws/lambda/*'
+
+  PrintAcceptanceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Condition: ConfigurePrintAcceptanceConsumer
+    Properties:
+      FunctionName: !Ref PrintAcceptanceConsumer
+      EventSourceArn: !Ref PrintAcceptanceStreamArn
+      StartingPosition: TRIM_HORIZON
+      BatchSize: 10
+      MaximumRetryAttempts: 10
+      FunctionResponseTypes: [ReportBatchItemFailures]
+      DestinationConfig:
+        OnFailure:
+          Destination: !Ref PrintAcceptanceFailureBucketArn
+      FilterCriteria:
+        Filters:
+          - Pattern: '{"eventName":["MODIFY"],"dynamodb":{"OldImage":{"status":{"S":["pending"]}},"NewImage":{"status":{"S":["confirmed"]}}}}'
+          - Pattern: '{"eventName":["MODIFY"],"dynamodb":{"OldImage":{"status":{"S":["confirmed","accepted"]}},"NewImage":{"status":{"S":["preparing","in_kitchen"]}}}}'
   # Phone-only, passwordless (OTP via OTPIQ). Changing UsernameAttributes replaces the pool;
   # the new name avoids a name clash with the old email-based pool during replacement.
   MerchantsPhonePool:
@@ -206,6 +312,24 @@ Resources:
                 Action: ssm:GetParameter
                 Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/whizz/${Stage}/otpiq-key"
 
+        - PolicyName: PersonalOtpProtection
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/whizz/${Stage}/personal-otp-protection-key"
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Stage}-MerchantPlatform"
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["PERSONAL_OTP#*"]
+                  "Null":
+                    dynamodb:LeadingKeys: "false"
+
   OtpPreSignUpFunction:
     Type: AWS::Lambda::Function
     Properties:
@@ -237,11 +361,12 @@ Resources:
       Timeout: 10
       Environment:
         Variables:
+          OTP_PROTECTION_KEY_PARAM: !Sub "/whizz/${Stage}/personal-otp-protection-key"
+          OTP_PROTECTION_TABLE: !Sub "${Stage}-MerchantPlatform"
+          OTP_PROTECTION_POLICY: !Ref PersonalOtpProtectionPolicy
           OTPIQ_KEY_PARAM: !Sub "/whizz/${Stage}/otpiq-key"
           OTPIQ_PROVIDER: whatsapp-telegram-sms
           OTPIQ_SENDER_ID: ""
-          REVIEW_TEST_PHONE: "+9647800000000"
-          REVIEW_TEST_CODE: "123456"
 
   OtpVerifyAuthChallengeFunction:
     Type: AWS::Lambda::Function
@@ -252,6 +377,11 @@ Resources:
       Handler: verify_auth_challenge.handler
       Role: !GetAtt OtpTriggerRole.Arn
       Timeout: 5
+      Environment:
+        Variables:
+          OTP_PROTECTION_KEY_PARAM: !Sub "/whizz/${Stage}/personal-otp-protection-key"
+          OTP_PROTECTION_TABLE: !Sub "${Stage}-MerchantPlatform"
+          OTP_PROTECTION_POLICY: !Ref PersonalOtpProtectionPolicy
 
   OtpPreSignUpPermission:
     Type: AWS::Lambda::Permission
@@ -355,6 +485,56 @@ Resources:
                 post:
                   security:
                     - CognitoAuthorizer: []
+                  x-amazon-apigateway-integration:
+                    type: aws_proxy
+                    httpMethod: POST
+                    uri: arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/${UnifiedAuthFunction.Arn}/invocations
+                  responses:
+                    '200':
+                      description: Success
+              /auth/device-activation:
+                post:
+                  security: []
+                  x-amazon-apigateway-integration:
+                    type: aws_proxy
+                    httpMethod: POST
+                    uri: arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/${UnifiedAuthFunction.Arn}/invocations
+                  responses:
+                    '200':
+                      description: Success
+              /auth/device-pairing/v2/create:
+                post:
+                  security: []
+                  x-amazon-apigateway-integration:
+                    type: aws_proxy
+                    httpMethod: POST
+                    uri: arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/${UnifiedAuthFunction.Arn}/invocations
+                  responses:
+                    '200':
+                      description: Success
+              /auth/device-pairing/v2/status:
+                post:
+                  security: []
+                  x-amazon-apigateway-integration:
+                    type: aws_proxy
+                    httpMethod: POST
+                    uri: arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/${UnifiedAuthFunction.Arn}/invocations
+                  responses:
+                    '200':
+                      description: Success
+              /auth/device-pairing/v2/claim:
+                post:
+                  security: []
+                  x-amazon-apigateway-integration:
+                    type: aws_proxy
+                    httpMethod: POST
+                    uri: arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/${UnifiedAuthFunction.Arn}/invocations
+                  responses:
+                    '200':
+                      description: Success
+              /auth/device-pairing/v2/cancel:
+                post:
+                  security: []
                   x-amazon-apigateway-integration:
                     type: aws_proxy
                     httpMethod: POST
@@ -2957,6 +3137,14 @@ Resources:
       FunctionName: !Sub 'order-receiver-regional-${Stage}-unified-auth-v4-sam'
       Environment:
         Variables:
+          KITCHEN_DISPLAY_ENABLED: !Ref UnifiedAuthKitchenDisplayEnabled
+          KITCHEN_DISPLAY_URL: !Ref UnifiedAuthKitchenDisplayUrl
+          POS_LOGS_TABLE: !Ref UnifiedAuthPosLogsTable
+          MERCHANT_PRINT_ACCEPTANCE_CONFIGURED: !If [ConfigurePrintAcceptanceConsumer, 'true', 'false']
+          MERCHANT_DEVICE_PAIRING_LIMITS: !Ref MerchantDevicePairingLimits
+          MERCHANT_LEGACY_DEVICE_PAIRING: !Ref MerchantLegacyDevicePairing
+          MERCHANT_LEGACY_DEVICE_DISCONNECT: !Ref MerchantLegacyDeviceDisconnect
+          MERCHANT_DEVICE_ACTIVATION_KEY: !If [IsFinancialReturnStaging, !Ref MerchantDeviceActivationKey, '']
           SETTLEMENT_SCHEDULE_ADMIN_ENABLED: 'true'
           MERCHANT_OWNERSHIP_TRANSFER_ENABLED: !If [IsFinancialReturnStaging, 'true', 'false']
           COMMERCIAL_ADMIN_ENABLED: !Ref CommercialAdminEnabled
@@ -3009,7 +3197,7 @@ Resources:
                 ForAllValues:StringEquals:
                   dynamodb:LeadingKeys: ["OPERATIONAL_SETTINGS#MERCHANT_STAFF_PERMISSIONS"]
             - Effect: Allow
-              Action: dynamodb:PutItem
+              Action: [dynamodb:PutItem, dynamodb:UpdateItem]
               Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/WizzCentral_PushDeviceTokens_staging"
               Condition:
                 'ForAllValues:StringLike':
@@ -3537,9 +3725,13 @@ Resources:
           ORDER_EVENTS_TOPIC_ARN: !Ref OrderEventsTopic
           TIMEOUT_LOGS_TABLE: !Sub 'order-receiver-timeout-logs-${Stage}'
           BUSINESSES_TABLE: WhizzMerchants_Businesses
+          CUSTOMER_FAVORITES_TABLE: WizzUser_favorites_staging
       Policies:
         - Version: "2012-10-17"
           Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/WizzUser_favorites_staging/index/businessId-userId-index"
             - Effect: Allow
               Action: dynamodb:PutItem
               Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-MerchantPlatform"

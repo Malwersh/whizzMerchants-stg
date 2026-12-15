@@ -1,15 +1,11 @@
-import '../order_reception_settings_page.dart';
-import '../merchant_notifications_screen.dart';
+import '../../services/auth_navigation.dart';
+import '../../providers/auth_provider_riverpod.dart';
+import '../../providers/branch_device_provider.dart';
 import '../../widgets/merchant_order_attention.dart';
 import '../../widgets/commercial_requests_banner.dart';
-import '../branch_employee_discounts_screen.dart';
-import '../../widgets/branch_employee_status_control.dart';
 import '../branch_employee_wallet_screen.dart';
 import '../../services/branch_employee_access.dart';
-import '../../services/branch_settlement_service.dart';
 import '../../config/app_config.dart';
-import '../merchant_payouts_screen.dart';
-import '../branch_device_tasks.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../orders_page.dart';
@@ -38,12 +34,14 @@ class BusinessDashboard extends ConsumerStatefulWidget {
   final Business? initialBusiness;
   final BranchEmployeeAccess? employeeAccess;
   final bool canReviewReadiness;
+  final VoidCallback? onSwitchMode;
 
   const BusinessDashboard({
     super.key,
     this.initialBusiness,
     this.employeeAccess,
     this.canReviewReadiness = false,
+    this.onSwitchMode,
   });
 
   @override
@@ -160,6 +158,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
   }
 
   void _onNavigate(int index) async {
+    FocusManager.instance.primaryFocus?.unfocus();
     // 🔧 التحقق من صلاحية الجلسة عند تغيير التبويب
     debugPrint('🔄 Tab changed to index: $index - validating session...');
     final sessionNotifier = ref.read(sessionProvider.notifier);
@@ -311,12 +310,21 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
     );
   }
 
-  Widget _buildDashboardBody(Business business) {
-    switch (_selectedIndex) {
+  Widget _buildDashboardBody(
+      Business business, int tab, BranchEmployeeAccess? access) {
+    if (tab == 0 && access == null && merchantDualModePreview) {
+      return MerchantOrderMonitor(
+          businessId: business.id, branchName: business.name);
+    }
+    switch (tab) {
       case 0:
-        return OrdersPage(businessId: business.id);
+        return OrdersPage(
+            key: ValueKey((business.id, access?.session)),
+            businessId: business.id,
+            employeeAccess: access);
       case 1:
-        return ProductsManagementScreen(business: business);
+        return ProductsManagementScreen(
+            business: business, employeeAccess: access);
       case 2:
         return Localizations.override(
           context: context,
@@ -326,7 +334,8 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
             child: DiscountManagementPage(
               business: business,
               orders: _orders,
-              onNavigateToOrders: () => _onNavigate(0),
+              employeeAccess: access,
+              onNavigateToOrders: access == null ? () => _onNavigate(0) : null,
               onOrderUpdated: _onOrderUpdated,
             ),
           ),
@@ -335,25 +344,46 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
         return ProfileSettingsPage(
           business: business,
           orders: _orders,
+          employeeAccess: access,
         );
       default:
-        return OrdersPage(businessId: business.id);
+        return OrdersPage(
+            key: ValueKey((business.id, access?.session)),
+            businessId: business.id,
+            employeeAccess: access);
     }
   }
 
-  Widget _buildOwnerLayout(Business business) {
+  Widget _buildBranchLayout(Business business, {BranchEmployeeAccess? access}) {
     final loc = AppLocalizations.of(context)!;
     final products = Localizations.localeOf(context).languageCode == 'ar'
         ? 'المنتجات'
         : loc.products;
     final size = MediaQuery.sizeOf(context);
     final useRail = size.width >= 1000 && size.height >= 550;
+    final capabilities = access?.capabilities ?? {};
     final destinations = [
-      (Icons.shopping_bag_outlined, Icons.shopping_bag, loc.orders),
-      (Icons.inventory_2_outlined, Icons.inventory_2, products),
-      (Icons.local_offer_outlined, Icons.local_offer, loc.discounts),
-      (Icons.settings_outlined, Icons.settings, loc.settings),
+      if (access == null || access.canOrders)
+        (0, Icons.shopping_bag_outlined, Icons.shopping_bag, loc.orders),
+      if (access == null || access.canReadMenu)
+        (1, Icons.inventory_2_outlined, Icons.inventory_2, products),
+      if (access == null ||
+          (!access.storeOnly && capabilities['readDiscounts'] == true))
+        (2, Icons.local_offer_outlined, Icons.local_offer, loc.discounts),
+      (3, Icons.settings_outlined, Icons.settings, loc.settings),
     ];
+    final selected =
+        destinations.indexWhere((entry) => entry.$1 == _selectedIndex);
+    final index = selected < 0 ? 0 : selected;
+    void navigate(int index) {
+      final tab = destinations[index].$1;
+      if (access == null) {
+        _onNavigate(tab);
+      } else {
+        FocusManager.instance.primaryFocus?.unfocus();
+        setState(() => _selectedIndex = tab);
+      }
+    }
 
     return Scaffold(
       appBar: TopAppBar(
@@ -362,16 +392,44 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
         businessPhotoUrl: business.businessPhotoUrl,
         compact: useRail || (size.height < 500 && size.width >= 640),
         isOnline: _isOnline,
-        onToggleStatus: _updatingOnlineStatus ? null : _toggleOnlineStatus,
+        onToggleStatus:
+            _updatingOnlineStatus || (access == null && merchantDualModePreview)
+                ? null
+                : _toggleOnlineStatus,
+        showToggle: access != null || !merchantDualModePreview,
         onNavigate: (index) => _onNavigate(index),
         isLoading: _loadingOrders,
+        employeeAccess: access,
+        onSwitchMode: widget.onSwitchMode ??
+            (access == null &&
+                    merchantDualModePreview &&
+                    ref
+                        .watch(branchDeviceProvider)
+                        .valueOrNull?['personalOwnerSubject'] is String &&
+                    ref
+                            .watch(branchDeviceProvider)
+                            .valueOrNull?['personalOwnerSubject'] ==
+                        ref.watch(authProviderRiverpod).currentUser?['sub']
+                ? () async {
+                    final navigator =
+                        Navigator.of(context, rootNavigator: true);
+                    await ref
+                        .read(branchDeviceProvider.notifier)
+                        .setPersonalStore(true);
+                    clearProtectedRoutes(navigator);
+                  }
+                : null),
+        onEmployeeWallet:
+            access != null && !access.storeOnly && _canReadWallet(access)
+                ? () => _openEmployeeWallet(access)
+                : null,
       ),
       body: SafeArea(
         top: false,
         bottom: false,
         child: Row(
           children: [
-            if (useRail)
+            if (useRail && destinations.length > 1)
               NavigationRail(
                 backgroundColor: WhizzColors.white,
                 indicatorColor: WhizzColors.primary,
@@ -382,10 +440,10 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
                   fontWeight: FontWeight.w700,
                 ),
                 labelType: NavigationRailLabelType.all,
-                selectedIndex: _selectedIndex,
-                onDestinationSelected: _onNavigate,
+                selectedIndex: index,
+                onDestinationSelected: navigate,
                 destinations: [
-                  for (final (icon, activeIcon, label) in destinations)
+                  for (final (_, icon, activeIcon, label) in destinations)
                     NavigationRailDestination(
                       icon: Icon(icon),
                       selectedIcon: Icon(activeIcon),
@@ -397,15 +455,30 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
               const SizedBox.shrink(),
             Expanded(
               child: Column(children: [
-                CommercialRequestsBanner(
-                    businessId: business.id, businessName: business.name),
-                Expanded(child: _buildDashboardBody(business)),
+                if (access == null)
+                  CommercialRequestsBanner(
+                      businessId: business.id, businessName: business.name),
+                Expanded(
+                  child: KeyedSubtree(
+                    key: ValueKey(access == null
+                        ? business.id
+                        : (
+                            access.businessId,
+                            access.session,
+                            access.capabilities.entries
+                                .map((entry) => '${entry.key}=${entry.value}')
+                                .join(',')
+                          )),
+                    child: _buildDashboardBody(
+                        business, destinations[index].$1, access),
+                  ),
+                ),
               ]),
             ),
           ],
         ),
       ),
-      bottomNavigationBar: useRail
+      bottomNavigationBar: useRail || destinations.length < 2
           ? null
           : Container(
               decoration: BoxDecoration(
@@ -422,8 +495,8 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
               ),
               child: BottomNavigationBar(
                 type: BottomNavigationBarType.fixed,
-                currentIndex: _selectedIndex,
-                onTap: _onNavigate,
+                currentIndex: index,
+                onTap: navigate,
                 backgroundColor: Colors.transparent,
                 elevation: 0,
                 selectedItemColor: WhizzColors.secondary,
@@ -431,7 +504,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
                 selectedFontSize: 12,
                 unselectedFontSize: 12,
                 items: [
-                  for (final (icon, activeIcon, label) in destinations)
+                  for (final (_, icon, activeIcon, label) in destinations)
                     BottomNavigationBarItem(
                       icon: Icon(icon),
                       activeIcon: Icon(activeIcon),
@@ -443,134 +516,25 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
     );
   }
 
-  Widget _employeeDashboard(BranchEmployeeAccess access) {
-    final menu =
-        (access.capabilities['readMenu'] ?? access.capabilities['editMenu']) ==
-            true;
-    final hours = (access.capabilities['readHours'] ??
-            access.capabilities['editHours']) ==
-        true;
-    final wallet = access.capabilities['readWalletBalance'] == true ||
-        access.capabilities['readWalletTransactions'] == true ||
-        access.capabilities['readSalesReports'] == true;
-    final destinations = <String>[
-      if (access.canOrders) 'الطلبات',
-      if (menu) 'المنتجات',
-      if (wallet) 'المحفظة',
-      if (AppConfig.isProduction &&
-          access.capabilities['readSettlements'] == true)
-        'المستحقات والتسويات',
-      if (access.capabilities['readDiscounts'] == true) 'الخصومات',
-      'الإعدادات',
-    ];
-    final index = _selectedIndex < destinations.length ? _selectedIndex : 0;
-    final selected = destinations[index];
-    Widget tasks(String tab) => SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: BranchDeviceTasks(
-              key: ValueKey(tab),
-              api: access.api,
-              token: access.token,
-              session: access.session,
-              businessId: access.businessId,
-              capabilities: access.capabilities,
-              role: access.profile['staff']?['role'] ?? '',
-              initialTab: tab,
-              showTabs: false),
-        );
-    final settings = ListView(padding: const EdgeInsets.all(16), children: [
-      if (!AppConfig.isProduction)
-        Card(
-            child: ListTile(
-                leading: const Icon(Icons.tune_rounded),
-                title: const Text('استقبال الطلبات والصوت'),
-                onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                        builder: (_) => OrderReceptionSettingsPage(
-                            businessId: access.businessId, access: access))))),
-      if (hours)
-        Card(
-            child: ExpansionTile(
-          leading: const Icon(Icons.schedule),
-          title: const Text('ساعات العمل'),
-          children: [tasks('hours')],
-        )),
-      Card(
-          child: ListTile(
-              leading: const Icon(Icons.lock_outline),
-              title: const Text('قفل مهامي'),
-              subtitle: Text(AppConfig.isProduction
-                  ? 'يمكنك فتح مهامك مجددًا بالرمز الشخصي'
-                  : 'يستمر الجهاز في استقبال الطلبات'),
-              onTap: access.lock)),
-    ]);
-    return Scaffold(
-      backgroundColor: const Color(0xFFF5F7FA),
-      appBar: AppBar(
-        title: Text(access.profile['business']?['businessName'] ??
-            access.profile['business']?['name'] ??
-            'المطعم'),
-        actions: [
-          if (access.canOrders && AppConfig.merchantInboxUrl.isNotEmpty)
-            IconButton(
-              tooltip: 'إشعارات الفرع',
-              icon: const Icon(Icons.notifications_outlined),
-              onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => MerchantNotificationsScreen(
-                      businessId: access.businessId,
-                      employeeAccess: access,
-                    ),
-                  )),
-            ),
-          if (access.capabilities['editStatus'] == true)
-            BranchEmployeeStatusControl(access: access),
-          IconButton(
-              onPressed: access.lock,
-              tooltip: 'قفل مهامي',
-              icon: const Icon(Icons.lock_outline))
-        ],
+  bool _canReadWallet(BranchEmployeeAccess access) =>
+      access.capabilities['readWalletBalance'] == true ||
+      access.capabilities['readWalletTransactions'] == true ||
+      access.capabilities['readSalesReports'] == true;
+
+  void _openEmployeeWallet(BranchEmployeeAccess access) {
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => Scaffold(
+        appBar: AppBar(title: const Text('المحفظة')),
+        body: BranchEmployeeWalletScreen(access: access),
       ),
-      body: selected == 'الطلبات'
-          ? OrdersPage(businessId: access.businessId, employeeAccess: access)
-          : selected == 'المستحقات والتسويات'
-              ? MerchantPayoutsScreen(
-                  key: ValueKey(access.businessId),
-                  businessId: access.businessId,
-                  service: BranchSettlementService(access))
-              : selected == 'المنتجات'
-                  ? tasks('menu')
-                  : selected == 'الخصومات'
-                      ? BranchEmployeeDiscountsScreen(
-                          key: ValueKey(access.businessId), access: access)
-                      : selected == 'المحفظة'
-                          ? BranchEmployeeWalletScreen(
-                              key: ValueKey(access.businessId), access: access)
-                          : settings,
-      bottomNavigationBar: destinations.length < 2
-          ? null
-          : BottomNavigationBar(
-              type: BottomNavigationBarType.fixed,
-              currentIndex: index,
-              onTap: (value) => setState(() => _selectedIndex = value),
-              selectedItemColor: const Color(0xFF00296B),
-              items: destinations
-                  .map((label) => BottomNavigationBarItem(
-                      icon: Icon(label == 'الطلبات'
-                          ? Icons.receipt_long_outlined
-                          : label == 'المنتجات'
-                              ? Icons.inventory_2_outlined
-                              : label == 'الخصومات'
-                                  ? Icons.local_offer_outlined
-                                  : label == 'المحفظة' ||
-                                          label == 'المستحقات والتسويات'
-                                      ? Icons.account_balance_wallet_outlined
-                                      : Icons.settings_outlined),
-                      label: label))
-                  .toList(),
-            ),
+    ));
+  }
+
+  Widget _employeeDashboard(BranchEmployeeAccess access) {
+    final profile = Map<String, dynamic>.from(access.profile['business'] ?? {});
+    return _buildBranchLayout(
+      Business.fromJson({...profile, 'businessId': access.businessId}),
+      access: access,
     );
   }
 
@@ -639,6 +603,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
           );
         }
 
+        if (merchantDualModePreview) return _buildBranchLayout(business);
         return MerchantOrderAttention(
             key: ValueKey('attention_${business.id}'),
             businessId: business.id,
@@ -646,7 +611,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
             open: (id) => Navigator.of(context).push(MaterialPageRoute(
                 builder: (_) =>
                     OrdersPage(businessId: business.id, focusOrderId: id))),
-            child: _buildOwnerLayout(business));
+            child: _buildBranchLayout(business));
       },
       loading: () => const Scaffold(
         body: Center(

@@ -63,7 +63,7 @@ exports.handler = async (event) => {
     let userId;
     
     const deviceActor=require('../shared/merchant-lifecycle').merchantRequestContext.getStore();
-    if(!deviceActor?.deviceGuards) {
+    if(!deviceActor?.deviceGuards && !deviceActor?.administrationGuards) {
     try {
       // Validate access token with Cognito (same as unified_auth_handler)
       const cognitoClient = new CognitoIdentityProviderClient({ 
@@ -95,7 +95,7 @@ exports.handler = async (event) => {
     }
 
     }
-    if (!userId && !deviceActor?.deviceGuards) {
+    if (!userId && !deviceActor?.deviceGuards && !deviceActor?.administrationGuards) {
       return {
         statusCode: 401,
         headers: corsHeaders,
@@ -116,7 +116,7 @@ exports.handler = async (event) => {
     console.log(`👤 User ID: ${userId}, 🏢 Business ID: ${businessId}`);
 
     // Verify user has access to this business
-    const hasAccess = deviceActor?.deviceGuards ? deviceActor.businessId===businessId : await verifyBusinessAccess(userId, businessId);
+    const hasAccess = (deviceActor?.deviceGuards || deviceActor?.administrationGuards) ? deviceActor.businessId===businessId : await verifyBusinessAccess(userId, businessId);
     if (!hasAccess) {
       return {
         statusCode: 403,
@@ -436,30 +436,36 @@ async function handleGetWorkingHours(businessId) {
     
     console.log('📅 Querying working hours for weekdays:', weekdays.join(', '));
     
-    const results = await Promise.all(
-      weekdays.map(async (day) => {
-        try {
-          const result = await dynamodb.send(new GetCommand({
-            TableName: BUSINESS_WORKING_HOURS_TABLE,
-            Key: { 
-              businessId: businessId, 
-              weekday: day 
-            }
-          }));
-          
-          console.log(`📋 ${day}: ${result.Item ? 'Found data' : 'No data'}`);
-          return result;
-        } catch (error) {
-          console.error(`❌ Error querying ${day}:`, error);
-          return { Item: null }; // Return empty result on error
+    const results = await Promise.all(weekdays.map(weekday =>
+      dynamodb.send(new GetCommand({
+        TableName: BUSINESS_WORKING_HOURS_TABLE,
+        Key: { businessId, weekday },
+        ConsistentRead: true
+      }))
+    ));
+    const rows = new Map(results.filter(result => result.Item)
+      .map(result => [result.Item.weekday, result.Item]));
+
+    // Until the first hours edit, use the schedule approved during registration.
+    if (rows.size === 0) {
+      const { Item: business } = await dynamodb.send(new GetCommand({
+        TableName: BUSINESSES_TABLE,
+        Key: { businessId },
+        ProjectionExpression: 'businessId, openingHours',
+        ConsistentRead: true
+      }));
+      if (business) {
+        const { schedule, validSchedule } = require('./branch_readiness');
+        const initialHours = schedule(business, []);
+        if (validSchedule(initialHours)) {
+          for (const row of initialHours) rows.set(row.weekday, row);
         }
-      })
-    );
-    
-    // Build working hours object
+      }
+    }
+
     const workingHours = {};
-    weekdays.forEach((day, idx) => {
-      const item = results[idx].Item;
+    weekdays.forEach(day => {
+      const item = rows.get(day);
       const lowerDay = day.toLowerCase();
       
       if (item) {

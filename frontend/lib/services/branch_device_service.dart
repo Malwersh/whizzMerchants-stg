@@ -6,13 +6,23 @@ import '../config/merchant_auth_routes.dart';
 
 class BranchDeviceException implements Exception {
   final String code;
-  BranchDeviceException(this.code);
+  final String? requestId;
+  BranchDeviceException(this.code, {this.requestId});
   @override
   String toString() =>
       {
         'DEVICE_REVOKED': 'انتهى اعتماد الجهاز أو ألغاه المالك. أعد ربطه.',
         'SESSION_REVOKED': 'قُفلت مهامك. افتحها برمز PIN من جديد.',
         'MEMBERSHIP_REVOKED': 'تغيرت عضويتك أو سُحبت. راجع مالك الفرع.',
+        'STORE_PERMISSION_REQUIRED':
+            'حسابك غير مخوّل للعمل على جهاز الفرع. افتح مهامك من وضع الإدارة.',
+        'STAFF_ACTIVATION_EXPIRED':
+            'انتهى التحقق من التعيين. اطلب رمزًا جديدًا.',
+        'INVITATION_EXPIRED_OR_CHANGED':
+            'تغير التعيين أو انتهى. ارجع وحدّث قائمة الفرع.',
+        'PHONE_UNAVAILABLE':
+            'تعذر التحقق من الحساب. استخدم خيار إنشاء الحساب إذا كنت موظفًا جديدًا.',
+        'INVALID_CODE': 'رمز التحقق غير صالح. حاول مرة أخرى.',
         'INVALID_PIN': 'رمز PIN غير صحيح. بعد خمس محاولات يلزم إعادة إعداده.',
         'PIN_RESET_REQUIRED': 'يلزم إعداد PIN بعد التحقق من هاتفك.',
         'WALLET_UNAVAILABLE': 'المحفظة غير متاحة لهذا الفرع حاليًا.',
@@ -35,6 +45,11 @@ class BranchDeviceException implements Exception {
         'INVALID_PRICE': 'أدخل سعرًا صحيحًا موجبًا بالدينار.',
         'INVALID_MENU_CREATE': 'راجع اسم المنتج وقسمه وبياناته.',
         'PERMISSION_REQUIRED': 'ليس لديك إذن لتنفيذ هذا الإجراء.',
+        'PRINT_DEVICE_NOT_CONFIGURED': 'لم يُحدّد جهاز الطباعة الرئيسي للفرع.',
+        'PRINT_TARGET_NOT_CONFIGURED': 'لم تُحدد طابعة لهذا النوع من الوصولات.',
+        'ORDER_BUSINESS_SCOPE_INVALID': 'هذا الطلب لا يتبع الفرع الحالي.',
+        'ORDER_STATE_CONFLICT': 'تغيّرت حالة الطلب. حدّث الطلب قبل الطباعة.',
+        'CENTRAL_PRINT_NOT_ENABLED': 'الطباعة المركزية غير مفعلة لهذا الإصدار.',
         'ORDER_NOT_FOUND': 'تعذر العثور على الطلب في هذا الفرع.',
         'ORDER_CHANGED': 'تغيّرت حالة الطلب. حدّث القائمة وأعد المحاولة.',
         'MERCHANT_RESPONSE_EXPIRED': 'انتهت مهلة قبول الطلب.',
@@ -92,7 +107,16 @@ class BranchDeviceService {
           RegExp(
             r'^(?:categories|products(?:/[A-Za-z0-9_-]{1,150})?|businesses/[A-Za-z0-9_-]{1,150}/working-hours)$',
           ).hasMatch(requested.path) &&
-          requested.queryParameters.keys.every((key) => key == 'businessId');
+          requested.queryParameters.entries.every((entry) =>
+              entry.key == 'businessId' ||
+              requested.path == 'products' &&
+                  ((method == null || method == 'GET') &&
+                          body == null &&
+                          entry.key == 'taxonomy' &&
+                          entry.value == '1' ||
+                      method == 'POST' &&
+                          entry.key == 'upload' &&
+                          entry.value == 'product-image'));
       if (!isOrderOperation && !isCatalogOrHours) {
         throw BranchDeviceException('UNAVAILABLE');
       }
@@ -146,8 +170,22 @@ class BranchDeviceService {
             body: jsonEncode(body))
         .timeout(const Duration(seconds: 20));
     final data = Map<String, dynamic>.from(jsonDecode(response.body));
-    if (response.statusCode != 200)
-      throw BranchDeviceException(data['code'] ?? 'UNAVAILABLE');
+    if (response.statusCode != 200) {
+      final message = data['message'] ?? data['Message'];
+      if (const {'reception', 'verify_device_approval'}
+              .contains(body['action']) &&
+          session == null &&
+          response.statusCode == 403 &&
+          data['code'] == null &&
+          message is String &&
+          message.contains('with an explicit deny')) {
+        throw BranchDeviceException('DEVICE_REVOKED');
+      }
+      throw BranchDeviceException(
+        data['code'] is String ? data['code'] as String : 'UNAVAILABLE',
+        requestId: response.headers['x-amzn-requestid'],
+      );
+    }
     return data;
   }
 }

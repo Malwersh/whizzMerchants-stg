@@ -1,3 +1,4 @@
+import '../providers/branch_device_provider.dart' show merchantDualModePreview;
 import 'notification_sound_files.dart';
 import 'order_alert_cadence.dart';
 import 'dart:async';
@@ -69,8 +70,22 @@ class AudioNotificationService {
     return seen;
   }
 
-  Future<void> playNewOrderSoundOnce(String orderId) {
-    if(orderId.isEmpty||!_settings.shouldPlaySound('new_order'))return Future.value();
+  Object? _storeReception;
+  String? _storeBranch;
+
+  bool updateStoreReception(Object source, String? branch) {
+    if (branch == null && !identical(_storeReception, source)) return false;
+    if (identical(_storeReception, source) && _storeBranch == branch) return false;
+    _storeReception = branch == null ? null : source;
+    _storeBranch = branch;
+    return true;
+  }
+
+  bool allowsOrderSound(String? branch) =>
+      !merchantDualModePreview || (branch != null && branch == _storeBranch);
+
+  Future<void> playNewOrderSoundOnce(String orderId, {String? branch}) {
+    if(orderId.isEmpty||!allowsOrderSound(branch)||!_settings.shouldPlaySound('new_order'))return Future.value();
     return _newOrderInFlight.putIfAbsent(orderId,(){
       final task=_newOrderTail.then((_)async{
         final now=DateTime.now();
@@ -80,7 +95,7 @@ class AudioNotificationService {
         Map<String,dynamic> history={};
         try{history=Map<String,dynamic>.from(jsonDecode(prefs.getString(_soundHistoryKey)??'{}'));}catch(_){}
         if(history[orderId] is int&&now.millisecondsSinceEpoch-(history[orderId] as int)<3600000){_announcedOrders[orderId]=now;return;}
-        if(await _playNewOrderCue(respectCadence:false)){_orderCadence.reserve(Duration.zero);await markOrderSoundAnnounced(orderId);}
+        if(allowsOrderSound(branch)&&await _playNewOrderCue(respectCadence:false)){_orderCadence.reserve(Duration.zero);await markOrderSoundAnnounced(orderId);}
       });
       _newOrderTail=task.catchError((Object _){});
       return task.whenComplete(() { _newOrderInFlight.remove(orderId); });

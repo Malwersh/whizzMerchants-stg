@@ -1,3 +1,4 @@
+import '../../utils/decimal_digits.dart';
 import '../../config/app_config.dart';
 import '../../core/design_system/design_system.dart';
 import '../../services/production_person_onboarding_service.dart';
@@ -6,13 +7,11 @@ import '../../legal/application_legal_service.dart';
 import '../../legal/application_legal_bundle.dart';
 import '../../legal/application_legal_consent.dart';
 import 'auth_surface.dart';
-import 'phone_account_sheet.dart';
 import 'dart:async';
 import '../../providers/login_intent_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../services/person_onboarding_service.dart';
-import '../../services/merchant_entry_service.dart';
 import '../../services/app_auth_service.dart';
 import '../../providers/auth_provider_riverpod.dart';
 
@@ -20,8 +19,19 @@ class PersonRegistrationScreen extends ConsumerStatefulWidget {
   final PersonOnboardingService? service;
   final ApplicationLegalService? legalService;
   final String? initialPhone;
+  final bool forBranchActivation;
+  final Future<void> Function(Map<String, dynamic>? registration)?
+      sendAssignmentCode;
+  final Future<bool> Function(String code, Map<String, dynamic> consent)?
+      verifyAssignmentCode;
   const PersonRegistrationScreen(
-      {super.key, this.service, this.legalService, this.initialPhone});
+      {super.key,
+      this.service,
+      this.legalService,
+      this.initialPhone,
+      this.sendAssignmentCode,
+      this.verifyAssignmentCode,
+      this.forBranchActivation = false});
   @override
   ConsumerState<PersonRegistrationScreen> createState() =>
       _PersonRegistrationScreenState();
@@ -48,11 +58,12 @@ class _PersonRegistrationScreenState
   bool _accepted = false, _busy = false, _sent = false, _verified = false;
   String? _error, _e164;
   LoginIntent _role = LoginIntent.owner;
-  bool _usingExistingIdentity = false;
+  int? _challengeRevision;
   Timer? _timer;
   int _seconds = 0;
   ApplicationLegalBundle? _legalConsent;
   int _legalEpoch = 0;
+  DateTime? _assignmentResendAt;
   @override
   void initState() {
     super.initState();
@@ -75,6 +86,7 @@ class _PersonRegistrationScreenState
 
   @override
   void dispose() {
+    AppAuthService.cancelPhoneChallenge(_challengeRevision);
     for (final c in [_first, _last, _phone, _email, _code]) {
       c.dispose();
     }
@@ -84,18 +96,26 @@ class _PersonRegistrationScreenState
 
   void _countdown() {
     _timer?.cancel();
-    setState(() => _seconds = 60);
-    _timer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted || _seconds <= 1) {
-        t.cancel();
-        if (mounted) setState(() => _seconds = 0);
-      } else {
-        setState(() => _seconds--);
+    final deadline = _assignmentResendAt ?? AppAuthService.phoneResendAt;
+    int remaining() {
+      final millis = deadline?.difference(DateTime.now()).inMilliseconds ?? 0;
+      return millis > 0 ? (millis + 999) ~/ 1000 : 0;
+    }
+
+    setState(() => _seconds = remaining());
+    if (_seconds == 0) return;
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
       }
+      setState(() => _seconds = remaining());
+      if (_seconds == 0) timer.cancel();
     });
   }
 
   Future<void> _send({bool resend = false}) async {
+    if (_busy) return;
     if (!resend &&
         (!_form.currentState!.validate() ||
             !_accepted ||
@@ -105,49 +125,53 @@ class _PersonRegistrationScreenState
       _error = null;
     });
     try {
+      if (widget.sendAssignmentCode case final send?) {
+        await send(resend
+            ? null
+            : {
+                'firstName': _first.text.trim(),
+                'lastName': _last.text.trim(),
+                'email': _email.text.trim(),
+                'acknowledgementVersion': _ack!['acknowledgementVersion'],
+                'legalAccepted': true,
+                'legalAcceptance': _legalConsent!.pin,
+              });
+        if (mounted) {
+          _assignmentResendAt = DateTime.now().add(const Duration(seconds: 60));
+          setState(() => _sent = true);
+          _countdown();
+        }
+        return;
+      }
       if (!resend) {
         _e164 = AppAuthService.normalizeIraqiPhone(_phone.text);
-        _role = ref.read(loginIntentProvider) ?? LoginIntent.owner;
+        _role = widget.forBranchActivation
+            ? LoginIntent.employee
+            : LoginIntent.owner;
       }
       final phone = _e164!;
-      final roles =
-          await ref.read(merchantEntryServiceProvider).forPhone(phone);
-      if (!mounted) return;
-      if (roles.recovery)
-        throw const MerchantEnrollmentException('ACCOUNT_RECOVERY_REQUIRED');
-      if (!resend && roles.allows(_role)) {
-        await _handleExistingAccount(const PhoneAlreadyRegisteredException());
-        return;
-      }
-      if (_role == LoginIntent.employee && !roles.invitation) {
-        setState(
-            () => _error = 'تحتاج دعوة سارية من مالك الفرع لإنشاء حساب موظف.');
-        return;
-      }
       if (!resend) {
-        _usingExistingIdentity = roles.hasIdentity;
-        if (!_usingExistingIdentity) {
-          await _api.call('person-registration', authenticated: false, body: {
-            'firstName': _first.text.trim(),
-            'lastName': _last.text.trim(),
-            'phoneNumber': phone,
-            'email': _email.text.trim(),
-            'acknowledgementVersion': _ack!['acknowledgementVersion'],
-            'legalAccepted': true,
-            'legalAcceptance': _legalConsent!.pin
-          });
-        }
+        await _api.call('person-registration', authenticated: false, body: {
+          'firstName': _first.text.trim(),
+          'lastName': _last.text.trim(),
+          'phoneNumber': phone,
+          'email': _email.text.trim(),
+          'acknowledgementVersion': _ack!['acknowledgementVersion'],
+          'legalAccepted': true,
+          'legalAcceptance': _legalConsent!.pin
+        });
       }
-      final sent = _usingExistingIdentity
-          ? await AppAuthService.startPhoneSignIn(phone)
-          : await _api.startPhoneSignIn(phone);
+      if (!mounted) return;
+      _api.deferPhoneSessionCommit = true;
+      final request = _api.startPhoneSignIn(phone);
+      _challengeRevision = AppAuthService.personalAuthRevision;
+      final sent = await request;
       if (!sent) throw Exception('تعذر إرسال رمز التحقق.');
       if (mounted) {
         setState(() => _sent = true);
         _countdown();
       }
     } catch (e) {
-      if (mounted && await _handleExistingAccount(e)) return;
       if (mounted && e is LegalRegistrationException) {
         setState(() {
           _legalConsent = null;
@@ -166,11 +190,13 @@ class _PersonRegistrationScreenState
   }
 
   Future<void> _verify() async {
+    if (_busy) return;
     if (_legalConsent == null) {
       setState(() => _error = 'راجع السياسات المنشورة ووافق عليها.');
       return;
     }
-    if (!_verified && !RegExp(r'^\d{6}$').hasMatch(_code.text.trim())) {
+    if (!_verified &&
+        !RegExp(r'^\d{6}$').hasMatch(asciiDecimalDigits(_code.text).trim())) {
       setState(() => _error = 'أدخل رمز التحقق المكون من 6 أرقام.');
       return;
     }
@@ -179,9 +205,19 @@ class _PersonRegistrationScreenState
       _error = null;
     });
     try {
+      if (widget.verifyAssignmentCode case final verify?) {
+        final success = await verify(asciiDecimalDigits(_code.text).trim(), {
+          'acknowledgementVersion': _ack!['acknowledgementVersion'],
+          'legalAccepted': true,
+          'legalAcceptance': _legalConsent!.pin,
+        });
+        if (!mounted) return;
+        if (!success) throw Exception('رمز غير صحيح أو منتهي.');
+        Navigator.pop(context, true);
+        return;
+      }
       if (!_verified) {
-        if (!_usingExistingIdentity &&
-            _api is ProductionPersonOnboardingService) {
+        if (_api is ProductionPersonOnboardingService) {
           await _api.call('person-registration', authenticated: false, body: {
             'firstName': _first.text.trim(),
             'lastName': _last.text.trim(),
@@ -189,26 +225,36 @@ class _PersonRegistrationScreenState
             'legalAcceptance': _legalConsent!.pin,
           });
         }
-        final code = _code.text.trim();
-        final success = _usingExistingIdentity
-            ? (await AppAuthService.confirmPhoneCode(code)).success
-            : await _api.verifyPhoneCode(code);
+        final code = asciiDecimalDigits(_code.text).trim();
+        final success = await _api.verifyPhoneCode(code);
+        if (!mounted) return;
         if (!success) throw Exception('رمز غير صحيح أو منتهي.');
         _verified = true;
       }
-      await _api.call('person-profile', body: {
-        'acknowledgementVersion': _ack!['acknowledgementVersion'],
-        'legalAccepted': true,
-        'legalAcceptance': _legalConsent!.pin,
-        'registrationRole': _role.name,
-      });
-      if (!mounted) return;
+      final revision = AppAuthService.personalAuthRevision;
+      final existing = _api is ProductionPersonOnboardingService
+          ? const <String, dynamic>{}
+          : await _api.call('person-profile');
+      if (!mounted || revision != AppAuthService.personalAuthRevision) return;
+      if (existing['profile'] == null) {
+        await _api.call('person-profile', body: {
+          'acknowledgementVersion': _ack!['acknowledgementVersion'],
+          'legalAccepted': true,
+          'legalAcceptance': _legalConsent!.pin,
+          'registrationRole': _role.name,
+        });
+      }
+      if (!mounted || revision != AppAuthService.personalAuthRevision) return;
+      AppAuthService.commitPhoneChallenge(_challengeRevision);
+      if (widget.forBranchActivation) {
+        Navigator.pop(context, true);
+        return;
+      }
       await selectLoginIntent(ref, _role);
       if (!mounted) return;
       ref.read(authProviderRiverpod.notifier).setAuthenticated();
       Navigator.of(context).popUntil((route) => route.isFirst);
     } catch (e) {
-      if (mounted && await _handleExistingAccount(e)) return;
       if (mounted && e is LegalRegistrationException)
         setState(() {
           _legalConsent = null;
@@ -226,30 +272,6 @@ class _PersonRegistrationScreenState
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-  }
-
-  Future<bool> _handleExistingAccount(Object error) async {
-    if (error is! PhoneAlreadyRegisteredException &&
-        !(error is MerchantEnrollmentException &&
-            error.code == 'PHONE_ALREADY_REGISTERED')) return false;
-    _timer?.cancel();
-    setState(() {
-      _code.clear();
-      _sent = false;
-      _verified = false;
-      _seconds = 0;
-    });
-    final signIn = await showPhoneAccountSheet(
-      context,
-      title: _role == LoginIntent.owner
-          ? 'لديك حساب مالك بالفعل'
-          : 'هذا الرقم مسجّل كموظف',
-      message: 'سجّل الدخول بالرقم نفسه للمتابعة.',
-      action: 'تسجيل الدخول',
-      icon: Icons.login,
-    );
-    if (mounted && signIn) Navigator.pop(context, _e164 ?? _phone.text);
-    return true;
   }
 
   String _enrollmentMessage(String code) =>
@@ -301,6 +323,8 @@ class _PersonRegistrationScreenState
       controller: controller,
       keyboardType: keyboard,
       textDirection: keyboard == null ? null : TextDirection.ltr,
+      inputFormatters:
+          keyboard == TextInputType.phone ? [asciiDecimalInputFormatter] : null,
       textAlign: TextAlign.right,
       textInputAction: TextInputAction.next,
       autofillHints: [autofillHint],
@@ -373,6 +397,7 @@ class _PersonRegistrationScreenState
             TextField(
               controller: _code,
               keyboardType: TextInputType.number,
+              inputFormatters: [asciiDecimalInputFormatter],
               autofillHints: const [AutofillHints.oneTimeCode],
               maxLength: 6,
               textDirection: TextDirection.ltr,
@@ -393,9 +418,10 @@ class _PersonRegistrationScreenState
           _field(_last, 'اسم العائلة', Icons.person_outline,
               autofillHint: AutofillHints.familyName),
           const SizedBox(height: 12),
-          _field(_phone, 'رقم الهاتف', Icons.phone_outlined,
-              autofillHint: AutofillHints.telephoneNumber,
-              keyboard: TextInputType.phone),
+          if (widget.sendAssignmentCode == null)
+            _field(_phone, 'رقم الهاتف', Icons.phone_outlined,
+                autofillHint: AutofillHints.telephoneNumber,
+                keyboard: TextInputType.phone),
           if (!AppConfig.isProduction) ...[
             const SizedBox(height: 12),
             _field(_email, 'البريد الإلكتروني — اختياري', Icons.mail_outline,
@@ -500,8 +526,9 @@ class _PersonRegistrationScreenState
 
   @override
   Widget build(BuildContext context) {
-    final employee = ref.watch(loginIntentProvider) == LoginIntent.employee;
-    return AuthSurface(
+    final employee = widget.forBranchActivation ||
+        ref.watch(loginIntentProvider) == LoginIntent.employee;
+    final surface = AuthSurface(
       child: Directionality(
         textDirection: TextDirection.rtl,
         child: Scaffold(
@@ -552,6 +579,15 @@ class _PersonRegistrationScreenState
           ),
         ),
       ),
+    );
+    if (!widget.forBranchActivation) return surface;
+    return WillPopScope(
+      onWillPop: () async {
+        if (_busy) return false;
+        if (_verified) await AppAuthService.signOut();
+        return true;
+      },
+      child: surface,
     );
   }
 }

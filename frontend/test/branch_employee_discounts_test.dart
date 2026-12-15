@@ -1,3 +1,4 @@
+import 'package:whizz_merchants/l10n/app_localizations.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -225,6 +226,9 @@ void main() {
     final api = DiscountsApi();
     await t.pumpWidget(ProviderScope(
         child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
             home: BusinessDashboard(
                 employeeAccess: access(api, caps: {'readDiscounts': true})))));
     await t.pumpAndSettle();

@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:math';
+import '../services/secure_token_storage.dart';
+import 'owner_approved_pairing.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +11,30 @@ import '../services/person_onboarding_service.dart';
 import 'auth/auth_surface.dart';
 import '../core/design_system/design_system.dart';
 import '../widgets/branch_team_panel.dart';
+import '../config/app_config.dart';
+import 'branch_print_policy_sheet.dart';
+import 'branch_device_home_screen.dart';
+import '../services/app_auth_service.dart';
+
+Future<bool?> confirmOrderDeviceSetup(BuildContext context) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('الهاتف غير معتمد للتشغيل'),
+        content: const Text(
+            'يمكنك عرض الطلب في الإدارة أو تجهيز الهاتف للفرع وفتحه في وضع التشغيل.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('البقاء في الإدارة'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('تجهيز الهاتف للتشغيل'),
+          ),
+        ],
+      ),
+    );
 
 class BranchDeviceSetupScreen extends ConsumerStatefulWidget {
   final String businessId;
@@ -24,6 +52,7 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
   final code = TextEditingController();
   late final api = widget.service ?? PersonOnboardingService();
   String? pairingCode, error;
+  int? pairingVersion;
   bool busy = false, devicesLoaded = false;
   List<Map<String, dynamic>> devices = [];
   @override
@@ -79,7 +108,7 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
       final r = await api.call('branch-devices', body: {
         'action': 'claim_pairing',
         'businessId': widget.businessId,
-        'pairingCode': code.text
+        'pairingCode': code.text,
       });
       // Remove the personal session before entering persistent device mode.
       await auth.signOut();
@@ -89,9 +118,9 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
     });
   }
 
-  Future<void> verifyAndCreate() async {
+  Future<void> verifyAndCreate({bool personal = false}) async {
     FocusManager.instance.primaryFocus?.unfocus();
-    final deviceName = name.text.trim();
+    final deviceName = personal ? 'هاتف المالك الشخصي' : name.text.trim();
     if (deviceName.isEmpty || deviceName.length > 60) {
       setState(() => error = 'أدخل اسمًا واضحًا للجهاز.');
       return;
@@ -110,6 +139,20 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
       if (error == null)
         setState(() => error = 'تعذر تحديد رقم المالك الموثّق.');
       return;
+    }
+    String? installationProof;
+    if (personal && ownerApprovedPairing) {
+      final storage = SecureTokenStorage.branchDeviceStorage;
+      const key = SecureTokenStorage.personalDeviceInstallationProofKey;
+      installationProof = await storage.read(key: key);
+      if (installationProof == null) {
+        final random = Random.secure();
+        installationProof =
+            base64UrlEncode(List.generate(32, (_) => random.nextInt(256)))
+                .replaceAll('=', '');
+        await storage.write(key: key, value: installationProof);
+      }
+      if (!mounted) return;
     }
     final otp = TextEditingController();
     String? session, message;
@@ -130,13 +173,25 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
                   : 'pairing_phone_confirm',
               'businessId': widget.businessId,
               'name': deviceName,
+              if (personal) 'purpose': 'PERSONAL_DEVICE',
+              if (installationProof != null)
+                'installationProof': installationProof,
               if (session != null) 'session': session,
               if (session != null) 'code': otp.text.trim(),
             });
             if (!c.mounted) return;
+            if (personal &&
+                result['deviceToken'] is String &&
+                result['personalOwnerSubject'] is String &&
+                result['businessId'] == widget.businessId) {
+              await ref.read(branchDeviceProvider.notifier).activate(result);
+              if (c.mounted) Navigator.pop(c);
+              return;
+            }
             if (result['pairingCode'] != null) {
               setState(() {
                 pairingCode = result['pairingCode'];
+                pairingVersion = result['version'] as int?;
                 error = null;
               });
               Navigator.pop(c);
@@ -163,8 +218,9 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
               title: const Text('تأكيد هاتف المالك'),
               content: SingleChildScrollView(
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
-                const Text(
-                    'سنرسل رمز تحقق إلى رقم دخولك الموثق في حسابك. بعد التحقق سيظهر رمز ربط جهاز الفرع.'),
+                Text(personal
+                    ? 'سنرسل رمز تحقق إلى هاتفك الموثق لاعتماد هذا الهاتف للتشغيل.'
+                    : 'سنرسل رمز تحقق إلى رقم دخولك الموثق في حسابك. بعد التحقق سيظهر رمز ربط جهاز الفرع.'),
                 if (maskedPhone != null)
                   Padding(
                       padding: const EdgeInsets.symmetric(vertical: 12),
@@ -205,7 +261,9 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
                         ? 'جارٍ التحقق…'
                         : session == null
                             ? 'إرسال رمز التحقق'
-                            : 'تحقق وإنشاء رمز الربط')),
+                            : personal
+                                ? 'تحقق واعتمد الهاتف'
+                                : 'تحقق وإنشاء رمز الربط')),
               ],
             ));
       }),
@@ -213,6 +271,43 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
     // Allow the closing dialog to finish before disposing its controller.
     await Future<void>.delayed(const Duration(milliseconds: 300));
     otp.dispose();
+    if (personal && mounted) await load();
+  }
+
+  Future<void> openPersonalStore(Map<String, dynamic> device) async {
+    final user = await AppAuthService.getCurrentUser();
+    if (!mounted) return;
+    if (user == null || user['sub'] != device['personalOwnerSubject']) {
+      setState(() => error = 'افتح حساب مالك هذا الفرع قبل تشغيله على هاتفك.');
+      return;
+    }
+    if (merchantDualModePreview) {
+      final navigator = Navigator.of(context, rootNavigator: true);
+      await ref.read(branchDeviceProvider.notifier).setPersonalStore(true);
+      navigator.popUntil((route) => route.isFirst);
+      return;
+    }
+    await Navigator.of(context, rootNavigator: true).push<void>(
+      MaterialPageRoute(builder: (_) => BranchDeviceHomeScreen(device: device)),
+    );
+    if (mounted) await load();
+  }
+
+  Future<void> cancelPairing() async {
+    final version = pairingVersion;
+    if (version == null) return;
+    await run(() async {
+      await api.call('branch-devices', body: {
+        'action': 'cancel_pairing',
+        'businessId': widget.businessId,
+        'baseVersion': version,
+      });
+      if (!mounted) return;
+      setState(() {
+        pairingCode = null;
+        pairingVersion = null;
+      });
+    });
   }
 
   Widget buildPairingForm() => Padding(
@@ -265,47 +360,149 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
         'deviceId': device['deviceId'],
         'baseVersion': device['version'],
       });
+      if (mounted) {
+        setState(() {
+          devices = [
+            for (final item in devices)
+              if (item['deviceId'] == device['deviceId'])
+                {...item, 'status': 'REVOKED'}
+              else
+                item,
+          ];
+        });
+        final local = ref.read(branchDeviceProvider).valueOrNull;
+        if (local?['personalOwnerSubject'] is String &&
+            local?['device']?['deviceId'] == device['deviceId']) {
+          await ref.read(branchDeviceProvider.notifier).forget();
+        }
+      }
       revoked = true;
     });
-    if (mounted && revoked) await load();
+    if (mounted && revoked) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'تم إلغاء اعتماد الجهاز بنجاح. لم يعد بإمكانه استقبال الطلبات أو تنفيذ العمليات.'),
+        ),
+      );
+      await load();
+    }
   }
 
   @override
-  Widget build(BuildContext context) => AuthSurface(
-        child: Directionality(
-          textDirection: TextDirection.rtl,
-          child: Scaffold(
-            backgroundColor: const Color(0xFFF5F7FA),
-            appBar: AppBar(
-              title: Text(widget.owner ? 'أجهزة الفرع' : 'ربط جهاز الفرع'),
-              centerTitle: true,
-              scrolledUnderElevation: 0,
-              actions: [
-                if (widget.owner)
-                  IconButton(
-                    onPressed: busy ? null : load,
-                    tooltip: 'تحديث الأجهزة',
-                    icon: const Icon(Icons.refresh),
-                  ),
-              ],
-            ),
-            body: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              children: [
-                if (busy) const LinearProgressIndicator(),
-                if (error case final message?)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: BranchTeamPanel(
-                      child: Semantics(
-                        liveRegion: true,
-                        child: Text(message,
-                            style: const TextStyle(color: Color(0xFFB3261E))),
-                      ),
+  Widget build(BuildContext context) {
+    final personalPreview = AppConfig.isStaging &&
+        const bool.fromEnvironment('MERCHANT_DUAL_MODE_PREVIEW');
+    final text = Theme.of(context).textTheme.apply(fontFamily: 'Tajawal');
+    final horizontal = max(20.0, (MediaQuery.sizeOf(context).width - 640) / 2);
+    final paired = personalPreview ? ref.watch(branchDeviceProvider) : null;
+    final device = paired?.valueOrNull;
+    final personalForBranch = device?['personalOwnerSubject'] is String &&
+        device?['businessId'] == widget.businessId;
+    final activeDevices = devices.where((item) => item['status'] == 'ACTIVE');
+    final revokedDevices =
+        devices.where((item) => item['status'] == 'REVOKED').toList();
+    return AuthSurface(
+      child: Directionality(
+        textDirection: TextDirection.rtl,
+        child: Scaffold(
+          backgroundColor: const Color(0xFFF5F7FA),
+          appBar: AppBar(
+            title: Text(widget.owner ? 'أجهزة الفرع' : 'ربط جهاز الفرع'),
+            centerTitle: true,
+            backgroundColor: Colors.white,
+            foregroundColor: WhizzColors.secondary,
+            titleTextStyle: text.titleLarge?.copyWith(
+                color: WhizzColors.secondary, fontWeight: FontWeight.w700),
+            scrolledUnderElevation: 0,
+            actions: [
+              if (widget.owner)
+                IconButton(
+                  onPressed: busy ? null : load,
+                  tooltip: 'تحديث الأجهزة',
+                  icon: const Icon(Icons.refresh),
+                ),
+            ],
+          ),
+          body: ListView(
+            padding: EdgeInsets.fromLTRB(horizontal, 20, horizontal, 28),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            children: [
+              if (busy) const LinearProgressIndicator(),
+              if (error case final message?)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: BranchTeamPanel(
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(message,
+                          style: const TextStyle(color: Color(0xFFB3261E))),
                     ),
                   ),
-                if (widget.owner) ...[
+                ),
+              if (widget.owner) ...[
+                if (ownerApprovedPairing)
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: WhizzColors.secondary,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(52),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
+                    ),
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            await Navigator.of(context)
+                                .push<void>(MaterialPageRoute(
+                              builder: (_) => OwnerPairingApprovalScreen(
+                                  businessId: widget.businessId),
+                            ));
+                            if (mounted) await load();
+                          },
+                    icon: const Icon(Icons.qr_code_scanner),
+                    label: const Text('اعتماد جهاز جديد'),
+                  ),
+                if (ownerApprovedPairing) const SizedBox(height: 12),
+                if (personalPreview &&
+                    paired?.hasValue == true &&
+                    (device == null || personalForBranch))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: _DeviceAction(
+                      icon: const Icon(Icons.phone_android_outlined),
+                      label: Text(personalForBranch
+                          ? 'فتح وضع التشغيل على هذا الهاتف'
+                          : 'اعتماد هذا الهاتف للتشغيل'),
+                      onPressed: busy
+                          ? null
+                          : personalForBranch
+                              ? () => openPersonalStore(device!)
+                              : () => verifyAndCreate(personal: true),
+                    ),
+                  ),
+                if (AppConfig.isStaging &&
+                    const bool.fromEnvironment('MERCHANT_DUAL_MODE_PREVIEW'))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: _DeviceAction(
+                      icon: const Icon(Icons.print_outlined),
+                      label: const Text('سياسة طباعة الفرع'),
+                      onPressed: busy
+                          ? null
+                          : () => showModalBottomSheet<void>(
+                                context: context,
+                                isScrollControlled: true,
+                                showDragHandle: true,
+                                useSafeArea: true,
+                                builder: (_) => BranchPrintPolicySheet(
+                                  businessId: widget.businessId,
+                                  service: api,
+                                ),
+                              ),
+                    ),
+                  ),
+                if (!ownerApprovedPairing)
                   BranchTeamPanel(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -360,6 +557,11 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
                                   icon: const Icon(Icons.copy),
                                   label: const Text('نسخ الرمز'),
                                 ),
+                                if (pairingVersion != null)
+                                  TextButton(
+                                    onPressed: busy ? null : cancelPairing,
+                                    child: const Text('إلغاء رمز الربط'),
+                                  ),
                               ]),
                             ),
                           ),
@@ -367,7 +569,8 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
+                const SizedBox(height: 12),
+                if (!ownerApprovedPairing)
                   BranchTeamPanel(
                     padding: EdgeInsets.zero,
                     child: ExpansionTile(
@@ -380,54 +583,208 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
                       children: [buildPairingForm()],
                     ),
                   ),
-                  const SizedBox(height: 18),
-                  if (!busy && devicesLoaded && devices.isEmpty)
+                const SizedBox(height: 18),
+                if (devicesLoaded) ...[
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 12,
+                    children: [
+                      Text('الأجهزة المعتمدة',
+                          style: text.titleMedium?.copyWith(
+                              color: WhizzColors.secondary,
+                              fontWeight: FontWeight.w700)),
+                      TextButton.icon(
+                        onPressed: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                _BranchDeviceHistory(devices: revokedDevices),
+                          ),
+                        ),
+                        icon: const Icon(Icons.history_rounded, size: 19),
+                        label: Text('سجل الأجهزة (${revokedDevices.length})'),
+                      ),
+                    ],
+                  ),
+                  if (activeDevices.isEmpty)
                     const BranchTeamPanel(
                       child: BranchTeamHeading(
                         icon: Icons.devices_outlined,
-                        title: 'أجهزة هذا الفرع',
-                        description:
-                            'بعد استخدام رمز الربط، سيظهر الجهاز المعتمد هنا.',
+                        title: 'لا توجد أجهزة معتمدة لهذا الفرع',
+                        description: 'اعتمد جهازًا جديدًا لبدء التشغيل.',
                       ),
                     ),
-                  if (devices.isNotEmpty) ...[
-                    Text('أجهزة هذا الفرع',
-                        style: Theme.of(context).textTheme.titleMedium),
-                    for (final device in devices)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: BranchTeamPanel(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              BranchTeamHeading(
-                                icon: Icons.tablet_mac_outlined,
-                                title: device['name'] ?? 'جهاز الفرع',
-                                description: device['status'] == 'ACTIVE'
-                                    ? 'معتمد'
-                                    : 'ملغى',
-                              ),
-                              if (device['status'] == 'ACTIVE')
-                                TextButton(
-                                  onPressed:
-                                      busy ? null : () => _revokeDevice(device),
-                                  child: const Text('إلغاء الاعتماد'),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                ] else
-                  BranchTeamPanel(
-                    padding: EdgeInsets.zero,
-                    child: buildPairingForm(),
+                  for (final device in activeDevices)
+                    _BranchDeviceRow(
+                      name: device['name'] ?? 'جهاز الفرع',
+                      active: true,
+                      onRevoke: busy ? null : () => _revokeDevice(device),
+                    ),
+                ],
+              ] else
+                BranchTeamPanel(
+                  padding: EdgeInsets.zero,
+                  child: buildPairingForm(),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BranchDeviceHistory extends StatelessWidget {
+  const _BranchDeviceHistory({required this.devices});
+
+  final List<Map<String, dynamic>> devices;
+
+  @override
+  Widget build(BuildContext context) {
+    final horizontal = max(20.0, (MediaQuery.sizeOf(context).width - 640) / 2);
+    return AuthSurface(
+      fontFamily: 'Tajawal',
+      child: Directionality(
+        textDirection: TextDirection.rtl,
+        child: Scaffold(
+          backgroundColor: const Color(0xFFF5F7FA),
+          appBar: AppBar(
+            title: const Text('سجل الأجهزة',
+                style: TextStyle(fontWeight: FontWeight.w700)),
+            centerTitle: true,
+            backgroundColor: Colors.white,
+            foregroundColor: WhizzColors.secondary,
+          ),
+          body: SafeArea(
+            child: ListView(
+              padding: EdgeInsets.fromLTRB(horizontal, 20, horizontal, 28),
+              children: [
+                if (devices.isEmpty)
+                  const BranchTeamPanel(
+                    child: BranchTeamHeading(
+                      icon: Icons.history_rounded,
+                      title: 'لا توجد أجهزة أُلغي اعتمادها',
+                    ),
+                  ),
+                for (final device in devices)
+                  _BranchDeviceRow(
+                    name: device['name'] ?? 'جهاز الفرع',
+                    active: false,
+                    onRevoke: null,
                   ),
               ],
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _DeviceAction extends StatelessWidget {
+  const _DeviceAction({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final Icon icon;
+  final Text label;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        leading: icon,
+        title: label,
+        titleTextStyle: Theme.of(context).textTheme.titleSmall?.copyWith(
+            fontFamily: 'Tajawal',
+            color: WhizzColors.secondary,
+            fontWeight: FontWeight.w700),
+        iconColor: WhizzColors.secondary,
+        trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 15),
+        enabled: onPressed != null,
+        onTap: onPressed,
       );
+}
+
+class _BranchDeviceRow extends StatelessWidget {
+  const _BranchDeviceRow({
+    required this.name,
+    required this.active,
+    required this.onRevoke,
+  });
+
+  final String name;
+  final bool active;
+  final VoidCallback? onRevoke;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme.apply(fontFamily: 'Tajawal');
+    final statusColor =
+        active ? const Color(0xFF166346) : const Color(0xFF56657A);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CircleAvatar(
+                radius: 20,
+                backgroundColor: const Color(0xFFEAF0FA),
+                foregroundColor: WhizzColors.secondary,
+                child: const Icon(Icons.devices_outlined, size: 21),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(name,
+                        style: text.titleMedium?.copyWith(
+                            color: WhizzColors.secondary,
+                            fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 5,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Icon(
+                            active
+                                ? Icons.check_circle_outline
+                                : Icons.link_off,
+                            size: 16,
+                            color: statusColor),
+                        Text(active ? 'معتمد' : 'أُلغي الاعتماد',
+                            style:
+                                text.bodySmall?.copyWith(color: statusColor)),
+                      ],
+                    ),
+                    if (active)
+                      TextButton(
+                        onPressed: onRevoke,
+                        style: TextButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          foregroundColor: WhizzColors.secondary,
+                          textStyle: text.labelLarge,
+                        ),
+                        child: const Text('إلغاء الاعتماد'),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _RevokeDeviceDialog extends StatelessWidget {

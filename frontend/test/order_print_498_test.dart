@@ -9,7 +9,10 @@ import 'package:whizz_merchants/services/order_print_service.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   Order order(
-          {String branch = 'a', OrderStatus status = OrderStatus.confirmed}) =>
+          {String branch = 'a',
+          OrderStatus status = OrderStatus.confirmed,
+          String method = 'cod',
+          String? paymentStatus = 'pending'}) =>
       Order(
           id: 'o1',
           businessId: branch,
@@ -25,11 +28,63 @@ void main() {
                 notes: 'بدون بصل')
           ],
           totalAmount: 17500,
+          paymentMethod: method,
+          paymentStatus: paymentStatus,
+          confirmedAt: DateTime.utc(2026, 11, 10, 10),
+          estimatedReadyAt: DateTime.utc(2026, 11, 10, 10, 20),
           deliveryFee: 1500,
           status: status,
           updatedAt: DateTime.now().add(const Duration(minutes: 1)),
           createdAt: DateTime(2026, 11, 10));
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  test('the saved short number prints on both receipts and survives reprint',
+      () {
+    final saved = Order.fromJson({
+      'orderId': 'o1',
+      'businessId': 'a',
+      'orderNumber': 'ORD1797313506576',
+      'storeOrderNumber': '0427',
+      'storeOrderBusinessDate': '2026-12-15',
+    }).copyWith(status: OrderStatus.confirmed);
+    final kitchen = OrderPrintService.lines(saved, 'kitchen');
+    final customer = OrderPrintService.lines(saved, 'customer', reprint: true);
+    expect(kitchen, contains('طلب #0427'));
+    expect(customer, contains('طلب #0427'));
+    expect(customer.last, 'مرجع الدعم: ORD1797313506576');
+    expect(saved.displayOrderNumber, 'ORD1797313506576');
+    expect(saved.queueOrderNumber, '0427');
+    expect(OrderPrintService.lines(order(), 'kitchen'), contains('طلب #o1'));
+  });
+  test(
+      'rollback ignores orders accepted before the cutoff even if later updated',
+      () async {
+    await KitchenDispatchService.save(
+      const KitchenSettings(printers: [
+        KitchenPrinter(name: 'Blocked', ip: '127.0.0.1'),
+      ]),
+      businessId: 'a',
+    );
+    final old = order()
+        .copyWith(updatedAt: DateTime.now().add(const Duration(days: 1)));
+    await OrderPrintService.observe([old], 'a', acceptedAfter: old.confirmedAt);
+    expect(await OrderPrintService.journal('a'), isEmpty);
+  });
+  test('revoked print access stops dispatch before a journal write', () async {
+    await KitchenDispatchService.save(
+      const KitchenSettings(printers: [
+        KitchenPrinter(name: 'Disabled by access', ip: '127.0.0.1'),
+      ]),
+      businessId: 'a',
+    );
+    await expectLater(
+      OrderPrintService.printOrder(order(), verifyAccess: () async {
+        throw StateError('SESSION_REVOKED');
+      }),
+      throwsA(isA<StateError>()
+          .having((e) => e.message, 'message', 'SESSION_REVOKED')),
+    );
+    expect(await OrderPrintService.journal('a'), isEmpty);
+  });
   test(
       'branch printer settings are isolated and legacy settings are not adopted',
       () async {
@@ -97,6 +152,25 @@ void main() {
             OrderPrintService.lines(o.copyWith(totalAmount: 18500), 'customer'),
         throwsStateError);
   });
+  test('the customer receipt preserves signed rounding from canonical pricing',
+      () {
+    for (final minor in [-250, 500]) {
+      final initial = Order.fromJson({
+        ...order().toJson(),
+        'totalAmount': 17500 + minor / 1000,
+        'pricing': {'rounding': minor},
+      });
+      final restored = Order.fromJson(initial.toJson()).copyWith();
+      final customer = OrderPrintService.lines(restored, 'customer').join('\n');
+      expect(
+          customer,
+          contains(
+              minor < 0 ? 'فرق التقريب\t-٠٫٢٥ د.ع' : 'فرق التقريب\t٠٫٥ د.ع'));
+      expect(OrderPrintService.lines(restored, 'kitchen').join('\n'),
+          isNot(contains('فرق التقريب')));
+    }
+  });
+
   test(
       'Arabic numeric display preserves exact order identifier and input values',
       () {
@@ -112,16 +186,76 @@ void main() {
     final ticket = OrderPrintService.lines(order(), 'kitchen').join('\n');
     expect(ticket, contains('حجم كبير'));
     expect(ticket, contains('بدون بصل'));
+    expect(ticket, contains('وقت القبول: ٢٠٢٦-١١-١٠ ١٣:٠٠'));
+    expect(ticket, contains('وقت الجاهزية المتوقع: ٢٠٢٦-١١-١٠ ١٣:٢٠'));
     expect(ticket, isNot(contains('د.ع')));
+    expect(ticket, isNot(contains('بانتظار التحصيل')));
   });
   test('customer receipt retains authoritative total and unpaid cash wording',
       () {
     final ticket = OrderPrintService.lines(order(), 'customer').join('\n');
     expect(ticket, contains('١٧٬٥٠٠'));
-    expect(ticket, contains('غير محصّل'));
+    expect(ticket, contains('بانتظار التحصيل'));
+    expect(ticket, contains('المبلغ المطلوب تحصيله'));
     expect(OrderPrintService.lines(order(), 'customer', reprint: true).first,
         'وصل الزبون');
   });
+  test(
+      'receipt reads confirmed collection and never infers payment from method',
+      () {
+    String receipt(String method, String? status) {
+      final original = order(method: method, paymentStatus: status);
+      final replay = Order.fromJson(original.toJson()).copyWith();
+      return OrderPrintService.lines(replay, 'customer').join('\n');
+    }
+
+    expect(receipt('cod', 'captured'), contains('تم التحصيل'));
+    expect(
+        receipt('cod', 'captured'), isNot(contains('المبلغ المطلوب تحصيله')));
+    expect(receipt('cash', null), contains('حالة الدفع غير متوفرة'));
+    expect(receipt('card', 'pending'), contains('الدفع قيد الانتظار'));
+    expect(receipt('card', 'paid'), contains('مدفوع'));
+    expect(receipt('card', 'refunded'), contains('مسترجع'));
+  });
+  test('priced options are itemized on the customer receipt within the total',
+      () {
+    final json = order().toJson();
+    final items = json['items'] as List;
+    final item = items.first as Map<String, dynamic>;
+    item['optionSummary'] = ['إضافة صوص'];
+    item['optionPrices'] = [
+      {'label': 'إضافة صوص', 'unitChargeMinor': 500000},
+    ];
+    final withOption = Order.fromJson(json);
+    final restored = Order.fromJson(withOption.toJson());
+    final customer = OrderPrintService.lines(restored, 'customer').join('\n');
+    expect(customer, contains('إضافة صوص (ضمن السعر)\t١٬٠٠٠ د.ع'));
+    expect(customer, contains('١٧٬٥٠٠'));
+    final kitchen = OrderPrintService.lines(restored, 'kitchen').join('\n');
+    expect(kitchen, contains('إضافة صوص'));
+    expect(kitchen, isNot(contains('ضمن السعر')));
+  });
+
+  test('only the customer receipt prints recorded cash and pending cash due',
+      () {
+    final pending = Order.fromJson({
+      ...order().toJson(),
+      'cashCollectedAmount': 5000,
+    });
+    final restored = Order.fromJson(pending.toJson()).copyWith();
+    final ticket = OrderPrintService.lines(restored, 'customer').join('\n');
+    expect(ticket, contains('المبلغ المحصّل نقدًا\t٥٬٠٠٠'));
+    expect(ticket, contains('المبلغ المطلوب تحصيله\t١٢٬٥٠٠'));
+    expect(OrderPrintService.lines(restored, 'kitchen').join('\n'),
+        isNot(contains('المبلغ المحصّل')));
+    final settled = Order.fromJson({
+      ...pending.toJson(),
+      'paymentStatus': 'captured',
+    });
+    expect(OrderPrintService.lines(settled, 'customer').join('\n'),
+        isNot(contains('المبلغ المطلوب تحصيله')));
+  });
+
   test(
       'no configured printer gives actionable error, automatic observation does not fail',
       () async {
@@ -192,6 +326,42 @@ void main() {
       await server.close();
     }
   });
+  test('local automatic printing waits for scheduled preparation', () async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final subscription = server.listen((socket) async {
+      await socket.drain<void>();
+      await socket.close();
+    });
+    try {
+      await KitchenDispatchService.save(
+        KitchenSettings(printers: [
+          KitchenPrinter(
+              name: 'Virtual',
+              ip: '127.0.0.1',
+              port: server.port,
+              ticketType: 'both'),
+        ]),
+        businessId: 'a',
+      );
+      final json = {...order().toJson(), 'scheduled': true};
+      final accepted = Order.fromJson(json);
+      await OrderPrintService.printOrder(accepted, automatic: true);
+      await OrderPrintService.observe([accepted], 'a');
+      expect(await OrderPrintService.journal('a'), isEmpty);
+      final preparing = Order.fromJson({
+        ...json,
+        'status': 'in_kitchen',
+        'inKitchenAt': DateTime.now().toUtc().toIso8601String(),
+      });
+      await OrderPrintService.observe([preparing], 'a');
+      await OrderPrintService.observe([preparing], 'a');
+      expect((await OrderPrintService.journal('a')).length, 2);
+    } finally {
+      await subscription.cancel();
+      await server.close();
+    }
+  });
+
   test(
       'receipt display uses canonical minor amounts and preserves them through copy and cache',
       () {
@@ -226,6 +396,33 @@ void main() {
       await OrderPrintService.observe([old], 'a');
       expect(await OrderPrintService.journal('a'), isEmpty);
     } finally {
+      await server.close();
+    }
+  });
+  test('a selected receipt is sent without the other configured receipt',
+      () async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final connections = server.listen((socket) {
+      socket.listen((_) {}, onDone: socket.destroy);
+    });
+    try {
+      await KitchenDispatchService.save(
+        KitchenSettings(printers: [
+          KitchenPrinter(
+            name: 'Virtual',
+            ip: '127.0.0.1',
+            port: server.port,
+            ticketType: 'both',
+          ),
+        ]),
+        businessId: 'a',
+      );
+      await OrderPrintService.printOrder(order(), receiptType: 'customer');
+      final job = (await OrderPrintService.journal('a')).single;
+      expect(job['type'], 'customer');
+      expect(job['status'], 'sent');
+    } finally {
+      await connections.cancel();
       await server.close();
     }
   });

@@ -50,7 +50,7 @@ function merchantLifecycleClient(raw){
   }
   let businessWrite=false;
   const auditItems=[];
-  const fences=actor.deviceGuards || [
+  const fences=actor.administrationGuards || actor.deviceGuards || [
    {ConditionCheck:{TableName:deletionTable,Key:{pk:'ACCOUNT_LIFECYCLE#MERCHANT#'+actor.sub,sk:'META'},ConditionExpression:'attribute_not_exists(pk)'}},
    {ConditionCheck:{TableName:deletionTable,Key:{pk:'BUSINESS_LIFECYCLE#MERCHANT#'+actor.businessId,sk:'META'},ConditionExpression:'attribute_not_exists(pk)'}},
    {ConditionCheck:{TableName:businessesTable,Key:{businessId:actor.businessId},ConditionExpression:'ownerId = :sub AND cognitoUserId = :sub AND attribute_not_exists(deletionRequestId)'+ownerFence,...(productionCatalog?{ExpressionAttributeNames:ownerFenceNames}:{}),ExpressionAttributeValues:{':sub':actor.sub,...ownerFenceValues}}}
@@ -66,6 +66,12 @@ function merchantLifecycleClient(raw){
    // Only this server-created version update may accompany a device menu mutation.
    if(item===menuDraftWrite)continue;
    const operation=item.Put||item.Update||item.Delete||item.ConditionCheck;
+   if(actor.administrationGuards && !item.ConditionCheck &&
+      ![...menuTables,'WhizzMerchants_BusinessWorkingHours'].includes(operation?.TableName))
+    throw Error('ADMINISTRATION_WRITE_SCOPE_INVALID');
+   if(actor.administrationGuards && operation?.TableName==='WhizzMerchants_BusinessWorkingHours' &&
+      (item.Put?.Item.businessId||operation.Key?.businessId)!==actor.businessId)
+    throw Error('ADMINISTRATION_WRITE_SCOPE_INVALID');
    if(actor.deviceGuards && !['WizzOrders','WhizzMerchants_Products','WhizzMerchants_BusinessWorkingHours'].includes(operation?.TableName))throw Error('DEVICE_WRITE_SCOPE_INVALID');
    if(actor.deviceGuards && operation?.TableName==='WhizzMerchants_Products'){
     if(!item.Update)throw Error('DEVICE_WRITE_SCOPE_INVALID');
@@ -94,7 +100,7 @@ function merchantLifecycleClient(raw){
      if(!item.Update || !['confirmed','rejected','preparing','ready'].includes(actor.deviceOrder.targetStatus) || requestedOrderStatus!==actor.deviceOrder.targetStatus)throw Error('DEVICE_ORDER_ACTION_INVALID');
      if(item.Update){
       const now=new Date().toISOString(),id=require('node:crypto').randomUUID();
-      auditItems.push({Put:{TableName:'staging-MerchantPlatform',Item:{pk:'BRANCH#'+actor.businessId,sk:'STAFF_AUDIT#OPERATIONS#'+now+'#'+id,ownerId:actor.ownerId,businessId:actor.businessId,actorId:actor.sub,actorName:actor.actorName||'',roleName:actor.roleName||'',deviceId:actor.deviceId,sessionId:actor.sessionId,permissionVersion:actor.permissionVersion,policyVersion:actor.policyVersion||0,action:'ORDER_STATUS_CHANGED',entityId:actor.deviceOrder.id,result:'SUCCEEDED',createdAt:now,before:{status:actor.deviceOrder.expectedStatus},after:{status:storedOrderStatus}},ConditionExpression:'attribute_not_exists(pk)'}});
+      auditItems.push({Put:{TableName:'staging-MerchantPlatform',Item:{pk:'BRANCH#'+actor.businessId,sk:'STAFF_AUDIT#OPERATIONS#'+now+'#'+id,ownerId:actor.ownerId,businessId:actor.businessId,actorId:actor.sub,actorName:actor.actorName||'',roleName:actor.roleName||'',deviceId:actor.deviceId,sessionId:actor.sessionId,actorType:actor.actorType||'MEMBER',permissionVersion:actor.permissionVersion,policyVersion:actor.policyVersion||0,action:'ORDER_STATUS_CHANGED',entityId:actor.deviceOrder.id,result:'SUCCEEDED',createdAt:now,before:{status:actor.deviceOrder.expectedStatus},after:{status:storedOrderStatus}},ConditionExpression:'attribute_not_exists(pk)'}});
       operation.ConditionExpression=(operation.ConditionExpression?'('+operation.ConditionExpression+') AND ':'')+'#deviceExpectedStatus=:deviceExpectedStatus';
       operation.ExpressionAttributeNames={...operation.ExpressionAttributeNames,'#deviceExpectedStatus':'status'};
       operation.ExpressionAttributeValues={...operation.ExpressionAttributeValues,':deviceExpectedStatus':actor.deviceOrder.expectedStatus};
@@ -154,6 +160,32 @@ function merchantHandler(handler,{db,cognito=new CognitoIdentityProviderClient({
    const sub=(user.UserAttributes||[]).find(a=>a.Name==='sub')?.Value;
    // GetUser authenticates before any claim is used as an authority.
    if(!sub||claims.sub!==sub||claims.iss!=='https://cognito-idp.us-east-1.amazonaws.com/us-east-1_gtCR3ndzT'||(claims.token_use==='access'?claims.client_id:claims.aud)!=='4qabvh11nmghmf9fmc6e6ludd2')throw Error('UNAUTHORIZED');
+   if(event.queryStringParameters?.administration==='true' && (deviceOrders||deviceMenu||deviceHours)){
+    let body;try{body=JSON.parse(event.body||'{}');}catch(_){throw Object.assign(Error('INVALID_JSON'),{status:400});}
+    if(!body||typeof body!=='object'||Array.isArray(body))throw Object.assign(Error('INVALID_JSON'),{status:400});
+    const id=event.queryStringParameters.businessId;
+    const scopes=[event.pathParameters?.businessId,body.businessId].filter(value=>value!==undefined);
+    if(typeof id!=='string'||!/^[\w-]{1,150}$/.test(id)||scopes.some(value=>value!==id))
+     throw Object.assign(Error('BRANCH_SCOPE_CONFLICT'),{status:403});
+    const administrative=require('./merchant-administration');
+    const required=administrative.operation(deviceOrders?'orders':deviceMenu?'menu':'hours',event,body);
+    const devices=require('../auth/branch_devices');
+    const branch=await devices.branch(db,id);
+    const access=branch.ownerId===sub?null:await administrative.membership(db,sub,id);
+    if(access&&(required.some(permission=>!access.authorization.permissions.includes(permission))||
+        !access.manager&&!(deviceOrders&&event.queryStringParameters.view==='analytics')))
+     throw Object.assign(Error('PERMISSION_REQUIRED'),{status:403});
+    const common=access?.common??devices.guards(branch);
+    await devices.tx(db,common);
+    const actor={sub,businessId:id,ownerId:access?.b.ownerId??branch.ownerId,administrationGuards:common,
+      canClassifyMenu:!access||access.authorization.permissions.includes('menu.edit'),
+      ...(access?{permissionVersion:access.m.version,policyVersion:access.authorization.policy.version,
+       actorName:access.m.displayName,roleName:access.m.role}: {})};
+    const result=await scope.run(actor,()=>handler(event,context));
+    await devices.tx(db,common);
+    return deviceOrders&&event.queryStringParameters.view!=='analytics'
+      ?require('./branch-device-access').projectOrders(result,actor):result;
+   }
    let cursor,owned=[];
    do{
     const page=await db.send(new ScanCommand({TableName:businessesTable,ExclusiveStartKey:cursor,ConsistentRead:true,FilterExpression:'ownerId = :sub OR cognitoUserId = :sub',ExpressionAttributeValues:{':sub':sub}}));

@@ -14,6 +14,10 @@ import '../config/app_config.dart';
 ///
 /// FCM device tokens are stored in FirebaseMessagingService instance, not here
 class SecureTokenStorage {
+  static String get pairedBranchDeviceKey => AppConfig.isProduction
+      ? 'merchant_paired_branch_device_production_v1'
+      : 'merchant_paired_branch_device_v1';
+  static String get personalStoreModeKey => '$pairedBranchDeviceKey.store_mode';
   static const String _accessTokenKey = 'secure_access_token';
   static const String _idTokenKey = 'secure_id_token';
   static const String _refreshTokenKey = 'secure_refresh_token';
@@ -33,6 +37,14 @@ class SecureTokenStorage {
       accessibility: KeychainAccessibility.first_unlock,
     ),
   );
+
+  // Use the same Android options for device bindings and personal credentials.
+  // The plugin migrates legacy encrypted values when these options are used.
+  static const sharedPairingRequestKey = 'merchant_shared_pairing_v2';
+  static const personalDeviceInstallationProofKey =
+      'merchant_personal_device_installation_proof';
+
+  static FlutterSecureStorage get branchDeviceStorage => _secureStorage;
 
   /// Migrate tokens from old SharedPreferences to secure storage
   static Future<void> migrateFromSharedPreferences() async {
@@ -209,7 +221,8 @@ class SecureTokenStorage {
   static Future<String?> getAccessToken() async {
     try {
       final token = await _secureStorage.read(key: _accessTokenKey);
-      if (!TokenValidator.matchesProductionIdentity(token, 'access')) return null;
+      if (!TokenValidator.matchesProductionIdentity(token, 'access'))
+        return null;
       if (token != null && token.isNotEmpty) {
         await updateLastActivity();
       }
@@ -428,7 +441,14 @@ class SecureTokenStorage {
     try {
       AppLogger.info('🧹 Clearing all secure tokens...');
 
-      await _secureStorage.deleteAll();
+      final keys = (await _secureStorage.readAll()).keys.toList();
+      for (final key in keys.where((key) =>
+          key != pairedBranchDeviceKey &&
+          key != personalStoreModeKey &&
+          key != sharedPairingRequestKey &&
+          key != personalDeviceInstallationProofKey)) {
+        await _secureStorage.delete(key: key);
+      }
 
       // Also clear SharedPreferences for complete cleanup
       final prefs = await SharedPreferences.getInstance();

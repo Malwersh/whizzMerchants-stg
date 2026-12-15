@@ -9,10 +9,19 @@ import '../services/branch_employee_access.dart';
 import '../services/branch_employee_wallet_service.dart';
 
 class BranchEmployeeWalletScreen extends StatefulWidget {
-  final BranchEmployeeAccess access;
+  final BranchEmployeeAccess? access;
+  final PersonalBranchWalletAccess? personal;
   final BranchEmployeeWalletService? service;
   const BranchEmployeeWalletScreen(
-      {super.key, required this.access, this.service});
+      {super.key, required BranchEmployeeAccess this.access, this.service})
+      : personal = null;
+  const BranchEmployeeWalletScreen.personal(
+      {super.key,
+      required PersonalBranchWalletAccess this.personal,
+      this.service})
+      : access = null;
+  Map<String, dynamic> get capabilities =>
+      personal?.capabilities ?? access!.capabilities;
   @override
   State<BranchEmployeeWalletScreen> createState() => _WalletState();
 }
@@ -28,13 +37,14 @@ class _WalletState extends State<BranchEmployeeWalletScreen> {
   void didUpdateWidget(covariant BranchEmployeeWalletScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     final old = oldWidget.access, current = widget.access;
-    if (old.businessId != current.businessId ||
-        old.session != current.session ||
-        old.token != current.token ||
-        old.capabilities['readWalletBalance'] !=
-            current.capabilities['readWalletBalance'] ||
-        old.capabilities['readWalletTransactions'] !=
-            current.capabilities['readWalletTransactions']) {
+    if (oldWidget.personal != widget.personal ||
+        old?.businessId != current?.businessId ||
+        old?.session != current?.session ||
+        old?.token != current?.token ||
+        oldWidget.capabilities['readWalletBalance'] !=
+            widget.capabilities['readWalletBalance'] ||
+        oldWidget.capabilities['readWalletTransactions'] !=
+            widget.capabilities['readWalletTransactions']) {
       generation++;
       balance = null;
       transactions.clear();
@@ -56,19 +66,25 @@ class _WalletState extends State<BranchEmployeeWalletScreen> {
 
   Future<void> load({bool reset = false}) async {
     if (busy) return;
-    final epoch = generation, access = widget.access;
+    final epoch = generation;
+    final personal = widget.personal;
+    final access = widget.access;
+    final capabilities = widget.capabilities;
+    Future<Map<String, dynamic>> read(String kind, {String? cursor}) =>
+        personal == null
+            ? api.read(access!, kind, cursor: cursor)
+            : api.readPersonal(personal, kind, cursor: cursor);
     setState(() {
       busy = true;
       error = null;
     });
     try {
       Map<String, dynamic>? nextBalance, history;
-      if (reset && access.capabilities['readWalletBalance'] == true)
-        nextBalance = await api.read(access, 'balance');
+      if (reset && capabilities['readWalletBalance'] == true)
+        nextBalance = await read('balance');
       if (!mounted || epoch != generation) return;
-      if (access.capabilities['readWalletTransactions'] == true)
-        history = await api.read(access, 'transactions',
-            cursor: reset ? null : cursor);
+      if (capabilities['readWalletTransactions'] == true)
+        history = await read('transactions', cursor: reset ? null : cursor);
       if (!mounted || epoch != generation) return;
       setState(() {
         if (reset) {
@@ -98,7 +114,7 @@ class _WalletState extends State<BranchEmployeeWalletScreen> {
   @override
   Widget build(BuildContext context) =>
       ListView(padding: const EdgeInsets.all(16), children: [
-        if (widget.access.capabilities['readSettlements'] == true)
+        if (widget.capabilities['readSettlements'] == true)
           Card(
               child: ListTile(
                   leading: const Icon(Icons.receipt_long),
@@ -109,9 +125,9 @@ class _WalletState extends State<BranchEmployeeWalletScreen> {
                       context,
                       MaterialPageRoute(
                           builder: (_) => MerchantPayoutsScreen(
-                              businessId: widget.access.businessId,
+                              businessId: widget.access!.businessId,
                               service:
-                                  BranchSettlementService(widget.access)))))),
+                                  BranchSettlementService(widget.access!)))))),
         const Text('محفظة الفرع',
             style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
         TextButton.icon(
@@ -122,15 +138,26 @@ class _WalletState extends State<BranchEmployeeWalletScreen> {
         if (error != null)
           Text(error!,
               style: TextStyle(color: Theme.of(context).colorScheme.error)),
-        if (widget.access.capabilities['transferFunds'] == true)
-          WalletTransferGate(scope:widget.access.session,check:()async=>(await BranchEmployeeTransferService(expected:widget.access,current:()=>mounted?widget.access:null).call('context'))['canTransfer']==true,builder:(enabled)=>enabled?FilledButton(
-              onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => BranchEmployeeTransferScreen(
-                      initial: widget.access,
-                      access: () => mounted ? widget.access : null))),
-              child: const Text('تحويل الرصيد')):const SizedBox.shrink()),
-        if (balance != null &&
-            widget.access.capabilities['readWalletBalance'] == true)
+        if (widget.capabilities['transferFunds'] == true)
+          WalletTransferGate(
+              scope: widget.access!.session,
+              check: () async =>
+                  (await BranchEmployeeTransferService(
+                          expected: widget.access!,
+                          current: () => mounted ? widget.access : null)
+                      .call('context'))['canTransfer'] ==
+                  true,
+              builder: (enabled) => enabled
+                  ? FilledButton(
+                      onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                              builder: (_) => BranchEmployeeTransferScreen(
+                                  initial: widget.access!,
+                                  access: () =>
+                                      mounted ? widget.access : null))),
+                      child: const Text('تحويل الرصيد'))
+                  : const SizedBox.shrink()),
+        if (balance != null && widget.capabilities['readWalletBalance'] == true)
           Card(
               child: Padding(
                   padding: const EdgeInsets.all(16),
@@ -146,13 +173,16 @@ class _WalletState extends State<BranchEmployeeWalletScreen> {
                         Text(
                             'آخر قراءة: ${DateTime.tryParse(balance!['asOf'] ?? '')?.toLocal() ?? ''}'),
                       ]))),
-        if (widget.access.capabilities['readSalesReports'] == true &&
-            error == null)
+        if (widget.capabilities['readSalesReports'] == true && error == null)
           BranchEmployeeStatementPanel(
-              access: widget.access, api: api, sales: true),
+              access: widget.access,
+              personal: widget.personal,
+              api: api,
+              sales: true),
         if (error == null)
-          BranchEmployeeStatementPanel(access: widget.access, api: api),
-        if (widget.access.capabilities['readWalletTransactions'] == true) ...[
+          BranchEmployeeStatementPanel(
+              access: widget.access, personal: widget.personal, api: api),
+        if (widget.capabilities['readWalletTransactions'] == true) ...[
           const Text('الحركات المالية'),
           if (loaded &&
               !busy &&

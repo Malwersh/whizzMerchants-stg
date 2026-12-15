@@ -9,3 +9,18 @@ test('ambiguous identities and invalid prices cannot enter branch catalog',()=>{
   const v=fixture();mutate(v);assert.throws(()=>read(v),e=>e.message==='INVALID_BRANCH_PRODUCT_OPTIONS');
  }
 });
+
+test('quantity options require a bounded maximum, included units and a compatible first-unit price', () => {
+ const groups = fixture();
+ const option = groups[0].options[0];
+ Object.assign(option, {extraPrice:0, includedQuantity:1, maxQuantity:3, extraUnitPrice:1000});
+ assert.deepEqual(read(groups), groups);
+ for (const changes of [
+  {maxQuantity:1}, {maxQuantity:41}, {includedQuantity:4}, {includedQuantity:1.5},
+  {extraUnitPrice:-1}, {extraPrice:1000},
+ ]) {
+  const invalid = structuredClone(groups);
+  Object.assign(invalid[0].options[0], changes);
+  assert.throws(() => read(invalid), {message:'INVALID_BRANCH_PRODUCT_OPTIONS'});
+ }
+});

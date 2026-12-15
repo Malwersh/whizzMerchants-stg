@@ -207,7 +207,7 @@ async function handleGetPosSettings(businessId) {
     const settings = result.Item?.posSettings || DEFAULT_POS_SETTINGS;
     const merged = { ...DEFAULT_POS_SETTINGS, ...settings };
 
-    console.log('🛒 Retrieved POS settings:', merged);
+    console.log('POS settings retrieved');
 
     return {
       statusCode: 200,

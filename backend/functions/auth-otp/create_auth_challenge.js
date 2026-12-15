@@ -6,7 +6,8 @@
  * (server-side only, never returned to the client).
  * The same code is reused for retries within one sign-in session to avoid extra SMS cost.
  */
-const crypto = require('crypto');
+const {getProtection} = require('./otp-protection-store');
+const {reviewAnswer} = require('./review-identity');
 const { SSMClient, GetParameterCommand } = require('@aws-sdk/client-ssm');
 
 const ssm = new SSMClient({});
@@ -26,7 +27,7 @@ async function getApiKey() {
   return cachedKey;
 }
 
-async function sendOtp(phoneE164, code) {
+async function sendOtp(phoneE164, code, requestId) {
   const body = {
     phoneNumber: phoneE164.replace(/^\+/, ''), // OTPIQ expects digits only, e.g. 9647XXXXXXXXX
     smsType: 'verification',
@@ -45,30 +46,45 @@ async function sendOtp(phoneE164, code) {
   });
 
   if (!res.ok) {
-    const text = await res.text();
-    console.error('OTPIQ send failed', res.status, text);
+    console.error('OTPIQ send failed', {status: res.status, requestId});
     throw new Error('Failed to send verification code');
   }
 }
 
-exports.handler = async (event) => {
-  const session = event.request.session || [];
-  const phone = event.request.userAttributes.phone_number;
+function createHandler({loadProtection = getProtection, deliver = sendOtp, clock = Date.now} = {}) {
+  return async (event, context) => {
+    const protection = await loadProtection();
+    const person = protection.identity(event);
+    const session = event.request.session || [];
+    const last = session.at(-1);
+    const prior = last?.challengeName === 'CUSTOM_CHALLENGE'
+      ? /^OTP_V1:([a-f0-9-]{36}):(\d{10})$/.exec(last.challengeMetadata || '')
+      : null;
+    let id = prior?.[1];
+    let resendAt = Number(prior?.[2] || 0);
+    const review = person ? reviewAnswer(event, process.env) : null;
+    if (person && !id) {
+      // A fresh invocation without trusted session metadata cannot reuse a send
+      // reservation. The conditional cooldown prevents duplicate delivery.
+      const reservation = await protection.reserve(person);
+      if (!reservation.id) throw new Error('OTP_TRY_LATER');
+      id = reservation.id;
+      resendAt = Math.ceil(reservation.allowedAt / 1000);
+      if (!review) {
+        try {
+          await deliver(person.phone, protection.code(person, id), context?.awsRequestId);
+        } catch (_) {
+          throw new Error('OTP_DELIVERY_UNAVAILABLE');
+        }
+      }
+    }
 
-  let code;
-  const previous = [...session].reverse().find((s) => s.challengeMetadata && s.challengeMetadata.startsWith('CODE-'));
+    if (!resendAt) resendAt = Math.ceil((clock() + protection.cooldown) / 1000);
+    event.response.publicChallengeParameters = {resendAt: String(resendAt)};
+    event.response.privateChallengeParameters = {id: id ?? '', ...(review ? {review: '1'} : {})};
+    event.response.challengeMetadata = id ? `OTP_V1:${id}:${resendAt}` : 'OTP_V1:UNAVAILABLE';
+    return event;
+  };
+}
 
-  if (previous) {
-    // Retry inside the same session: reuse the code, do not send another SMS.
-    code = previous.challengeMetadata.slice(5);
-  } else {
-    const review = phone === process.env.REVIEW_TEST_PHONE && /^\d{6}$/.test(process.env.REVIEW_TEST_CODE || '');
-    code = review ? process.env.REVIEW_TEST_CODE : crypto.randomInt(0, 1000000).toString().padStart(6, '0');
-    if (!review) await sendOtp(phone, code);
-  }
-
-  event.response.publicChallengeParameters = { phone: phone.replace(/\d(?=\d{4})/g, '*') };
-  event.response.privateChallengeParameters = { code };
-  event.response.challengeMetadata = `CODE-${code}`;
-  return event;
-};
+module.exports = {handler: createHandler(), createHandler};

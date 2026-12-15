@@ -6,8 +6,9 @@ import '../services/order_returns_service.dart';
 class MerchantHandoverButton extends StatefulWidget {
   final Order order;
   final VoidCallback? onRecorded;
+  final Future<void> Function(Order, String)? submit;
   const MerchantHandoverButton(
-      {super.key, required this.order, this.onRecorded});
+      {super.key, required this.order, this.onRecorded, this.submit});
   @override
   State<MerchantHandoverButton> createState() => _MerchantHandoverButtonState();
 }
@@ -66,18 +67,25 @@ class _MerchantHandoverButtonState extends State<MerchantHandoverButton> {
                       if (confirmed != true || !mounted) return;
                       setState(() => _busy = true);
                       try {
-                        await OrderReturnsService().call(
-                            {
-                              'businessId': order.businessId,
-                              'orderId': order.id
-                            },
-                            cancel: true,
-                            receipt: {
-                              'handover': true,
-                              'offerId': order.financialAssignment!['offerId'],
-                              'attempt': order.financialAssignment!['attempt'],
-                              'idempotencyKey': _requestId
-                            });
+                        final submit = widget.submit;
+                        if (submit != null) {
+                          await submit(order, _requestId);
+                        } else {
+                          await OrderReturnsService().call(
+                              {
+                                'businessId': order.businessId,
+                                'orderId': order.id
+                              },
+                              cancel: true,
+                              receipt: {
+                                'handover': true,
+                                'offerId':
+                                    order.financialAssignment!['offerId'],
+                                'attempt':
+                                    order.financialAssignment!['attempt'],
+                                'idempotencyKey': _requestId
+                              });
+                        }
                         if (!mounted) return;
                         setState(() => _recorded = true);
                         widget.onRecorded?.call();

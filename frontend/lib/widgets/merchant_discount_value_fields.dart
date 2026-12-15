@@ -17,12 +17,14 @@ Widget arabicMerchantDiscountContent(
 /// Full-width fields keep both Arabic labels and menu items readable on phones.
 class MerchantDiscountValueFields extends StatelessWidget {
   final DiscountType type;
+  final bool simpleOnly;
   final TextEditingController controller;
   final ValueChanged<DiscountType> onTypeChanged;
 
   const MerchantDiscountValueFields({
     super.key,
     required this.type,
+    this.simpleOnly = false,
     required this.controller,
     required this.onTypeChanged,
   });
@@ -62,6 +64,10 @@ class MerchantDiscountValueFields extends StatelessWidget {
             border: OutlineInputBorder(),
           ),
           items: DiscountType.values
+              .where((type) =>
+                  !simpleOnly ||
+                  type == DiscountType.percentage ||
+                  type == DiscountType.fixedAmount)
               .map((value) => DropdownMenuItem(
                     value: value,
                     child: Text(labels[value]!,

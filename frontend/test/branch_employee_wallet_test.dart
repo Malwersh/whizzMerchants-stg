@@ -63,6 +63,26 @@ class WalletApi extends BranchEmployeeWalletService {
 }
 
 void main() {
+  test('personal wallet uses the account token and selected branch only',
+      () async {
+    final service = BranchEmployeeWalletService(
+      personalAccessToken: () async => 'personal-token',
+      client: MockClient((request) async {
+        expect(request.url.path, '/staging/wallet/merchant-staff/balance');
+        expect(request.url.queryParameters, {'businessId': 'branch-b'});
+        expect(request.headers['Authorization'], 'Bearer personal-token');
+        expect(request.headers['X-Staff-Session'], isNull);
+        return http.Response('{"data":{"availableBalance":1500}}', 200);
+      }),
+    );
+    final access =
+        PersonalBranchWalletAccess('branch-b', ['wallet.balance.read']);
+    final balance = await service.readPersonal(access, 'balance');
+    expect(balance['availableBalance'], 1500);
+    await expectLater(
+        service.readPersonal(access, 'transactions'), throwsException);
+  });
+
   test(
       'wallet client uses only device/session and refuses unsupported actions locally',
       () async {

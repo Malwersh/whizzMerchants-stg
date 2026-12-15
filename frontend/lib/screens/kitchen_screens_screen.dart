@@ -1,3 +1,4 @@
+import '../services/branch_employee_access.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -5,13 +6,13 @@ import '../core/theme/whizz_colors.dart';
 import '../services/person_onboarding_service.dart';
 import '../widgets/branch_team_panel.dart';
 
-/// Owner management only. The server independently checks ownership; no owner
-/// credential is copied to the kitchen browser.
+/// Kitchen management uses the signed-in owner or delegated branch session.
 class KitchenScreensScreen extends StatefulWidget {
   final String businessId;
+  final BranchEmployeeAccess? employeeAccess;
   final PersonOnboardingService? service;
   const KitchenScreensScreen(
-      {super.key, required this.businessId, this.service});
+      {super.key, required this.businessId, this.service, this.employeeAccess});
   @override
   State<KitchenScreensScreen> createState() => _KitchenScreensState();
 }
@@ -46,9 +47,22 @@ class _KitchenScreensState extends State<KitchenScreensScreen> {
     }
   }
 
+  Future<Map<String, dynamic>> _kitchenRequest(Map<String, dynamic> body) {
+    final access = widget.employeeAccess;
+    if (access == null) return api.call('kitchen-screens', body: body);
+    final payload = Map<String, dynamic>.of(body)
+      ..remove('businessId')
+      ..remove('action');
+    return access.managerSettings({
+      ...payload,
+      'action': 'manager_kitchen_screens',
+      'operation': body['action'],
+    });
+  }
+
   Future<void> fetch() async {
-    final r = await api.call('kitchen-screens',
-        body: {'action': 'list', 'businessId': widget.businessId});
+    final r = await _kitchenRequest(
+        {'action': 'list', 'businessId': widget.businessId});
     if (mounted) {
       setState(() {
         screens = List<Map<String, dynamic>>.from(r['screens'] ?? []);
@@ -177,7 +191,7 @@ class _KitchenScreensState extends State<KitchenScreensScreen> {
     name.dispose();
     if (input == null || !mounted) return;
     await run(() async {
-      await api.call('kitchen-screens', body: {
+      await _kitchenRequest({
         'action': screen == null ? 'approve' : 'configure',
         'businessId': widget.businessId,
         ...input,
@@ -214,7 +228,7 @@ class _KitchenScreensState extends State<KitchenScreensScreen> {
                 ])));
     if (ok != true || !mounted) return;
     await run(() async {
-      await api.call('kitchen-screens', body: {
+      await _kitchenRequest({
         'action': 'revoke',
         'businessId': widget.businessId,
         'screenId': s['screenId'],

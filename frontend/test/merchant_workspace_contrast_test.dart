@@ -41,7 +41,7 @@ void main() {
       {required bool dark,
       double width = 390,
       double scale = 1,
-      Future<Map<String, dynamic>> Function()? wallets}) async {
+      Future<List<Map<String, dynamic>>> Function()? wallets}) async {
     t.view.physicalSize = Size(width, 1000);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.resetPhysicalSize);
@@ -55,17 +55,6 @@ void main() {
                   'status': 'approved'
                 }
               ]),
-          merchantDraftsLoaderProvider.overrideWithValue(() async => []),
-          merchantWalletAccountsLoaderProvider.overrideWithValue(wallets ??
-              () async => {
-                    'accounts': [
-                      {
-                        'businessId': 'fixture',
-                        'name': branchName,
-                        'isOwner': true
-                      }
-                    ]
-                  }),
         ],
         child: MaterialApp(
             theme: DesignSystem.lightTheme,
@@ -77,7 +66,20 @@ void main() {
                     textScaler: TextScaler.linear(scale)),
                 child: child!),
             home: RepaintBoundary(
-                key: const ValueKey('workspace-preview'), child: screen))));
+                key: const ValueKey('workspace-preview'),
+                child: screen is MerchantWalletAccountsScreen
+                    ? MerchantWalletAccountsScreen(
+                        loadBranches: wallets ??
+                            () async => [
+                                  {
+                                    'businessId': 'fixture',
+                                    'businessName': branchName,
+                                    'status': 'approved'
+                                  },
+                                ],
+                        loadDelegatedAccounts: () async => [],
+                      )
+                    : screen))));
     await t.pumpAndSettle();
   }
 
@@ -94,8 +96,9 @@ void main() {
             dark: dark);
         expect(find.text(branchName), findsOneWidget);
         final theme = Theme.of(t.element(find.text(branchName)));
-        expect(theme.brightness, Brightness.light);
-        expect(theme.cardTheme.color, Colors.white);
+        expect(theme.brightness,
+            dark && screen == 'wallets' ? Brightness.dark : Brightness.light);
+        if (screen == 'branches') expect(theme.cardTheme.color, Colors.white);
         expect(t.takeException(), isNull);
         final semantics = t.ensureSemantics();
         await expectLater(t, meetsGuideline(textContrastGuideline));
@@ -137,11 +140,13 @@ void main() {
     await show(t, const MerchantWalletAccountsScreen(), dark: true,
         wallets: () async {
       if (++calls == 1) throw StateError('offline');
-      return {
-        'accounts': [
-          {'businessId': 'fixture', 'name': branchName, 'isOwner': true}
-        ]
-      };
+      return [
+        {
+          'businessId': 'fixture',
+          'businessName': branchName,
+          'status': 'approved'
+        }
+      ];
     });
     expect(find.text('إعادة المحاولة'), findsOneWidget);
     await t.tap(find.text('إعادة المحاولة'));

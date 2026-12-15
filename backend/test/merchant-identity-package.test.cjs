@@ -4,7 +4,7 @@ function fixture(){
  const module={exports:{}},calls={policy:0,writes:0};
  class Command{constructor(input){this.input=input;}}
  vm.runInNewContext(fs.readFileSync(__dirname+'/../functions/shared/merchant-lifecycle.js','utf8'),{
-  module,Buffer,Date,AbortSignal,
+  module,Buffer,Date,AbortSignal,process:{env:{}},
   require:name=>{
    if(name==='./legacy-order-policy'){calls.policy++;throw Object.assign(Error('Policy unavailable'),{code:'MODULE_NOT_FOUND'});}
    if(name.startsWith('node:'))return require(name);

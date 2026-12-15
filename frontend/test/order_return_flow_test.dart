@@ -88,6 +88,37 @@ void main() {
     await expectLater(service.call(selectors, receipt: {'expectedVersion': 2}),
         throwsException);
   });
+  testWidgets('receipt-only operator cannot submit readiness from the existing screen', (tester) async {
+    final operations = <String>[];
+    final service = OrderReturnsService(
+      token: () async => fail('A device action must not use a personal token'),
+      deviceCall: (operation, fields) async {
+        operations.add(operation);
+        expect(fields['branchId'], 'branch1');
+        expect(fields.containsKey('businessId'), false);
+        return {
+          'success': true,
+          'orderId': 'order1',
+          'status': 'REQUESTED',
+          'returnId': 'ret1',
+          'version': 1,
+        };
+      },
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: OrderReturnScreen(
+        selectors: selectors,
+        service: service,
+        canRecordReadiness: false,
+        canManageSettings: false,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(operations, ['read_return']);
+    expect(find.byType(SwitchListTile), findsNothing);
+    expect(find.text('تسجيل استعداد الفرع للإدارة'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
   test('return states remain distinct from delivered and terminal returned',
       () {
     for (final entry in {

@@ -5,13 +5,62 @@ import '../config/merchant_auth_routes.dart';
 import 'token_refresh_service.dart';
 
 class OrderReturnsService {
+  final Future<Map<String, dynamic>> Function(
+      String operation, Map<String, dynamic> body)? deviceCall;
   final http.Client client;
   final Future<String?> Function() token;
-  OrderReturnsService({http.Client? client, Future<String?> Function()? token})
+  OrderReturnsService(
+      {http.Client? client, Future<String?> Function()? token, this.deviceCall})
       : client = client ?? http.Client(),
         token = token ?? TokenRefreshService.getValidUserAccessToken;
   Future<Map<String, dynamic>> call(Map<String, dynamic> selectors,
       {Map<String, dynamic>? receipt, bool cancel = false}) async {
+    if (deviceCall != null) {
+      final fields = {...selectors, ...?receipt};
+      final branch = fields.remove('businessId');
+      final String operation;
+      if (cancel && fields.remove('merchantCancellation') == true) {
+        operation = 'merchant_cancel_before_pickup';
+      } else if (cancel) {
+        operation = receipt == null
+            ? 'read_merchant_cancellation'
+            : fields.containsKey('requestId')
+                ? fields.containsKey('goodsRetainedByBranch')
+                    ? 'record_merchant_cancellation_retention'
+                    : 'confirm_customer_cancellation'
+                : 'cancel_before_pickup';
+      } else if (receipt == null) {
+        operation = 'read_return';
+      } else if (fields.containsKey('custodyAction')) {
+        final custodyAction = fields.remove('custodyAction');
+        switch (custodyAction) {
+          case 'READ_RETURN_CONTINUATION':
+            operation = 'read_return_continuation';
+          case 'RECEIVE_RETURN_REMAINDER':
+            operation = 'receive_return_remainder';
+          default:
+            throw Exception('PERMISSION_REQUIRED');
+        }
+        final attempt = fields.remove('attempt');
+        fields.remove('offerId');
+        if (fields['caseKey'] != 'RETURN#$attempt') {
+          throw Exception('PERMISSION_REQUIRED');
+        }
+      } else if (receipt.containsKey('branchCanReceive')) {
+        operation = 'consent_return';
+      } else if (receipt.containsKey('allItemsReceived')) {
+        operation = 'confirm_return';
+      } else {
+        throw Exception('PERMISSION_REQUIRED');
+      }
+      final result =
+          await deviceCall!(operation, {...fields, 'branchId': branch});
+      if (result['success'] != true ||
+          result['orderId'] != selectors['orderId']) {
+        throw Exception('لم يؤكد الخادم العملية');
+      }
+      return result;
+    }
     final credential = await token();
     if (credential == null || credential.isEmpty) {
       throw Exception('أعد تسجيل الدخول');

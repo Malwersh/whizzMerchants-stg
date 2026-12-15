@@ -1,3 +1,4 @@
+import '../services/branch_employee_access.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/business.dart';
@@ -10,7 +11,9 @@ import '../core/adaptive/adaptive_widgets.dart';
 class WorkingHoursSettingsScreen extends ConsumerStatefulWidget {
   final Business business;
 
-  const WorkingHoursSettingsScreen({super.key, required this.business});
+  final BranchEmployeeAccess? employeeAccess;
+  const WorkingHoursSettingsScreen(
+      {super.key, required this.business, this.employeeAccess});
 
   @override
   ConsumerState<WorkingHoursSettingsScreen> createState() =>
@@ -19,6 +22,11 @@ class WorkingHoursSettingsScreen extends ConsumerStatefulWidget {
 
 class _WorkingHoursSettingsScreenState
     extends ConsumerState<WorkingHoursSettingsScreen> {
+  BranchEmployeeAccess? get access => widget.employeeAccess;
+  bool get canEdit =>
+      access == null || access!.capabilities['editHours'] == true;
+  String get _hoursPath => 'businesses/${widget.business.id}/working-hours';
+
   bool _isLoading = false;
   bool _loadFailed = false;
   String? _branchVersion;
@@ -91,13 +99,15 @@ class _WorkingHoursSettingsScreenState
     });
 
     try {
-      final apiService = ApiService();
-      final hours =
-          await apiService.getBusinessWorkingHours(widget.business.id);
+      final hours = access == null
+          ? await ApiService().getBusinessWorkingHours(widget.business.id)
+          : await access!.menuRequest(_hoursPath);
 
-      final loadedVersion = hours['branchVersion'] as String?;
+      final loadedVersion =
+          hours[access == null ? 'branchVersion' : 'hoursVersion'] as String?;
       if (hours['workingHours'] is! Map ||
-          (AppConfig.isProduction &&
+          (access == null &&
+              AppConfig.isProduction &&
               (loadedVersion == null || loadedVersion.isEmpty))) {
         throw StateError('تعذر قراءة ساعات العمل المحفوظة.');
       }
@@ -141,6 +151,12 @@ class _WorkingHoursSettingsScreenState
                 'openTime': isOpen ? openTime : 'closed',
                 'closeTime': isOpen ? closeTime : 'closed',
               };
+            } else if (access != null) {
+              _workingHours[day] = {
+                'isOpen': false,
+                'openTime': 'closed',
+                'closeTime': 'closed',
+              };
             }
           }
         });
@@ -165,14 +181,12 @@ class _WorkingHoursSettingsScreenState
   }
 
   Future<void> _saveWorkingHours() async {
-    if (_loadFailed) return;
+    if (_loadFailed || !canEdit) return;
     setState(() {
       _isLoading = true;
     });
 
     try {
-      final apiService = ApiService();
-
       // Transform the working hours data to include isClosed field
       final transformedWorkingHours = <String, Map<String, dynamic>>{};
 
@@ -193,15 +207,28 @@ class _WorkingHoursSettingsScreenState
         'workingHours': transformedWorkingHours,
       };
 
-      final saved = await apiService.updateBusinessWorkingHours(
-        widget.business.id,
-        data,
-        branchVersion: _branchVersion,
-      );
-      if (AppConfig.isProduction) {
-        _branchVersion = saved['updatedAt'] as String?;
-      } else if (saved['success'] != true) {
-        throw StateError('تعذّر تأكيد حفظ ساعات العمل.');
+      if (access != null) {
+        final response =
+            await access!.menuRequest(_hoursPath, method: 'PUT', body: {
+          ...data,
+          if (_branchVersion != null) 'hoursVersion': _branchVersion,
+        });
+        if (response['hoursVersion'] is String) {
+          _branchVersion = response['hoursVersion'] as String;
+        } else {
+          await _loadWorkingHours();
+        }
+      } else {
+        final saved = await ApiService().updateBusinessWorkingHours(
+          widget.business.id,
+          data,
+          branchVersion: _branchVersion,
+        );
+        if (AppConfig.isProduction) {
+          _branchVersion = saved['updatedAt'] as String?;
+        } else if (saved['success'] != true) {
+          throw StateError('تعذّر تأكيد حفظ ساعات العمل.');
+        }
       }
 
       if (mounted) {
@@ -381,13 +408,13 @@ class _WorkingHoursSettingsScreenState
                           child: Column(
                             children: [
                               // Quick Presets Section
-                              _buildQuickPresetsSection(loc),
+                              if (canEdit) _buildQuickPresetsSection(loc),
 
                               // Working Hours Cards
                               _buildWorkingHoursSection(loc),
 
                               // Save Button
-                              _buildSaveButton(loc),
+                              if (canEdit) _buildSaveButton(loc),
 
                               // Bottom spacing
                               SizedBox(height: AppSpacing.xl),
@@ -455,24 +482,26 @@ class _WorkingHoursSettingsScreenState
               ],
             ),
           ),
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: WhizzColors.textSecondary,
-              borderRadius: BorderRadius.circular(AppDimensions.borderRadiusMD),
+          if (canEdit)
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: WhizzColors.textSecondary,
+                borderRadius:
+                    BorderRadius.circular(AppDimensions.borderRadiusMD),
+              ),
+              child: IconButton(
+                padding: EdgeInsets.zero,
+                icon: _isLoading
+                    ? const AdaptiveLoadingIndicator(
+                        size: 16,
+                        color: Colors.white,
+                      )
+                    : Icon(Icons.save_rounded, color: Colors.white, size: 20),
+                onPressed: _isLoading || _loadFailed ? null : _saveWorkingHours,
+              ),
             ),
-            child: IconButton(
-              padding: EdgeInsets.zero,
-              icon: _isLoading
-                  ? const AdaptiveLoadingIndicator(
-                      size: 16,
-                      color: Colors.white,
-                    )
-                  : Icon(Icons.save_rounded, color: Colors.white, size: 20),
-              onPressed: _isLoading || _loadFailed ? null : _saveWorkingHours,
-            ),
-          ),
         ],
       ),
     );
@@ -727,30 +756,35 @@ class _WorkingHoursSettingsScreenState
                   scale: 0.8,
                   child: Switch(
                     value: dayData['isOpen'],
-                    onChanged: (value) {
-                      setState(() {
-                        _workingHours[day]!['isOpen'] = value;
-                        _workingHours[day]!['isClosed'] = !value;
+                    onChanged: !canEdit
+                        ? null
+                        : (value) {
+                            setState(() {
+                              _workingHours[day]!['isOpen'] = value;
+                              _workingHours[day]!['isClosed'] = !value;
 
-                        if (!value) {
-                          // 🔥 When closing the day, set hours to "closed"
-                          _workingHours[day]!['openTime'] = 'closed';
-                          _workingHours[day]!['closeTime'] = 'closed';
-                        } else {
-                          // 🔥 When opening the day, set default hours if they are "closed" or "none"
-                          if (_workingHours[day]!['openTime'] == 'closed' ||
-                              _workingHours[day]!['openTime'] == 'none' ||
-                              _workingHours[day]!['openTime'] == null) {
-                            _workingHours[day]!['openTime'] = '09:00';
-                          }
-                          if (_workingHours[day]!['closeTime'] == 'closed' ||
-                              _workingHours[day]!['closeTime'] == 'none' ||
-                              _workingHours[day]!['closeTime'] == null) {
-                            _workingHours[day]!['closeTime'] = '21:00';
-                          }
-                        }
-                      });
-                    },
+                              if (!value) {
+                                // 🔥 When closing the day, set hours to "closed"
+                                _workingHours[day]!['openTime'] = 'closed';
+                                _workingHours[day]!['closeTime'] = 'closed';
+                              } else {
+                                // 🔥 When opening the day, set default hours if they are "closed" or "none"
+                                if (_workingHours[day]!['openTime'] ==
+                                        'closed' ||
+                                    _workingHours[day]!['openTime'] == 'none' ||
+                                    _workingHours[day]!['openTime'] == null) {
+                                  _workingHours[day]!['openTime'] = '09:00';
+                                }
+                                if (_workingHours[day]!['closeTime'] ==
+                                        'closed' ||
+                                    _workingHours[day]!['closeTime'] ==
+                                        'none' ||
+                                    _workingHours[day]!['closeTime'] == null) {
+                                  _workingHours[day]!['closeTime'] = '21:00';
+                                }
+                              }
+                            });
+                          },
                     activeColor: WhizzColors.secondary,
                     activeTrackColor:
                         WhizzColors.secondary.withValues(alpha: 0.3),
@@ -822,7 +856,8 @@ class _WorkingHoursSettingsScreenState
                           padding: const EdgeInsets.symmetric(
                               horizontal: 8, vertical: 6),
                         ),
-                        onPressed: () => _selectTime(day, isOpening),
+                        onPressed:
+                            !canEdit ? null : () => _selectTime(day, isOpening),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [

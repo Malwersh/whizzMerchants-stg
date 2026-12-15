@@ -4,7 +4,8 @@ import '../../core/design_system/design_system.dart';
 
 class AuthSurface extends StatelessWidget {
   final Widget child;
-  const AuthSurface({super.key, required this.child});
+  final String? fontFamily;
+  const AuthSurface({super.key, required this.child, this.fontFamily});
   @override
   Widget build(BuildContext context) {
     // This surface is intentionally light. Inheriting a dark card/input theme
@@ -37,6 +38,7 @@ class AuthSurface extends StatelessWidget {
           onSurface: Colors.black87,
         ),
         textTheme: base.textTheme.apply(
+          fontFamily: fontFamily,
           bodyColor: Colors.black87,
           displayColor: WhizzColors.secondary,
         ),
