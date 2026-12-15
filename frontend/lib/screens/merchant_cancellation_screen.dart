@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
+import '../config/app_config.dart';
 import '../core/theme/whizz_colors.dart';
 import '../models/order.dart';
+import '../services/branch_device_service.dart';
 import '../services/order_returns_service.dart';
 
 class MerchantCancellationScreen extends StatefulWidget {
@@ -35,6 +37,8 @@ class _MerchantCancellationScreenState
   bool _busy = false;
   bool _uncertain = false;
   bool _done = false;
+  String? _failureMessage;
+  String? _failureReference;
   late String _preparation;
 
   @override
@@ -172,8 +176,46 @@ class _MerchantCancellationScreenState
         throw StateError('Cancellation was not confirmed');
       }
       if (mounted) setState(() => _done = true);
-    } catch (_) {
-      if (mounted) setState(() => _uncertain = true);
+    } catch (error) {
+      final code = error is BranchDeviceException
+          ? error.code
+          : error.toString().replaceFirst('Exception: ', '');
+      final failureMessage = switch (code) {
+        'PERMISSION_REQUIRED' ||
+        'FORBIDDEN' =>
+          'جلسة التشغيل الحالية لا تملك صلاحية إلغاء هذا الطلب.',
+        'SESSION_REVOKED' ||
+        'UNAUTHORIZED' =>
+          'انتهت صلاحية جلسة التشغيل. افتح مهامك مجددًا قبل المحاولة.',
+        'CANCELLATION_AFTER_PICKUP_OR_TERMINAL' =>
+          'تغيّرت حالة الطلب، ولم يعد الإلغاء قبل استلام السائق متاحًا.',
+        'CANCELLATION_PREPARATION_REVIEW_REQUIRED' =>
+          'حالة التجهيز تغيّرت. ارجع إلى الطلب وحدّث حالة التجهيز عند الإلغاء.',
+        'CANCELLATION_ASSIGNED_REVIEW_REQUIRED' ||
+        'CANCELLATION_FINANCIAL_REVIEW_REQUIRED' =>
+          'أوقف الخادم الإلغاء لأن الطلب يحتاج إلى مراجعة حسب السياسة الحالية.',
+        'CANCELLATION_POLICY_REQUIRED' ||
+        'ORDER_EXCEPTION_POLICY_REQUIRED' ||
+        'COD_ASSIGNMENTS_DISABLED' ||
+        'COD_RETURNS_DISABLED' =>
+          'الإلغاء غير متاح وفق إعدادات هذا الطلب أو الفرع.',
+        _ => null,
+      };
+      if (mounted) {
+        setState(() {
+          _failureMessage = failureMessage;
+          if (AppConfig.isStaging && error is BranchDeviceException) {
+            final requestId = error.requestId;
+            _failureReference = [
+              if (RegExp(r'^[A-Z][A-Z0-9_]{1,79}$').hasMatch(code)) code,
+              if (requestId != null &&
+                  RegExp(r'^[a-zA-Z0-9-]{8,80}$').hasMatch(requestId))
+                requestId,
+            ].join(' · ');
+          }
+          _uncertain = true;
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -277,8 +319,12 @@ class _MerchantCancellationScreenState
                   Text(
                       _done
                           ? 'تم إلغاء الطلب. حُفظ سبب الإلغاء وحالة التجهيز.'
-                          : 'لم تتأكد النتيجة. ارجع للطلبات للتحقق من حالة الطلب قبل إعادة المحاولة.',
+                          : _failureMessage ??
+                              'لم تتأكد النتيجة. ارجع للطلبات للتحقق من حالة الطلب قبل إعادة المحاولة.',
                       style: _heading),
+                  if (_failureReference case final reference?
+                      when reference.isNotEmpty)
+                    SelectableText(reference, textDirection: TextDirection.ltr),
                   const SizedBox(height: 12),
                   FilledButton(
                     style: _buttonStyle,

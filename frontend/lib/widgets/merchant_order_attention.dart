@@ -130,7 +130,7 @@ class _MerchantOrderAttentionState extends State<MerchantOrderAttention>
   void _receive(String id) {
     if (!_foreground || !mounted || !_shown.add(id)) return;
     _show(id);
-    unawaited(AudioNotificationService().playNewOrderSoundOnce(id));
+    unawaited(AudioNotificationService().playNewOrderSoundOnce(id, branch: widget.businessId));
     _refresh();
   }
 

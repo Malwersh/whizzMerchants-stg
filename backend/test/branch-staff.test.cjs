@@ -4,7 +4,7 @@ function fixture(mode='LEGACY'){const data=new Map(),calls=[];const classes={};f
  const db={send:async c=>{calls.push(c);const x=c.input;if(c.name==='GetCommand')return {Item:data.get(key(x.TableName,x.Key))};if(c.name==='QueryCommand')return {Items:[...data.entries()].filter(([k,v])=>k.startsWith(x.TableName+'|')&&v.pk===x.ExpressionAttributeValues[':p']&&v.sk.startsWith(x.ExpressionAttributeValues[':s']||'')).map(([,v])=>v)};
  for(const op of x.TransactItems){if(op.Put){const prev=data.get(key(op.Put.TableName,{pk:op.Put.Item.pk,sk:op.Put.Item.sk}));if(op.Put.ConditionExpression==='attribute_not_exists(pk)'?!!prev:op.Put.ExpressionAttributeValues&&'#v' in (op.Put.ExpressionAttributeNames||{})?prev?.version!==op.Put.ExpressionAttributeValues[':v']:false)throw Object.assign(Error(),{name:'TransactionCanceledException'});}if(op.ConditionCheck){const v=data.get(key(op.ConditionCheck.TableName,op.ConditionCheck.Key));if(op.ConditionCheck.TableName==='staging-AccountDeletion'&&v)throw Object.assign(Error(),{name:'TransactionCanceledException'});}}
  for(const op of x.TransactItems){if(op.Put)save(op.Put.TableName,op.Put.Item);if(op.Delete)data.delete(key(op.Delete.TableName,op.Delete.Key));}return {};}};
- const run=(sub,input,view)=>module.exports.route({db,sub,identity:{user:{UserAttributes:[{Name:'phone_number',Value:sub==='owner'?'+9647800000000':sub==='employee'?'+9647811111111':'+9647822222222'}]}},phone:x=>x},{httpMethod:view?'GET':'POST',queryStringParameters:view},input||{});
+ const run=(sub,input,view,verified=true)=>module.exports.route({db,sub,identity:{user:{UserAttributes:[{Name:'sub',Value:sub},{Name:'phone_number_verified',Value:String(verified)},{Name:'phone_number',Value:sub==='owner'?'+9647800000000':sub==='employee'?'+9647811111111':'+9647822222222'}]}},phone:x=>x},{httpMethod:view?'GET':'POST',queryStringParameters:view},input||{});
  return {run,save,data,calls,db,api:module.exports};}
 const id='11111111-1111-4111-8111-111111111111';const invitation={action:'invite',businessId:'b',requestId:id,phoneNumber:'+9647811111111',role:'MANAGER',extraPermissions:[]};
 test('inviting does not look up user identity, grants no membership, and retries are idempotent',async()=>{const f=fixture();await f.run('owner',invitation);await f.run('owner',invitation);assert.equal(f.calls.filter(c=>c.name==='TransactWriteCommand').length,1);assert.ok(![...f.data.values()].some(x=>x.sk==='MEMBER#employee'));assert.ok(f.calls.every(c=>c.name!=='GetCommand'||c.input.Key.sk!=='PROFILE'));await assert.rejects(f.run('owner',{...invitation,role:'RECEPTION'}),/REQUEST_ID_CONFLICT/);});
@@ -21,7 +21,7 @@ test('personal ownership never enters the employee membership list',async()=>{co
 const centralPolicy=()=>({pk:'OPERATIONAL_SETTINGS#MERCHANT_STAFF_PERMISSIONS',sk:'CURRENT',version:1,enabledPermissions:['branch.read','orders.read','orders.accept','orders.reject','orders.prepare','orders.ready'],roles:[{id:'custom_receiver',nameAr:'استقبال مخصص',nameEn:'Custom receiver',version:1,enabled:true,description:'',order:0,permissions:['branch.read','orders.read','orders.accept','orders.reject','orders.prepare','orders.ready']}]});
 const explicitInvite=()=>({action:'invite',businessId:'b',requestId:id,phoneNumber:'+9647811111111',grant:{roleId:'custom_receiver',expectedPolicyVersion:1}});
 test('owner reads a central projection and saves explicit grants with policy and membership fences',async()=>{const f=fixture();f.save('staging-PlatformStaff',{...centralPolicy(),updatedBy:'secret-platform-actor',reason:'private'});const result=await f.run('owner',null,{businessId:'b',view:'policy'});assert.equal(result.policy.version,1);assert.equal(result.policy.updatedBy,undefined);assert.equal(result.policy.reason,undefined);await assert.rejects(f.run('other',null,{businessId:'b',view:'policy'}),/OWNER_REQUIRED/);const i=await f.run('owner',explicitInvite());assert.equal(i.invitation.permissionSchema,2);assert.deepEqual(Array.from(i.invitation.grant.permissions),['branch.read','orders.accept','orders.prepare','orders.read','orders.ready','orders.reject']);assert.ok(f.calls.at(-1).input.TransactItems.some(x=>x.ConditionCheck?.TableName==='staging-PlatformStaff'&&x.ConditionCheck.ExpressionAttributeValues[':v']===1));const accepted=await f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1});assert.equal(accepted.membership.grant.roleId,'custom_receiver');assert.equal(accepted.membership.grant.roleVersion,1);assert.deepEqual(Array.from(accepted.membership.grant.branchIds),['b']);assert.ok(f.calls.at(-1).input.TransactItems.some(x=>x.ConditionCheck?.TableName==='staging-PlatformStaff'));});
-test('central changes invalidate pending explicit grants; unknown, financial and ambiguous requests never invite',async()=>{for(const change of [r=>r.grant.selectedPermissions=['branch.read'],r=>r.grant.selectedPermissions=['unknown'],r=>r.grant.expectedPolicyVersion=2,r=>r.role='MANAGER']){const f=fixture();f.save('staging-PlatformStaff',centralPolicy());const r=explicitInvite();change(r);await assert.rejects(f.run('owner',r));assert.equal(f.calls.some(c=>c.name==='TransactWriteCommand'),false);}const f=fixture();f.save('staging-PlatformStaff',centralPolicy());await f.run('owner',explicitInvite());f.save('staging-PlatformStaff',{...centralPolicy(),version:2});await assert.rejects(f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1}),/POLICY_VERSION_CONFLICT/);assert.ok(![...f.data.values()].some(x=>x.sk==='MEMBER#employee'));});
+test('central changes invalidate pending explicit grants; unknown, financial and ambiguous requests never invite',async()=>{for(const change of [r=>r.grant.selectedPermissions=['branch.read','orders.read','orders.accept'],r=>r.grant.selectedPermissions=['unknown'],r=>r.grant.expectedPolicyVersion=2,r=>r.role='MANAGER']){const f=fixture();f.save('staging-PlatformStaff',centralPolicy());const r=explicitInvite();change(r);await assert.rejects(f.run('owner',r));assert.equal(f.calls.some(c=>c.name==='TransactWriteCommand'),false);}const f=fixture();f.save('staging-PlatformStaff',centralPolicy());await f.run('owner',explicitInvite());f.save('staging-PlatformStaff',{...centralPolicy(),version:2});await assert.rejects(f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1}),/POLICY_VERSION_CONFLICT/);assert.ok(![...f.data.values()].some(x=>x.sk==='MEMBER#employee'));});
 test('grant update replaces the explicit snapshot without role fallback or template expansion',async()=>{const f=fixture();f.save('staging-PlatformStaff',centralPolicy());await f.run('owner',explicitInvite());await f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1});await assert.rejects(f.run('owner',{action:'update',businessId:'b',subjectId:'employee',baseVersion:1,role:'MANAGER',extraPermissions:[]}),/EXPLICIT_STAFF_GRANT_REQUIRED/);const r=await f.run('owner',{action:'update',businessId:'b',subjectId:'employee',baseVersion:1,grant:{roleId:'custom_receiver',expectedPolicyVersion:1}});assert.equal(r.membership.version,2);assert.deepEqual(Array.from(r.membership.grant.permissions),centralPolicy().roles[0].permissions.sort());assert.ok(f.calls.at(-1).input.TransactItems.some(x=>x.Put?.Item.action==='UPDATE'));});
 test('explicit grant cannot proceed when central policy is absent',async()=>{const f=fixture();await assert.rejects(f.run('owner',explicitInvite()),e=>e.status===503);assert.ok(!f.calls.some(c=>c.name==='TransactWriteCommand'));});
 test('central activation rejects role-based creation/update but permits explicit grants and revocation',async()=>{const f=fixture('CENTRAL');f.save('staging-PlatformStaff',centralPolicy());await assert.rejects(f.run('owner',invitation),/EXPLICIT_STAFF_GRANT_REQUIRED/);await f.run('owner',explicitInvite());await f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1});await assert.rejects(f.run('owner',{action:'update',businessId:'b',subjectId:'employee',baseVersion:1,role:'MANAGER',extraPermissions:[]}),/EXPLICIT_STAFF_GRANT_REQUIRED/);await f.run('owner',{action:'revoke',businessId:'b',subjectId:'employee',baseVersion:1});assert.equal((await f.run('employee',null,{view:'memberships'})).items.length,0);});
@@ -52,3 +52,243 @@ test('financial action pagination remains bound to action, actor and reference',
 test('discount changes in owner activity project business terms without arbitrary metadata',async()=>{for(const action of ['DISCOUNT_CREATED','DISCOUNT_UPDATED','DISCOUNT_STATUS_CHANGED','DISCOUNT_DELETED']){const f=fixture();f.save('staging-MerchantPlatform',statusEvent({action,entityId:'discount-1',before:{discountId:'discount-1',title:'عرض',value:10,type:'percentage',status:'inactive',token:'secret'},after:{discountId:'discount-1',title:'عرض',value:15,type:'percentage',status:'active',conditional_parameters:{secret:'hidden'},ownerId:'secret'}}));const r=await f.run('owner',null,{view:'activity',businessId:'b',action,reference:'discount-1'});assert.equal(r.items.length,1);assert.equal(r.items[0].before.status,'inactive');assert.equal(r.items[0].after.value,15);assert.equal(r.items[0].after.conditional_parameters,undefined);assert.equal(r.items[0].before.token,undefined);}});
 
 test('transfer audit exposes only amount, currency and known result to the branch owner',async()=>{for(const action of ['MERCHANT_STAFF_TRANSFER_CONTEXT_READ','MERCHANT_STAFF_TRANSFER_RECIPIENT_READ','MERCHANT_STAFF_TRANSFER_HISTORY_READ','MERCHANT_STAFF_TRANSFER_STATUS_READ','MERCHANT_STAFF_TRANSFER_VERIFICATION_REQUESTED','MERCHANT_STAFF_TRANSFER_COMPLETED','MERCHANT_STAFF_TRANSFER_CANCELLED']){const f=fixture();f.save('staging-MerchantPlatform',statusEvent({action,entityId:id,amount:5000,currency:'IQD',transferStatus:'COMPLETED',phone:'+9647800000000',reason:'private',challengeId:'secret',before:{amount:20},after:{token:'hidden'}}));const r=await f.run('owner',null,{view:'activity',businessId:'b',action,reference:id});assert.equal(r.items.length,1);assert.equal(r.items[0].amount,5000);assert.equal(r.items[0].transferStatus,'COMPLETED');assert.equal(r.items[0].currency,'IQD');for(const field of ['phone','reason','challengeId'])assert.equal(r.items[0][field],undefined);assert.equal(r.items[0].before,null);await assert.rejects(f.run('employee',null,{view:'activity',businessId:'b',action}),/OWNER_REQUIRED/);}});
+
+test('an owner can name an assignment without changing the personal profile', async () => {
+ const f = fixture();
+ const draft = {...invitation, displayName: '  موظف الفرع  '};
+ const first = await f.run('owner', draft);
+ assert.equal(first.invitation.displayName, 'موظف الفرع');
+ await f.run('owner', draft);
+ await assert.rejects(f.run('owner', {...draft, displayName:'اسم آخر'}), /REQUEST_ID_CONFLICT/);
+ await assert.rejects(f.run('other', draft), /OWNER_REQUIRED/);
+ const accepted = await f.run('employee', {action:'accept', businessId:'b', requestId:id, baseVersion:1});
+ assert.equal(accepted.membership.displayName, 'موظف الفرع');
+ assert.equal([...f.data.values()].find(row=>row.pk==='PERSON#employee'&&row.sk==='PROFILE').name, 'Employee');
+});
+
+test('an invalid assignment name is rejected before writing', async () => {
+ const f = fixture();
+ for (const displayName of ['   ', 'x'.repeat(101), 42, 'أول\nثان']) {
+  await assert.rejects(f.run('owner', {...invitation, displayName}), /INVALID_STAFF_DISPLAY_NAME/);
+ }
+ assert.ok(!f.calls.some(call=>call.name==='TransactWriteCommand'));
+});
+
+test("owner can assign a subset but cannot grant a permission outside the role", async () => {
+  const f = fixture();
+  const policy = centralPolicy();
+  policy.enabledPermissions.push("menu.read");
+  f.save("staging-PlatformStaff", policy);
+  const request = explicitInvite();
+  request.grant.selectedPermissions = ["branch.read", "menu.read"];
+  await assert.rejects(f.run("owner", request), /PERMISSION_OUTSIDE_ROLE/);
+  request.grant.selectedPermissions = ["branch.read", "orders.read"];
+  await f.run("owner", request);
+  const result = await f.run("employee", {action:"accept", businessId:"b", requestId:id, baseVersion:1});
+  assert.deepEqual(Array.from(result.membership.grant.permissions), request.grant.selectedPermissions);
+});
+
+test('personal membership preview offers device setup only to operational staff',async()=>{
+ for(const [role,eligible] of [['MANAGER',true],['FINANCE',false]]){
+  const f=fixture();
+  await f.run('owner',{...invitation,role});
+  await f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1});
+  const legacy=await f.run('employee',null,{view:'memberships'});
+  assert.equal(legacy.items[0].storeEligible,undefined);
+  const preview=await f.run('employee',null,{view:'memberships',storePreview:'true'});
+  assert.equal(preview.items[0].storeEligible,eligible);
+  assert.equal(preview.items[0].canReviewDiscountSharing,role==='MANAGER');
+ }
+});
+
+test('explicit manager loses the discount sharing entry if branch access is disabled',async()=>{
+ const f=fixture('CENTRAL'),policy=centralPolicy();
+ policy.roles[0].id='BRANCH_MANAGER';
+ f.save('staging-PlatformStaff',policy);
+ const invite=explicitInvite();
+ invite.grant.roleId='BRANCH_MANAGER';
+ await f.run('owner',invite);
+ await f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1});
+ const view={view:'memberships',storePreview:'true'};
+ assert.equal((await f.run('employee',null,view)).items[0].canReviewDiscountSharing,true);
+ f.save('staging-PlatformStaff',{...policy,version:2,enabledPermissions:[]});
+ assert.equal((await f.run('employee',null,view)).items[0].canReviewDiscountSharing,false);
+});
+
+test('membership preview scopes financial reads to current grants and excludes financial mutations',async()=>{
+ const f=fixture('CENTRAL'),policy=centralPolicy();
+ const permissions=['branch.read','wallet.balance.read','wallet.transactions.read','finance.transfer'];
+ policy.enabledPermissions=permissions;
+ policy.roles[0].id='FINANCIAL_EMPLOYEE';
+ policy.roles[0].permissions=permissions;
+ f.save('staging-PlatformStaff',policy);
+ const invite=explicitInvite();
+ invite.grant.roleId='FINANCIAL_EMPLOYEE';
+ await f.run('owner',invite);
+ await f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1});
+ const view={view:'memberships',storePreview:'true'};
+ let result=(await f.run('employee',null,view)).items[0];
+ assert.deepEqual(Array.from(result.financialReadPermissions),['wallet.balance.read','wallet.transactions.read']);
+ assert.equal(result.storeEligible,false);
+ f.save('staging-PlatformStaff',{...policy,version:2,enabledPermissions:['branch.read','wallet.balance.read']});
+ result=(await f.run('employee',null,view)).items[0];
+ assert.deepEqual(Array.from(result.financialReadPermissions),['wallet.balance.read']);
+ assert.equal((await f.run('other',null,view)).items.length,0);
+});
+
+test('personal financial permission check binds the signed-in employee, approved branch and current grant',async()=>{
+ const f=fixture('CENTRAL'),policy=centralPolicy();
+ policy.enabledPermissions=['branch.read','wallet.balance.read'];
+ policy.roles[0].permissions=policy.enabledPermissions;
+ f.save('staging-PlatformStaff',policy);
+ await f.run('owner',explicitInvite());
+ await f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1});
+ const view={view:'financial-read-access',businessId:'b',permission:'wallet.balance.read'};
+ const result=await f.run('employee',null,view);
+ assert.equal(result.allowed,true);
+ const checks=f.calls.at(-1).input.TransactItems.map(item=>item.ConditionCheck);
+ assert.ok(checks.some(check=>check?.TableName==='staging-PlatformStaff'));
+ assert.ok(checks.some(check=>check?.Key.sk==='MEMBER#employee'&&check.ExpressionAttributeValues[':active']==='ACTIVE'));
+ await assert.rejects(f.run('other',null,view),/PERMISSION_REQUIRED/);
+ await assert.rejects(f.run('employee',null,{...view,permission:'finance.transfer'}),/INVALID_STAFF_REQUEST/);
+ await assert.rejects(f.run('employee',null,{...view,permission:'wallet.transactions.read'}),/PERMISSION_REQUIRED/);
+ f.save('staging-PlatformStaff',{...policy,version:2,enabledPermissions:['branch.read']});
+ await assert.rejects(f.run('employee',null,view),/PERMISSION_REQUIRED/);
+});
+
+
+test('personal staff sees print settings only with an effective branch grant',async()=>{
+ const f=fixture('CENTRAL'),policy=centralPolicy();
+ policy.enabledPermissions=['branch.read','print.settings.write'];
+ policy.roles[0].permissions=policy.enabledPermissions;
+ f.save('staging-PlatformStaff',policy);
+ await f.run('owner',explicitInvite());
+ await f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1});
+ const view={view:'memberships',storePreview:'true'};
+ assert.equal((await f.run('employee',null,view)).items[0].canManagePrintSettings,true);
+ f.save('staging-PlatformStaff',{...policy,version:2,enabledPermissions:['branch.read']});
+ assert.equal((await f.run('employee',null,view)).items[0].canManagePrintSettings,false);
+});
+
+test('administrative eligibility uses the live branch grant and excludes reception-only work',async()=>{
+ for(const [role,expected] of [['MANAGER',true],['RECEPTION',false]]){
+  const f=fixture();
+  await f.run('owner',{...invitation,role});
+  await f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1});
+  const view={view:'memberships',administration:'true'};
+  assert.equal((await f.run('employee',null,view)).items[0].administrativeEligible,expected);
+  assert.equal((await f.run('other',null,view)).items.length,0);
+ }
+});
+
+test('owner edits a pending assignment in place and the previous version cannot activate it',async()=>{
+ const f=fixture();
+ f.save('staging-PlatformStaff',centralPolicy());
+ await f.run('owner',{...explicitInvite(),displayName:'اسم قديم'});
+ const edit={action:'update_invitation',businessId:'b',requestId:id,baseVersion:1,
+  displayName:'اسم جديد',grant:{roleId:'custom_receiver',expectedPolicyVersion:1,
+   selectedPermissions:['branch.read','orders.read']}};
+ await assert.rejects(f.run('other',edit),/OWNER_REQUIRED/);
+ await assert.rejects(f.run('owner',{...edit,phoneNumber:'+9647822222222'}),/INVALID_STAFF_REQUEST/);
+ const {invitation:updated}=await f.run('owner',edit);
+ assert.equal(updated.requestId,id);
+ assert.equal(updated.displayName,'اسم جديد');
+ assert.equal(updated.version,2);
+ assert.deepEqual(Array.from(updated.grant.permissions),['branch.read','orders.read']);
+ assert.equal((await f.run('owner',edit)).invitation.version,2);
+ await assert.rejects(f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1}),/INVITATION_EXPIRED_OR_CHANGED/);
+ assert.equal((await f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:2})).membership.displayName,'اسم جديد');
+ await assert.rejects(f.run('owner',{...explicitInvite(),requestId:'22222222-2222-4222-8222-222222222222'}),/MEMBERSHIP_ALREADY_ACTIVE/);
+});
+
+test('owner renews only expired pending assignments, keeping the identifier and advancing the version',async()=>{
+ const f=fixture();
+ const first=(await f.run('owner',invitation)).invitation;
+ const renew={action:'renew_invitation',businessId:'b',requestId:id,baseVersion:1,
+  role:'RECEPTION',extraPermissions:[],displayName:'موظف الفرع'};
+ await assert.rejects(f.run('owner',renew),/INVITATION_EXPIRED_OR_CHANGED/);
+ const saved=[...f.data.values()].find(row=>row.requestId===id&&row.sk==='INVITE#'+id);
+ f.save('staging-MerchantPlatform',{...saved,expiresAt:1});
+ const renewed=(await f.run('owner',renew)).invitation;
+ assert.equal(renewed.requestId,first.requestId);
+ assert.equal(renewed.version,2);
+ assert.equal(renewed.status,'PENDING');
+ assert.equal(renewed.role,'RECEPTION');
+ assert.ok(renewed.expiresAt>Math.floor(Date.now()/1000)+6*86400);
+ await f.run('owner',{action:'cancel',businessId:'b',requestId:id,baseVersion:2});
+ await assert.rejects(f.run('owner',{...renew,baseVersion:3}),/INVITATION_EXPIRED_OR_CHANGED/);
+});
+
+test('simultaneous invitations reserve one phone per branch without sharing membership across branches',async()=>{
+ const f=fixture();
+ const otherId='22222222-2222-4222-8222-222222222222';
+ const results=await Promise.allSettled([f.run('owner',invitation),
+  f.run('owner',{...invitation,requestId:otherId})]);
+ assert.equal(results.filter(result=>result.status==='fulfilled').length,1);
+ assert.equal((await f.run('owner',null,{businessId:'b'})).invitations.length,1);
+ f.save('WhizzMerchants_Businesses',{businessId:'second',ownerId:'owner',cognitoUserId:'owner',status:'approved'});
+ const second=(await f.run('owner',{...invitation,businessId:'second',requestId:otherId,role:'FINANCE'})).invitation;
+ assert.equal(second.businessId,'second');
+ assert.equal(second.role,'FINANCE');
+});
+
+test('membership edits keep the identity and change the branch display name only',async()=>{
+ const f=fixture();
+ await f.run('owner',invitation);
+ const acceptance={action:'accept',businessId:'b',requestId:id,baseVersion:1};
+ const {membership:before}=await f.run('employee',acceptance);
+ const update={action:'update',businessId:'b',subjectId:'employee',baseVersion:1,
+  displayName:'اسم الفرع فقط',role:'RECEPTION',extraPermissions:[]};
+ await assert.rejects(f.run('employee',update),/OWNER_REQUIRED/);
+ const {membership:after}=await f.run('owner',update);
+ assert.equal(after.membershipId,before.membershipId);
+ assert.equal(after.subjectId,before.subjectId);
+ assert.equal(after.displayName,'اسم الفرع فقط');
+ assert.equal(after.version,2);
+ assert.equal([...f.data.values()].find(row=>row.pk==='PERSON#employee'&&row.sk==='PROFILE').name,'Employee');
+ await assert.rejects(f.run('owner',update),/VERSION_OR_STATE_CONFLICT/);
+});
+
+test('owner team read withholds results when the account closes during the query',async()=>{
+ const f=fixture();
+ await f.run('owner',invitation);
+ const send=f.db.send;
+ f.db.send=async command=>{
+  const result=await send(command);
+  if(command.name==='QueryCommand'){
+   f.save('staging-AccountDeletion',{pk:'ACCOUNT_LIFECYCLE#MERCHANT#owner',sk:'META'});
+  }
+  return result;
+ };
+ await assert.rejects(f.run('owner',null,{businessId:'b'}),/VERSION_OR_STATE_CONFLICT/);
+});
+
+test('a verified phone change still directs the owner to the existing branch membership',async()=>{
+ const f=fixture();
+ await f.run('owner',invitation);
+ await f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1});
+ f.save('staging-MerchantPlatform',{pk:'PERSON#employee',sk:'PROFILE',name:'Employee',
+  subjectId:'employee',version:2,phoneNumber:'+9647822222222'});
+ await assert.rejects(f.run('owner',{...invitation,
+  requestId:'22222222-2222-4222-8222-222222222222',phoneNumber:'+9647822222222'}),
+ /MEMBERSHIP_ALREADY_ACTIVE/);
+});
+
+test('an authenticated but unverified phone cannot discover or consume assignments',async()=>{
+ const f=fixture();
+ await f.run('owner',invitation);
+ await assert.rejects(f.run('employee',null,{view:'invitations'},false),/PHONE_UNAVAILABLE/);
+ await assert.rejects(f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1},undefined,false),/PHONE_UNAVAILABLE/);
+ assert.equal((await f.run('owner',null,{businessId:'b'})).members.length,0);
+});
+
+test('finance staff can accept on a verified personal session without a device or PIN',async()=>{
+ const f=fixture();
+ await f.run('owner',{...invitation,role:'FINANCE',displayName:'محاسب الفرع'});
+ const offered=(await f.run('employee',null,{view:'invitations'})).items;
+ assert.equal(offered.length,1);
+ const result=await f.run('employee',{action:'accept',businessId:'b',requestId:id,baseVersion:1});
+ assert.equal(result.membership.role,'FINANCE');
+ assert.equal(result.membership.status,'ACTIVE');
+ assert.ok(![...f.data.values()].some(row=>row.sk?.startsWith('PIN#')));
+});

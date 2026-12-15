@@ -205,8 +205,10 @@ class _LocationSettingsFullBottomDrawerState
 
       if (mounted) {
         final loc = AppLocalizations.of(context)!;
+        final messenger = ScaffoldMessenger.of(context);
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
+        messenger.clearSnackBars();
+        messenger.showSnackBar(
           SnackBar(
             content: Row(
               children: [
@@ -541,11 +543,16 @@ class _LocationSettingsFullBottomDrawerState
                   ),
                   SizedBox(width: GoldenRatio.spacing12),
                 ],
-                Text(
-                  _isLoading ? loc.saving : (_moved ? 'طلب نقل الموقع' : loc.saveLocationSettings),
-                  style: TypographySystem.titleMedium.copyWith(
-                    color: WhizzColors.secondary,
-                    fontWeight: FontWeight.bold,
+                Flexible(
+                  child: Text(
+                    _isLoading
+                        ? loc.saving
+                        : (_moved ? 'طلب نقل الموقع' : loc.saveLocationSettings),
+                    textAlign: TextAlign.center,
+                    style: TypographySystem.titleMedium.copyWith(
+                      color: WhizzColors.secondary,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
               ],

@@ -1,16 +1,10 @@
+import 'decimal_digits.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 const _arabicDigits = '٠١٢٣٤٥٦٧٨٩';
-const _persianDigits = '۰۱۲۳۴۵۶۷۸۹';
 
-String asciiProductDigits(String value) =>
-    value.replaceAllMapped(RegExp('[٠-٩۰-۹]'), (match) {
-      final digit = match[0]!;
-      final arabicIndex = _arabicDigits.indexOf(digit);
-      return (arabicIndex < 0 ? _persianDigits.indexOf(digit) : arabicIndex)
-          .toString();
-    });
+String asciiProductDigits(String value) => asciiDecimalDigits(value);
 
 String arabicProductDigits(String value) =>
     asciiProductDigits(value).replaceAllMapped(

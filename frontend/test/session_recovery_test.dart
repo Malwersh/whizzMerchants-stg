@@ -162,22 +162,20 @@ void main() {
       () async {
     var online = false;
     final auth = AuthNotifier(
-        isSignedInAction: () async => true,
-        currentUserAction: () async {
+        restoreUser: () async {
           if (!online) throw TimeoutException('offline');
           return {'sub': 'owner'};
         },
-        onRestored: (_) async {},
         signOutAction: () async => fail('Unexpected cleanup'));
     addTearDown(auth.dispose);
     await auth.initialize();
     expect(auth.state.isAuthenticated, false);
-    expect(auth.state.errorMessage, isNotNull);
+    expect(auth.state.restorePending, isTrue);
     expect(auth.state.isLoading, false);
     online = true;
     await auth.initialize();
     expect(auth.state.isAuthenticated, true);
-    expect(auth.state.errorMessage, isNull);
+    expect(auth.state.restorePending, isFalse);
     expect(auth.state.currentUser?['sub'], 'owner');
   });
 
@@ -185,22 +183,17 @@ void main() {
       'startup refresh network failure is retryable, not a logged-out decision',
       () async {
     final auth = AuthNotifier(
-        isSignedInAction: () async => throw TimeoutException('offline'),
-        currentUserAction: () async => fail('No identity before refresh'),
-        onRestored: (_) async {});
+        restoreUser: () async => throw TimeoutException('offline'));
     addTearDown(auth.dispose);
     await auth.initialize();
-    expect(auth.state.errorMessage, isNotNull);
+    expect(auth.state.restorePending, isTrue);
     expect(auth.state.isLoading, false);
   });
 
   test('late restore cannot revive authentication after logout', () async {
     final identity = Completer<Map<String, dynamic>?>();
     final auth = AuthNotifier(
-        isSignedInAction: () async => true,
-        currentUserAction: () => identity.future,
-        onRestored: (_) async {},
-        signOutAction: () async {});
+        restoreUser: () => identity.future, signOutAction: () async {});
     addTearDown(auth.dispose);
     final restoring = auth.initialize();
     await Future<void>.delayed(Duration.zero);

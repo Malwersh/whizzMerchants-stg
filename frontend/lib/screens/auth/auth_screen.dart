@@ -1,3 +1,4 @@
+import '../../utils/decimal_digits.dart';
 import 'auth_surface.dart';
 import '../delete_account_screen.dart';
 import '../../services/account_deletion_service.dart';
@@ -7,25 +8,33 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'person_registration_screen.dart';
-import 'phone_account_sheet.dart';
 import '../../providers/login_intent_provider.dart';
 import '../../l10n/app_localizations.dart';
 import '../../providers/language_provider_riverpod.dart';
 import '../../providers/auth_provider_riverpod.dart';
 import '../../services/app_auth_service.dart';
-import '../../services/merchant_entry_service.dart';
 import '../../core/design_system/design_system.dart';
 
 class AuthScreen extends ConsumerStatefulWidget {
   final String? initialPhone;
-  const AuthScreen({super.key, this.initialPhone});
+  final bool resolveRoleAfterSignIn;
+  final bool loginOnly;
+  final ValueChanged<bool>? onBusyChanged;
+  final VoidCallback? onBack;
+  const AuthScreen(
+      {super.key,
+      this.initialPhone,
+      this.resolveRoleAfterSignIn = true,
+      this.loginOnly = false,
+      this.onBusyChanged,
+      this.onBack});
 
   @override
   ConsumerState<AuthScreen> createState() => _AuthScreenState();
 }
 
 class _AuthScreenState extends ConsumerState<AuthScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   static const _actionRadius =
       BorderRadius.all(Radius.circular(AppDimensions.borderRadiusFull));
 
@@ -38,12 +47,15 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   bool _codeSent = false;
   bool _isBusy = false;
   String? _phoneE164;
+  int? _challengeRevision;
+  int _requestEpoch = 0;
   int _resendSeconds = 0;
   Timer? _resendTimer;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _tabController = TabController(length: 2, vsync: this);
     _phoneController.text = widget.initialPhone ?? '';
 
@@ -53,6 +65,8 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    AppAuthService.cancelPhoneChallenge(_challengeRevision);
     _tabController.dispose();
     _phoneController.dispose();
     _otpController.dispose();
@@ -61,10 +75,35 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.paused || !_isBusy) return;
+    AppAuthService.cancelPhoneChallenge(_challengeRevision);
+    _challengeRevision = null;
+    _requestEpoch++;
+    widget.onBusyChanged?.call(false);
+    _resendTimer?.cancel();
+    setState(() {
+      _codeSent = false;
+      _isBusy = false;
+      _otpController.clear();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     return AuthSurface(
         child: Scaffold(
       backgroundColor: Colors.white,
+      appBar: widget.onBack == null
+          ? null
+          : AppBar(
+              automaticallyImplyLeading: false,
+              toolbarHeight: 48,
+              elevation: 0,
+              scrolledUnderElevation: 0,
+              surfaceTintColor: Colors.transparent,
+              leading: BackButton(onPressed: widget.onBack),
+            ),
       body: SafeArea(
         child: Column(
           children: [
@@ -72,25 +111,28 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
             _buildModernHeader(),
 
             // Tab bar
-            _buildModernTabBar(),
-            FutureBuilder<bool>(
-              future: AccountDeletionService.hasSavedAccountReceipt(),
-              builder: (context, snapshot) => snapshot.data == true
-                  ? TextButton(
-                      onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                              builder: (_) =>
-                                  const DeleteAccountScreen(scope: 'ACCOUNT'))),
-                      child: const Text('متابعة طلب حذف الحساب'))
-                  : const SizedBox.shrink(),
-            ),
+            if (!widget.loginOnly) _buildModernTabBar(),
+            if (!widget.loginOnly)
+              FutureBuilder<bool>(
+                future: AccountDeletionService.hasSavedAccountReceipt(),
+                builder: (context, snapshot) => snapshot.data == true
+                    ? TextButton(
+                        onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                                builder: (_) => const DeleteAccountScreen(
+                                    scope: 'ACCOUNT'))),
+                        child: const Text('متابعة طلب حذف الحساب'))
+                    : const SizedBox.shrink(),
+              ),
 
             // Tab views
             Expanded(
-              child: TabBarView(
-                controller: _tabController,
-                children: [_buildLoginTab(), _buildSignupTab()],
-              ),
+              child: widget.loginOnly
+                  ? _buildLoginTab()
+                  : TabBarView(
+                      controller: _tabController,
+                      children: [_buildLoginTab(), _buildSignupTab()],
+                    ),
             ),
           ],
         ),
@@ -343,16 +385,19 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _buildLoginRoleSelector(localizations, intent, transitionDuration),
-            AnimatedCrossFade(
-              duration: transitionDuration,
-              sizeCurve: Curves.easeInOutCubic,
-              crossFadeState: intent == LoginIntent.employee
-                  ? CrossFadeState.showSecond
-                  : CrossFadeState.showFirst,
-              firstChild: const SizedBox(width: double.infinity),
-              secondChild: _buildEmployeeSignup(localizations),
-            ),
+            if (!widget.resolveRoleAfterSignIn)
+              _buildLoginRoleSelector(
+                  localizations, intent, transitionDuration),
+            if (!widget.resolveRoleAfterSignIn)
+              AnimatedCrossFade(
+                duration: transitionDuration,
+                sizeCurve: Curves.easeInOutCubic,
+                crossFadeState: intent == LoginIntent.employee
+                    ? CrossFadeState.showSecond
+                    : CrossFadeState.showFirst,
+                firstChild: const SizedBox(width: double.infinity),
+                secondChild: _buildEmployeeSignup(localizations),
+              ),
             SizedBox(height: AppSpacing.lg),
 
             if (!_codeSent) ...[
@@ -363,6 +408,14 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                 icon: Icons.phone_iphone,
                 keyboardType: TextInputType.phone,
                 onSubmitted: () => _sendCode(),
+                onChanged: (_) {
+                  if (!_isBusy || _codeSent) return;
+                  AppAuthService.cancelPhoneChallenge(_challengeRevision);
+                  _requestEpoch++;
+                  _challengeRevision = null;
+                  setState(() => _isBusy = false);
+                  widget.onBusyChanged?.call(false);
+                },
                 validator: (value) {
                   if (value == null || value.trim().isEmpty) {
                     return localizations.phoneRequired;
@@ -391,20 +444,23 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                 onSubmitted: _verifyCode,
                 validator: (value) {
                   if (value == null ||
-                      !RegExp(r'^\d{6}$').hasMatch(value.trim())) {
+                      !RegExp(r'^\d{6}$')
+                          .hasMatch(asciiDecimalDigits(value).trim())) {
                     return localizations.enterSixDigitCode;
                   }
                   return null;
                 },
               ),
               SizedBox(height: AppSpacing.sm),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
                 children: [
                   TextButton(
                     onPressed: _isBusy
                         ? null
                         : () => setState(() {
+                              AppAuthService.cancelPhoneChallenge(
+                                  _challengeRevision);
                               _codeSent = false;
                               _otpController.clear();
                               _resendTimer?.cancel();
@@ -573,14 +629,21 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
 
   void _startResendCountdown() {
     _resendTimer?.cancel();
-    setState(() => _resendSeconds = 60);
-    _resendTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+    final deadline = AppAuthService.phoneResendAt;
+    int remaining() {
+      final millis = deadline?.difference(DateTime.now()).inMilliseconds ?? 0;
+      return millis > 0 ? (millis + 999) ~/ 1000 : 0;
+    }
+
+    setState(() => _resendSeconds = remaining());
+    if (_resendSeconds == 0) return;
+    _resendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) {
-        t.cancel();
+        timer.cancel();
         return;
       }
-      setState(() => _resendSeconds--);
-      if (_resendSeconds <= 0) t.cancel();
+      setState(() => _resendSeconds = remaining());
+      if (_resendSeconds == 0) timer.cancel();
     });
   }
 
@@ -612,19 +675,18 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
         : AppAuthService.normalizeIraqiPhone(_phoneController.text);
     if (phone == null) return;
 
+    final epoch = ++_requestEpoch;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _isBusy = true);
+    final onBusyChanged = widget.onBusyChanged;
+    onBusyChanged?.call(true);
     try {
-      final intent = ref.read(loginIntentProvider) ?? LoginIntent.owner;
-      final roles =
-          await ref.read(merchantEntryServiceProvider).forPhone(phone);
-      if (!mounted) return;
-      if (!roles.allows(intent)) {
-        await _showEntryOptions(phone, intent, roles);
-        return;
-      }
-      final sent = await AppAuthService.startPhoneSignIn(phone);
-      if (!mounted) return;
+      final request = AppAuthService.startPhoneSignIn(phone);
+      _challengeRevision = AppAuthService.personalAuthRevision;
+      final sent = await request;
+      if (!mounted ||
+          epoch != _requestEpoch ||
+          _challengeRevision != AppAuthService.personalAuthRevision) return;
       if (sent) {
         setState(() {
           _phoneE164 = phone;
@@ -633,117 +695,61 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
         });
         _startResendCountdown();
       } else {
-        _showError('Unexpected step: ${AppAuthService.lastSignInStep}');
+        _showError('تعذر إرسال رمز التحقق. حاول مجددًا.');
       }
-    } on PhoneAuthException catch (e) {
-      if (!mounted) return;
-      if (e.error != PhoneAuthError.notRegistered) {
-        _showError(AppLocalizations.of(context)!.otpSendFailed);
-        return;
-      }
-      final create = await showPhoneAccountSheet(
-        context,
-        title: 'رقم الهاتف غير مسجّل',
-        message: 'أنشئ حسابًا بهذا الرقم للمتابعة.',
-        action: 'إنشاء حساب',
-        icon: Icons.person_add_outlined,
-      );
-      if (mounted && create) await _openRegistration(phone: phone);
+    } on PhoneAuthException catch (error) {
+      if (!mounted || epoch != _requestEpoch) return;
+      if (isResend) setState(() => _codeSent = false);
+      _showError(error.detail == 'TRY_LATER'
+          ? 'يرجى الانتظار قبل طلب رمز جديد.'
+          : 'تعذر إرسال رمز التحقق. تحقق من الاتصال وحاول مجددًا.');
     } catch (_) {
-      if (mounted) _showError('تعذر التحقق من الحساب. أعد المحاولة.');
+      if (mounted && epoch == _requestEpoch)
+        _showError('تعذر التحقق من الحساب. أعد المحاولة.');
     } finally {
-      if (mounted) setState(() => _isBusy = false);
+      if (mounted && epoch == _requestEpoch) {
+        setState(() => _isBusy = false);
+        onBusyChanged?.call(false);
+      }
     }
-  }
-
-  Future<void> _showEntryOptions(
-      String phone, LoginIntent intent, MerchantEntryRoles roles) async {
-    if (roles.recovery) {
-      _showError('تعذر التحقق من حالة الحساب. تواصل مع الدعم أو أعد المحاولة.');
-      return;
-    }
-    final alternative =
-        intent == LoginIntent.owner ? LoginIntent.employee : LoginIntent.owner;
-    final switchRole = roles.allows(alternative);
-    final canRegister = intent == LoginIntent.owner || roles.invitation;
-    if (!switchRole && !canRegister) {
-      _showError('تحتاج دعوة سارية أو عضوية فعّالة للدخول كموظف.');
-      return;
-    }
-    final employee = alternative == LoginIntent.employee;
-    final confirmed = await showPhoneAccountSheet(
-      context,
-      title: switchRole
-          ? (employee ? 'هذا الرقم مسجّل كموظف' : 'هذا الرقم مسجّل كمالك')
-          : (roles.hasIdentity
-              ? 'تسجيل المالك غير مكتمل'
-              : 'رقم الهاتف غير مسجّل'),
-      message: switchRole
-          ? (employee
-              ? 'استخدم مسار الموظف للوصول إلى دعواتك وفروعك.'
-              : 'استخدم مسار مالك النشاط للوصول إلى أنشطتك.')
-          : 'أكمل إنشاء الحساب بهذا الرقم للمتابعة.',
-      action: switchRole
-          ? (employee ? 'الدخول كموظف' : 'الدخول كمالك')
-          : (intent == LoginIntent.owner
-              ? 'إنشاء حساب مالك'
-              : 'إنشاء حساب موظف'),
-      icon: switchRole ? Icons.login : Icons.person_add_outlined,
-    );
-    if (!mounted || !confirmed) return;
-    if (switchRole) {
-      _phoneController.text = phone;
-      await selectLoginIntent(ref, alternative);
-      return;
-    }
-    await _openRegistration(phone: phone);
   }
 
   Future<void> _verifyCode() async {
     final loc = AppLocalizations.of(context)!;
     if (_isBusy || !_loginFormKey.currentState!.validate()) return;
 
+    final epoch = ++_requestEpoch;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _isBusy = true);
+    final onBusyChanged = widget.onBusyChanged;
+    onBusyChanged?.call(true);
     try {
       final response = await AppAuthService.confirmPhoneCode(
-        _otpController.text.trim(),
+        asciiDecimalDigits(_otpController.text).trim(),
+        expectedRevision: _challengeRevision,
+        deferCommit: true,
       );
-      if (!mounted) return;
+      if (!mounted ||
+          epoch != _requestEpoch ||
+          _challengeRevision != AppAuthService.personalAuthRevision) return;
 
       if (response.success) {
+        AppAuthService.commitPhoneChallenge(_challengeRevision);
         _resendTimer?.cancel();
-        final intent = ref.read(loginIntentProvider) ?? LoginIntent.owner;
-        MerchantEntryRoles roles;
-        try {
-          roles = await ref.read(merchantEntryServiceProvider).forSession();
-        } catch (_) {
-          await AppAuthService.signOut();
-          if (mounted) {
-            setState(() => _codeSent = false);
-            _showError('تعذر التحقق من صلاحية الدخول. أعد المحاولة.');
-          }
-          return;
-        }
-        if (!mounted) return;
-        if (!roles.allows(intent)) {
-          final phone = _phoneE164!;
-          await AppAuthService.signOut();
-          if (!mounted) return;
-          setState(() {
-            _codeSent = false;
-            _otpController.clear();
-          });
-          await _showEntryOptions(phone, intent, roles);
-          return;
-        }
-        await selectLoginIntent(ref, intent);
-        if (!mounted) return;
         ref.read(authProviderRiverpod.notifier).setAuthenticated();
+        if (widget.resolveRoleAfterSignIn) {
+          Navigator.of(context).popUntil((route) => route.isFirst);
+        }
         return;
       }
 
-      if (response.message == 'INVALID_CODE') {
+      if (response.message == 'CANCELLED') return;
+      if (response.message == 'TRY_LATER') {
+        setState(() => _codeSent = false);
+        _showError('يرجى الانتظار قبل طلب رمز جديد.');
+      } else if (response.message == 'NETWORK_ERROR') {
+        _showError('تعذر الاتصال. حاول التحقق مجددًا.');
+      } else if (response.message == 'INVALID_CODE') {
         _showError(loc.invalidOtp);
       } else {
         setState(() {
@@ -753,9 +759,12 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
         _showError(loc.otpExpired);
       }
     } catch (_) {
-      _showError(loc.otpSendFailed);
+      if (mounted && epoch == _requestEpoch) _showError(loc.otpSendFailed);
     } finally {
-      if (mounted) setState(() => _isBusy = false);
+      if (mounted && epoch == _requestEpoch) {
+        setState(() => _isBusy = false);
+        onBusyChanged?.call(false);
+      }
     }
   }
 
@@ -860,6 +869,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     required IconData icon,
     TextInputType? keyboardType,
     VoidCallback? onSubmitted,
+    ValueChanged<String>? onChanged,
     bool obscureText = false,
     Widget? suffixIcon,
     String? Function(String?)? validator,
@@ -880,8 +890,17 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
       child: TextFormField(
         controller: controller,
         keyboardType: keyboardType,
+        textDirection: keyboardType == TextInputType.phone ||
+                keyboardType == TextInputType.number
+            ? TextDirection.ltr
+            : null,
+        inputFormatters: keyboardType == TextInputType.phone ||
+                keyboardType == TextInputType.number
+            ? [asciiDecimalInputFormatter]
+            : null,
         textInputAction: TextInputAction.done,
         onFieldSubmitted: (_) => onSubmitted?.call(),
+        onChanged: onChanged,
         onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
         obscureText: obscureText,
         validator: validator,

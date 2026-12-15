@@ -19,14 +19,15 @@ void main() {
             locale: Locale('ar'),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            home: AuthScreen())));
+            home: AuthScreen(resolveRoleAfterSignIn: false))));
     expect(find.text('إنشاء حساب'), findsOneWidget);
     expect(find.text('مالك النشاط'), findsOneWidget);
     await t.tap(find.text('موظف'));
     await t.pumpAndSettle();
     expect(container.read(loginIntentProvider), LoginIntent.employee);
-    expect(find.textContaining('لن تحتاج إلى إنشاء نشاط'), findsOneWidget);
-    expect(find.text('أول مرة؟ إنشاء حساب موظف'), findsWidgets);
+    final strings = AppLocalizations.of(t.element(find.byType(AuthScreen)))!;
+    expect(find.text(strings.merchantEmployeeLoginHint), findsOneWidget);
+    expect(find.text(strings.merchantCreateEmployeeAccount), findsOneWidget);
     expect(t.takeException(), isNull);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('merchant_login_intent'), 'employee');

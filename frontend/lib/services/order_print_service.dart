@@ -41,6 +41,9 @@ class OrderPrintService {
         RegExp(r'[0-9]'), (m) => '٠١٢٣٤٥٦٧٨٩'[int.parse(m[0]!)]);
     String money(num value) =>
         '${arabicDigits(NumberFormat('#,##0.###', 'en').format(value).replaceAll(',', '٬').replaceAll('.', '٫'))} د.ع';
+    String baghdadTime(DateTime date) =>
+        arabicDigits(DateFormat('yyyy-MM-dd HH:mm')
+            .format(date.toUtc().add(const Duration(hours: 3))));
     final address = order.deliveryAddress;
     final addressText = address == null
         ? order.customerAddress?.trim() ?? ''
@@ -58,16 +61,42 @@ class OrderPrintService {
               'قرب ${address.landmark}',
           ].where((v) => v.trim().isNotEmpty).toSet().join('، ');
     if (type == 'customer') {
+      final method = order.paymentMethod.trim().toLowerCase();
+      final cash = method == 'cash' || method == 'cod';
+      final paymentStatus = order.paymentStatus?.trim().toLowerCase();
+      final paymentLabel = switch (paymentStatus) {
+        'paid' || 'captured' => cash ? 'تم التحصيل' : 'مدفوع',
+        'pending' => cash ? 'بانتظار التحصيل' : 'الدفع قيد الانتظار',
+        'authorized' => 'مصرّح به وبانتظار تأكيد الدفع',
+        'failed' => 'فشل الدفع',
+        'refunded' => 'مسترجع',
+        'voided' => 'أُلغي الدفع',
+        _ => 'حالة الدفع غير متوفرة',
+      };
       final amounts = order.receiptAmounts;
+      final cashCollected = amounts['cashCollectedAmount'];
+      final recordedCash = cash &&
+              paymentStatus != 'refunded' &&
+              paymentStatus != 'voided' &&
+              cashCollected != null &&
+              cashCollected >= 0 &&
+              cashCollected <= order.totalAmount
+          ? cashCollected
+          : null;
+      final cashDue = cash && paymentStatus == 'pending'
+          ? order.totalAmount - (recordedCash ?? 0)
+          : null;
       final subtotal = amounts['subtotal'] ??
           order.items.fold<num>(0, (sum, item) => sum + item.totalPrice);
       final discount = (amounts['discount_legacy'] ?? 0).abs();
+      final rounding = amounts['rounding'] ?? 0;
       final computed = subtotal +
           order.deliveryFee +
           (amounts['serviceFee_legacy'] ?? 0) +
           (amounts['tip_legacy'] ?? 0) +
           (amounts['packagingFee_legacy'] ?? 0) +
-          (amounts['tax_legacy'] ?? 0) -
+          (amounts['tax_legacy'] ?? 0) +
+          rounding -
           discount;
       if ((computed - order.totalAmount).abs() > .001) {
         throw StateError(
@@ -79,14 +108,19 @@ class OrderPrintService {
         'توصيل',
         order.customerName,
         if (reprint) 'إعادة طباعة',
-        'تاريخ الطلب: ${arabicDigits(DateFormat('yyyy-MM-dd HH:mm').format(order.createdAt.toUtc().add(const Duration(hours: 3))))} · بغداد',
+        'تاريخ الطلب: ${baghdadTime(order.createdAt)} · بغداد',
         if (addressText.isNotEmpty) addressText,
-        'طلب #${order.orderNumber ?? order.id}',
+        'طلب #${order.storeOrderNumber ?? order.orderNumber ?? order.id}',
         if (businessName.trim().isNotEmpty) businessName.trim(),
         '────────────────────────',
         for (final item in order.items) ...[
           '${arabicDigits(item.quantity.toString())} × ${item.name.replaceAll('\t', ' ')}\t${money(item.totalPrice)}',
-          ...item.modifiers.map((m) => '  + $m'),
+          for (final modifier in item.modifiers)
+            if (item.optionChargesMinor[modifier] case final charge?
+                when charge > 0)
+              '  + $modifier (ضمن السعر)\t${money(charge * item.quantity / 1000)}'
+            else
+              '  + $modifier',
           if (item.notes?.trim().isNotEmpty == true)
             'ملاحظة الصنف: ${item.notes}',
           if (item.quantity > 1) 'سعر الوحدة: ${money(item.price)}',
@@ -107,19 +141,30 @@ class OrderPrintService {
         if ((amounts['tax_legacy'] ?? 0) != 0)
           'الضريبة\t${money(amounts['tax_legacy']!)}',
         'رسوم التوصيل\t${money(order.deliveryFee)}',
-        order.paymentMethod == 'cash'
-            ? 'الدفع نقدًا عند الاستلام — غير محصّل'
+        if (rounding != 0) 'فرق التقريب\t${money(rounding)}',
+        cash
+            ? 'الدفع نقدًا عند الاستلام'
             : 'طريقة الدفع: ${order.paymentMethod}',
+        paymentLabel,
+        if (recordedCash != null)
+          'المبلغ المحصّل نقدًا\t${money(recordedCash)}',
+        if (cashDue != null) 'المبلغ المطلوب تحصيله\t${money(cashDue)}',
         '────────────────────────',
         'الإجمالي\t${money(order.totalAmount)}',
+        if (order.storeOrderNumber != null && order.orderNumber != null)
+          'مرجع الدعم: ${order.orderNumber}',
       ];
     }
     return [
       if (reprint) 'إعادة طباعة',
-      type == 'cancel' ? 'إلغاء الطلب — أوقف التجهيز' : 'تذكرة المطبخ',
+      type == 'cancel' ? 'إلغاء الطلب — أوقف التجهيز' : 'وصل المطبخ',
       if (businessName.isNotEmpty) businessName,
-      'طلب #${order.orderNumber ?? order.id}',
-      'وقت الطلب بتوقيت بغداد: ${arabicDigits(DateFormat('yyyy-MM-dd HH:mm').format(order.createdAt.toUtc().add(const Duration(hours: 3))))}',
+      'طلب #${order.storeOrderNumber ?? order.orderNumber ?? order.id}',
+      'وقت الطلب بتوقيت بغداد: ${baghdadTime(order.createdAt)}',
+      if (order.confirmedAt case final accepted?)
+        'وقت القبول: ${baghdadTime(accepted)}',
+      if (order.estimatedReadyAt case final ready?)
+        'وقت الجاهزية المتوقع: ${baghdadTime(ready)}',
       '────────────────────────',
       for (final item in order.items) ...[
         '${arabicDigits(item.quantity.toString())} × ${item.name}',
@@ -131,15 +176,29 @@ class OrderPrintService {
     ];
   }
 
-  static Future<void> observe(List<Order> orders, String branch) async {
+  static Future<void> observe(List<Order> orders, String branch,
+      {Future<void> Function(Order)? verifyAccess,
+      bool printersEnabled = true,
+      DateTime? acceptedAfter}) async {
     for (final order in orders.where((o) => o.businessId == branch)) {
-      if (order.status == OrderStatus.confirmed) {
-        await printOrder(order, automatic: true);
-      } else if (order.status == OrderStatus.cancelled) {
+      final check = verifyAccess == null ? null : () => verifyAccess(order);
+      if (order.scheduled
+          ? order.status == OrderStatus.preparing && order.inKitchenAt != null
+          : order.status == OrderStatus.confirmed) {
+        await printOrder(order,
+            automatic: true,
+            verifyAccess: check,
+            printersEnabled: printersEnabled,
+            acceptedAfter: acceptedAfter);
+      } else if (printersEnabled && order.status == OrderStatus.cancelled) {
         final jobs = await journal(branch);
         if (jobs
             .any((j) => j['orderId'] == order.id && j['type'] != 'cancel')) {
-          await printOrder(order, automatic: true, cancellation: true);
+          await printOrder(order,
+              automatic: true,
+              cancellation: true,
+              verifyAccess: check,
+              acceptedAfter: acceptedAfter);
         }
       }
     }
@@ -148,9 +207,20 @@ class OrderPrintService {
   static Future<void> printOrder(Order order,
           {bool automatic = false,
           bool reprint = false,
-          bool cancellation = false}) =>
+          bool cancellation = false,
+          bool printersEnabled = true,
+          DateTime? acceptedAfter,
+          String? receiptType,
+          Future<void> Function()? verifyAccess}) =>
       serial(() async {
         if (order.businessId.isEmpty) throw StateError('اختر الفرع أولًا');
+        final printEventAt =
+            order.scheduled ? order.inKitchenAt : order.confirmedAt;
+        if (automatic &&
+            !cancellation &&
+            order.scheduled &&
+            (order.status != OrderStatus.preparing || printEventAt == null))
+          return;
         if (!cancellation &&
             [OrderStatus.pending, OrderStatus.cancelled, OrderStatus.expired]
                 .contains(order.status)) {
@@ -162,19 +232,40 @@ class OrderPrintService {
         if (automatic &&
             !cancellation &&
             settings.automaticFrom != null &&
-            (order.updatedAt ?? order.createdAt)
+            (order.scheduled
+                    ? printEventAt!
+                    : order.updatedAt ?? order.createdAt)
                 .isBefore(settings.automaticFrom!)) return;
-        final printers = settings.printers.where((p) => p.enabled).toList();
-        if (printers.isEmpty && settings.kdsUrl.trim().isEmpty) {
+        if (receiptType != null &&
+            !['kitchen', 'customer'].contains(receiptType)) {
+          throw ArgumentError.value(receiptType, 'receiptType');
+        }
+        final afterCutover = !automatic ||
+            acceptedAfter == null ||
+            printEventAt?.isAfter(acceptedAfter) == true;
+        final printers = settings.printers
+            .where((p) =>
+                printersEnabled &&
+                afterCutover &&
+                p.enabled &&
+                (receiptType == null ||
+                    p.ticketType == 'both' ||
+                    p.ticketType == receiptType))
+            .toList();
+        final sendKds = !cancellation &&
+            receiptType != 'customer' &&
+            settings.kdsUrl.trim().isNotEmpty;
+        if (printers.isEmpty && !sendKds) {
           if (automatic) return;
           throw StateError(
               'لا توجد طابعة مفعّلة لهذا الفرع. أضفها في إعدادات POS ← الطابعات.');
         }
         final jobs = await journal(order.businessId);
+        await verifyAccess?.call();
         if (!cancellation &&
             jobs.any((j) => j['orderId'] == order.id && j['type'] == 'cancel'))
           return;
-        if (!cancellation && settings.kdsUrl.trim().isNotEmpty) {
+        if (sendKds) {
           final id = jsonEncode([order.id, settings.kdsUrl, 'kds']);
           if (reprint || !jobs.any((j) => j['id'] == id)) {
             final job = <String, dynamic>{
@@ -203,7 +294,8 @@ class OrderPrintService {
               : printer.ticketType == 'both'
                   ? ['kitchen', 'customer']
                   : [printer.ticketType];
-          for (final type in types) {
+          for (final type in types
+              .where((type) => receiptType == null || type == receiptType)) {
             final id = jsonEncode([order.id, printer.ip, printer.port, type]);
             if (!reprint && jobs.any((j) => j['id'] == id)) continue;
             final job = <String, dynamic>{

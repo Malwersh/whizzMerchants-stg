@@ -1,10 +1,11 @@
+import 'package:jwt_decoder/jwt_decoder.dart';
+import 'secure_token_storage.dart';
 import 'sound_notification_settings.dart';
 import 'notification_sound_policy.dart';
 import 'merchant_order_alerts.dart';
 import 'merchant_order_notice_target.dart';
 import 'commercial_notice_navigation.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'branch_device_service.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -16,6 +17,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 
 import '../config/app_config.dart';
 import '../providers/branch_device_provider.dart';
@@ -24,6 +26,10 @@ import 'token_refresh_service.dart';
 import 'audio_notification_service.dart';
 import 'merchant_notification_inbox.dart';
 
+bool _hasOperatingSystemOrderSound(RemoteMessage message) =>
+    message.data['action'] == 'new_order' &&
+    (!merchantDualModePreview || message.data['operationalSound'] == 'true');
+
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   try {
@@ -31,7 +37,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   } catch (_) {
     // Ignore; Firebase may already be initialized.
   }
-  if (message.data['action'] == 'new_order' && message.notification != null) {
+  if (_hasOperatingSystemOrderSound(message) && message.notification != null) {
     await AudioNotificationService.markOrderSoundAnnounced(
         message.data['orderId']?.toString());
   }
@@ -64,6 +70,10 @@ class PushNotificationsService {
   String? _lastRegisteredBusinessId;
   String? _lastRegisteredSubjectId;
   bool _registrationPending = false;
+  int _registrationGeneration = 0;
+  bool _signingOut = false;
+  Future<http.Response>? _personalWrite;
+  String? _pendingPersonalToken, _pendingRegistrationId, _registrationId;
   String? _lastKnownBusinessId;
 
   String? _lastReadySounds;
@@ -118,16 +128,18 @@ class PushNotificationsService {
       }
 
       final initial = await messaging.getInitialMessage();
-      if (initial != null && initial.data['action'] == 'new_order') {
+      if (initial != null && _hasOperatingSystemOrderSound(initial)) {
         await AudioNotificationService.markOrderSoundAnnounced(
             initial.data['orderId']?.toString());
       }
       // Handle foreground push notifications
       FirebaseMessaging.onMessage.listen((message) async {
+        if (MerchantOrderAlerts.receiveDeviceApprovalHint(message.data)) return;
         // Deliver order invalidation before inbox persistence or identity loading.
-        if (MerchantOrderAlerts.isCancellation(message.data)) {
-          MerchantOrderAlerts.receive(message.data);
-        }
+        final isNewOrder = message.data['action'] == 'new_order';
+        final firstAlert =
+            (isNewOrder || MerchantOrderAlerts.isCancellation(message.data)) &&
+                MerchantOrderAlerts.receive(message.data);
         CommercialNoticeNavigation.receive(message.data);
         await MerchantNotificationInbox.recordPush(message.data,
                 title: message.notification?.title,
@@ -135,27 +147,24 @@ class PushNotificationsService {
                 messageId: message.messageId)
             .catchError((Object _) {});
         AppLogger.debug('📩 (fg) Push message: ${message.messageId}');
-        AppLogger.debug('📩 Push data: ${message.data}');
-        AppLogger.debug(
-            '📩 Push notification: ${message.notification?.title} - ${message.notification?.body}');
 
         // Handle new_order action
-        final action = message.data['action']?.toString() ?? '';
-        if (action == 'new_order') {
-          MerchantOrderAlerts.receive(message.data);
-          AppLogger.debug('🚨 NEW ORDER PUSH RECEIVED (foreground)');
-
-          // Play notification sound
-          try {
-            final orderId = message.data['orderId']?.toString();
-            if (orderId != null && orderId.isNotEmpty) {
-              await _audioService.playNewOrderSoundOnce(orderId);
-            }
-            AppLogger.debug('🔊 New order sound played successfully');
-          } catch (e) {
-            AppLogger.debug('⚠️ Failed to play sound: $e');
+        if (isNewOrder &&
+            (merchantDualModePreview
+                ? message.data['audience'] == 'branch_device'
+                : firstAlert)) {
+          final orderId = message.data['orderId']?.toString();
+          if (orderId != null && orderId.isNotEmpty) {
+            unawaited(_audioService
+                .playNewOrderSoundOnce(
+                  orderId,
+                  branch: message.data['businessId']?.toString(),
+                )
+                .catchError((Object _) {}));
           }
+        }
 
+        if (isNewOrder && firstAlert) {
           // Trigger order refresh
           if (_onOrderRefreshCallback != null) {
             AppLogger.debug('🔄 Triggering order refresh after push...');
@@ -167,11 +176,11 @@ class PushNotificationsService {
       });
 
       FirebaseMessaging.onMessageOpenedApp.listen((message) async {
-        if (message.data['action'] == 'new_order') {
+        if (_hasOperatingSystemOrderSound(message)) {
           await AudioNotificationService.markOrderSoundAnnounced(
               message.data['orderId']?.toString());
         }
-        _openOrderNotice(message.data);
+        await _openOrderNotice(message.data);
         CommercialNoticeNavigation.receive(message.data, tapped: true);
         await MerchantNotificationInbox.recordPush(message.data,
                 title: message.notification?.title,
@@ -179,7 +188,6 @@ class PushNotificationsService {
                 messageId: message.messageId)
             .catchError((Object _) {});
         AppLogger.debug('📩 (tap) Push message opened: ${message.messageId}');
-        AppLogger.debug('📩 Push data: ${message.data}');
 
         // Handle tap actions
         final action = message.data['action']?.toString() ?? '';
@@ -198,7 +206,7 @@ class PushNotificationsService {
       // This is critical for debugging the "tap from closed" path.
       final initialMessage = initial;
       if (initialMessage != null) {
-        _openOrderNotice(initialMessage.data);
+        await _openOrderNotice(initialMessage.data);
         if (MerchantOrderAlerts.isCancellation(initialMessage.data))
           MerchantOrderAlerts.receive(initialMessage.data);
         CommercialNoticeNavigation.receive(initialMessage.data, tapped: true);
@@ -209,25 +217,13 @@ class PushNotificationsService {
             .catchError((Object _) {});
         AppLogger.debug(
             '📩 (coldstart) Initial push message: ${initialMessage.messageId}');
-        try {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString(
-            'debug_last_initial_push',
-            jsonEncode({
-              'messageId': initialMessage.messageId,
-              'sentTime': initialMessage.sentTime?.toIso8601String(),
-              'data': initialMessage.data,
-              'notification': {
-                'title': initialMessage.notification?.title,
-                'body': initialMessage.notification?.body,
-              },
-              'recordedAt': DateTime.now().toIso8601String(),
-            }),
-          );
-        } catch (e) {
-          AppLogger.debug('⚠️ Failed to persist initial push debug info: $e');
-        }
       }
+
+      // Remove the obsolete diagnostic payload, including on ordinary launches.
+      try {
+        await (await SharedPreferences.getInstance())
+            .remove('debug_last_initial_push');
+      } catch (_) {}
 
       // Token refresh → re-register
       messaging.onTokenRefresh.listen((token) async {
@@ -244,9 +240,59 @@ class PushNotificationsService {
     }
   }
 
-  void _openOrderNotice(Map<String, dynamic> data) {
+  Future<void> _openOrderNotice(Map<String, dynamic> data) async {
     final target = MerchantOrderNoticeTarget.parse(data);
-    if (target != null) MerchantOrderNoticeTarget.pending.value = target;
+    if (target != null) {
+      await openOrderNotice(target);
+    } else if (merchantDualModePreview &&
+        data['type'] == 'merchant_order' &&
+        (data['action'] == 'new_order' ||
+            MerchantOrderAlerts.isCancellation(data))) {
+      MerchantOrderNoticeTarget.feedback.value =
+          MerchantOrderNoticeTarget.accessDenied;
+    }
+  }
+
+  Future<void> openOrderNotice(MerchantOrderNoticeTarget target) async {
+    if (merchantDualModePreview) {
+      final revision = MerchantOrderNoticeTarget.navigationRevision;
+      try {
+        final paired = await _hasPairedDevice();
+        final accessToken = target.ownerSubject == null
+            ? null
+            : await SecureTokenStorage.getAccessToken();
+        if (revision != MerchantOrderNoticeTarget.navigationRevision) return;
+        final hasPersonalSession = target.ownerSubject == null ||
+            (accessToken != null && !JwtDecoder.isExpired(accessToken));
+        if (accessToken != null &&
+            hasPersonalSession &&
+            JwtDecoder.decode(accessToken)['sub'] != target.ownerSubject) {
+          target.reject();
+          return;
+        }
+        MerchantOrderNoticeTarget.enqueue(target,
+            paired: paired && hasPersonalSession && target.isBranchDevice,
+            useStoreMode: true);
+      } catch (_) {
+        if (revision == MerchantOrderNoticeTarget.navigationRevision) {
+          target.reject('تعذر التحقق من صلاحية عرض الطلب. أعد المحاولة.');
+        }
+      }
+      return;
+    }
+    final paired = target.ownerSubject == null && await _hasPairedDevice();
+    MerchantOrderNoticeTarget.enqueue(target, paired: paired);
+  }
+
+  Future<bool> _hasPairedDevice() async {
+    try {
+      return await SecureTokenStorage.branchDeviceStorage
+              .read(key: BranchDeviceNotifier.key) !=
+          null;
+    } catch (_) {
+      // An unclassified notice cannot open a personal order while device state is unavailable.
+      return !merchantDualModePreview;
+    }
   }
 
   /// Set callback for order refresh (called when new order push arrives)
@@ -257,37 +303,60 @@ class PushNotificationsService {
   }
 
   /// Remove only this account's registration before its credentials are cleared.
-  Future<void> unregisterSignedOutDevice() async {
-    final token = _lastRegisteredToken;
+  Future<void> unregisterSignedOutDevice(
+      {bool keepFirebaseToken = false}) async {
+    _signingOut = true;
+    _registrationGeneration++;
+    final registrations = {
+      if (_lastRegisteredToken case final String token)
+        (token, _registrationId),
+      if (_pendingPersonalToken case final String token)
+        (token, _pendingRegistrationId),
+    };
+    final pending = _personalWrite;
     final auth = await TokenRefreshService.getValidAccessToken();
     _registrationPending = false;
     _lastRegisteredToken = null;
+    _registrationId = null;
     _lastRegisteredSubjectId = null;
     _lastRegisteredBusinessId = null;
     _lastKnownBusinessId = null;
     try {
-      if (token != null && auth != null) {
-        await http
-            .post(
-                Uri.parse(
-                    '${AppConfig.pushDeviceRegistryBaseUrl}/push/tokens/unregister'),
-                headers: {
-                  'Content-Type': 'application/json',
-                  'Authorization': 'Bearer $auth'
-                },
-                body: jsonEncode({'token': token, 'app': 'merchant'}))
-            .timeout(const Duration(seconds: 10));
+      if (pending != null) {
+        try {
+          await pending;
+        } catch (_) {}
+      }
+      for (final registration in registrations) {
+        if (auth == null) break;
+        try {
+          await _unregisterPersonalToken(
+              registration.$1, auth, registration.$2);
+        } catch (_) {
+          AppLogger.debug('Personal push token cleanup unavailable');
+        }
       }
     } catch (_) {
       AppLogger.debug('Device unregistration unavailable');
     }
-    try {
-      await FirebaseMessaging.instance.deleteToken();
-    } catch (_) {}
+    if (!keepFirebaseToken) {
+      try {
+        await FirebaseMessaging.instance.deleteToken();
+      } catch (_) {}
+    }
+  }
+
+  void resumeRegistrationAfterSignOut() {
+    _signingOut = false;
   }
 
   Future<void> registerTokenIfPossible(
-      {String? forcedToken, String? businessId, bool clearSelectedBranch = false}) async {
+      {String? forcedToken,
+      String? businessId,
+      bool clearSelectedBranch = false}) async {
+    if (_signingOut) return;
+    final generation = _registrationGeneration;
+    bool current() => !_signingOut && generation == _registrationGeneration;
     if (!_initialized) {
       try {
         await initialize();
@@ -297,6 +366,7 @@ class PushNotificationsService {
       }
     }
 
+    if (!current()) return;
     final requestedBusiness = businessId?.trim();
     if (clearSelectedBranch) {
       _lastKnownBusinessId = null;
@@ -333,52 +403,41 @@ class PushNotificationsService {
         return;
       }
 
-      final paired = await const FlutterSecureStorage()
+      final paired = await SecureTokenStorage.branchDeviceStorage
           .read(key: BranchDeviceNotifier.key);
+      Map<String, dynamic>? device;
+      var deviceRegistered = false;
       if (paired != null) {
-        final device = Map<String, dynamic>.from(jsonDecode(paired));
-        await NotificationSoundPolicy.prepareChannels();
-        final pushResult =
-            await BranchDeviceService().call(device['deviceToken'], {
-          'action': 'register_push',
-          if (AppConfig.isProduction) 'businessId': device['businessId'],
-          'pushToken': token,
-          'soundEnabled':
-              SoundNotificationSettings().shouldPlaySound('new_order'),
-          'soundReady': NotificationSoundPolicy.ready,
-          'platform': Platform.isIOS ? 'ios' : 'android'
-        });
-        final beforeReady = NotificationSoundPolicy.ready.join(',');
-        await NotificationSoundPolicy.adopt(pushResult['notificationPolicy'] ??
-            pushResult['data']?['notificationPolicy']);
-        if (beforeReady != NotificationSoundPolicy.ready.join(',')) {
-          await BranchDeviceService().call(device['deviceToken'], {
-            'action': 'register_push',
-            if (AppConfig.isProduction) 'businessId': device['businessId'],
-            'pushToken': token,
-            'platform': Platform.isIOS ? 'ios' : 'android',
-            'soundReady': NotificationSoundPolicy.ready,
-            'soundEnabled':
-                SoundNotificationSettings().shouldPlaySound('new_order')
-          });
+        device = Map<String, dynamic>.from(jsonDecode(paired));
+        try {
+          deviceRegistered =
+              await _registerBranchDevice(device, token, current);
+        } catch (_) {
+          AppLogger.debug('Branch device push registration unavailable');
         }
-        registrationStatus.value = 'تم تسجيل هذا الجهاز للإشعارات.';
-        return;
+        if (!current()) return;
+        // A shared terminal keeps only its branch reception registration.
+        if (device['personalOwnerSubject'] is! String) {
+          registrationStatus.value = deviceRegistered
+              ? 'تم تسجيل هذا الجهاز للإشعارات.'
+              : 'تعذر تسجيل جهاز الفرع للإشعارات.';
+          return;
+        }
       }
       final authToken = await TokenRefreshService.getValidAccessToken();
+      if (!current()) return;
       if (authToken == null || authToken.isEmpty) {
-        registrationStatus.value = 'سجّل الدخول لإكمال تسجيل الإشعارات.';
-        // Not logged in (or session not ready) → skip for now.
-        AppLogger.debug(
-            'ℹ️ No auth token yet; skipping push token registration');
+        registrationStatus.value = deviceRegistered
+            ? 'تم تسجيل هذا الجهاز للإشعارات.'
+            : 'سجّل الدخول لإكمال تسجيل الإشعارات.';
         return;
       }
-
-      final parts = authToken.split('.');
-      final claims = jsonDecode(utf8.decode(base64Url.decode(
-        base64Url.normalize(parts[1]),
-      ))) as Map<String, dynamic>;
-      final subjectId = claims['sub']?.toString();
+      final subjectId = JwtDecoder.decode(authToken)['sub']?.toString();
+      if (subjectId == null ||
+          subjectId.isEmpty ||
+          (device != null && device['personalOwnerSubject'] != subjectId)) {
+        return;
+      }
       final registrationBusiness = _lastKnownBusinessId;
       await NotificationSoundPolicy.refresh();
       final soundEnabled =
@@ -406,11 +465,13 @@ class PushNotificationsService {
       final deviceId = await _getDeviceIdSafe();
       final pkg = await PackageInfo.fromPlatform();
 
-      final url =
-          Uri.parse('${AppConfig.pushDeviceRegistryBaseUrl}/push/tokens/register');
+      final url = Uri.parse(
+          '${AppConfig.pushDeviceRegistryBaseUrl}/push/tokens/register');
 
+      final registrationId = const Uuid().v4();
       final body = {
         'token': token,
+        'registrationId': registrationId,
         'soundEnabled': soundEnabled,
         'app': 'merchant',
         'platform': platform,
@@ -424,40 +485,115 @@ class PushNotificationsService {
 
       AppLogger.debug('📡 Registering push token to Central Notifications...');
 
-      final resp = await http.post(
-        url,
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $authToken',
-        },
-        body: jsonEncode(body),
-      );
+      if (!current()) return;
+      _pendingPersonalToken = token;
+      _pendingRegistrationId = registrationId;
+      Future<http.Response> register(Map<String, dynamic> payload) {
+        final write = http
+            .post(url,
+                headers: {
+                  'Content-Type': 'application/json',
+                  'Authorization': 'Bearer $authToken',
+                },
+                body: jsonEncode(payload))
+            .timeout(const Duration(seconds: 10));
+        _personalWrite = write;
+        return write;
+      }
 
+      var resp = await register(body);
+      if (!current()) return;
+      if (resp.statusCode == 403 && body.remove('businessId') != null) {
+        // Delegated/financial accounts retain their existing subject delivery.
+        resp = await register(body);
+        if (!current()) return;
+      }
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final previousToken =
+            _lastRegisteredSubjectId == subjectId ? _lastRegisteredToken : null;
+        final previousRegistration = _registrationId;
+        _registrationId = registrationId;
         _lastReadySounds = NotificationSoundPolicy.ready.join(',');
         _lastRegisteredSoundEnabled = soundEnabled;
         _lastRegisteredToken = token;
         _lastRegisteredBusinessId = registrationBusiness;
         _lastRegisteredSubjectId = subjectId;
         registrationStatus.value = 'تم تسجيل هذا الجهاز للإشعارات.';
+        if (previousToken != null && previousToken != token) {
+          try {
+            await _unregisterPersonalToken(
+                previousToken, authToken, previousRegistration);
+          } catch (_) {
+            AppLogger.debug('Previous personal push token cleanup unavailable');
+          }
+        }
         AppLogger.success('✅ Push token registered (merchant)');
         return;
       }
 
       registrationStatus.value = 'تعذر تسجيل الجهاز في الخادم. أعد المحاولة.';
-      AppLogger.error(
-          '❌ Push token register failed: HTTP ${resp.statusCode} ${resp.body}');
+      AppLogger.error('❌ Push token register failed: HTTP ${resp.statusCode}');
     } catch (e) {
+      if (!current()) return;
       registrationStatus.value =
           'تعذر تسجيل الإشعارات. تحقق من الإنترنت ثم أعد المحاولة.';
       AppLogger.error('❌ Push token registration error: $e');
     } finally {
+      _personalWrite = null;
+      _pendingPersonalToken = null;
+      _pendingRegistrationId = null;
       _isRegistering = false;
       if (_registrationPending) {
         _registrationPending = false;
         unawaited(registerTokenIfPossible(businessId: _lastKnownBusinessId));
       }
     }
+  }
+
+  Future<void> _unregisterPersonalToken(
+      String token, String auth, String? registrationId) async {
+    await http
+        .post(
+          Uri.parse(
+              '${AppConfig.pushDeviceRegistryBaseUrl}/push/tokens/unregister'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $auth',
+          },
+          body: jsonEncode({
+            'token': token,
+            'app': 'merchant',
+            if (registrationId != null) 'registrationId': registrationId,
+          }),
+        )
+        .timeout(const Duration(seconds: 10));
+  }
+
+  Future<bool> _registerBranchDevice(Map<String, dynamic> device, String token,
+      bool Function() current) async {
+    final api = BranchDeviceService();
+    await NotificationSoundPolicy.prepareChannels();
+    Future<Map<String, dynamic>> register() => api.call(device['deviceToken'], {
+          'action': 'register_push',
+          if (AppConfig.isProduction) 'businessId': device['businessId'],
+          'pushToken': token,
+          'platform': Platform.isIOS ? 'ios' : 'android',
+          'soundEnabled':
+              _audioService.allowsOrderSound(device['businessId'] as String?) &&
+                  SoundNotificationSettings().shouldPlaySound('new_order'),
+          'soundReady': NotificationSoundPolicy.ready,
+        });
+    if (!current()) return false;
+    final result = await register();
+    if (!current()) return false;
+    final beforeReady = NotificationSoundPolicy.ready.join(',');
+    await NotificationSoundPolicy.adopt(
+        result['notificationPolicy'] ?? result['data']?['notificationPolicy']);
+    if (!current()) return false;
+    if (beforeReady != NotificationSoundPolicy.ready.join(',')) {
+      await register();
+    }
+    return current();
   }
 
   Future<String?> _getDeviceIdSafe() async {

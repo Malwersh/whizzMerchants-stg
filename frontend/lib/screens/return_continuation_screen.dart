@@ -4,13 +4,14 @@ import 'package:uuid/uuid.dart';
 
 class ReturnContinuationScreen extends StatefulWidget {
   final String orderId, caseKey;
-  final bool driver;
+  final bool driver, canAppeal;
   final Future<Map<String, dynamic>> Function(Map<String, dynamic>) call;
   const ReturnContinuationScreen(
       {super.key,
       required this.orderId,
       required this.caseKey,
       required this.driver,
+      this.canAppeal = true,
       required this.call});
   @override
   State<ReturnContinuationScreen> createState() =>
@@ -293,56 +294,61 @@ class _ReturnContinuationScreenState extends State<ReturnContinuationScreen> {
                   maxLines: 3,
                   decoration: const InputDecoration(
                       labelText: 'تعليل الإجراء أو الاعتراض ومرجع الإثبات')),
-              const Divider(),
-              const Text('اعتراضاتي ومراجعتها'),
-              for (final a in (data?['appeals'] as List?) ?? [])
-                Card(
-                    child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(
-                            '${a['reason']}\n${a['status'] == 'OPEN' ? 'بانتظار المراجعة' : a['status'] == 'UPHELD' ? 'أُبقي القرار السابق' : 'مراجعة إضافية'}${a['decision'] != null ? '\n${a['decision']['reason']}' : ''}'))),
-              if (data != null) ...[
-                Text(
-                    'مهلة الاعتراض العادي: ${(data!['claimPolicy']['appealSeconds'] as num) ~/ 3600} ساعة وفق السياسة المحفوظة للقضية.'),
-                DropdownButtonFormField<String>(
-                    initialValue: topic,
-                    decoration:
-                        const InputDecoration(labelText: 'موضوع الاعتراض'),
-                    items: const [
-                      DropdownMenuItem(
-                          value: 'RESPONSIBILITY', child: Text('المسؤولية')),
-                      DropdownMenuItem(value: 'CUSTODY', child: Text('العهدة')),
-                      DropdownMenuItem(
-                          value: 'FINANCIAL', child: Text('الحقوق المالية')),
-                      DropdownMenuItem(value: 'SAFETY', child: Text('السلامة')),
-                      DropdownMenuItem(value: 'CASH', child: Text('النقد'))
-                    ],
-                    onChanged: busy
-                        ? null
-                        : (v) => setState(() => topic = v ?? topic)),
-                TextField(
-                    controller: appealReference,
-                    maxLength: 500,
-                    decoration: const InputDecoration(
-                        labelText: 'مرجع المستند أو التواصل المؤيد للاعتراض')),
-                OutlinedButton(
-                    onPressed: busy
-                        ? null
-                        : () {
-                            if (appealReference.text.trim().length < 3) {
-                              setState(() =>
-                                  message = 'اكتب مرجعًا واضحًا للاعتراض.');
-                              return;
-                            }
-                            execute(
-                                'OPEN_CASE_APPEAL',
-                                {
-                                  'topic': topic,
-                                  'reference': appealReference.text.trim()
-                                },
-                                'سيسجل الاعتراض للمراجعة، ولن يعيد صرف حقوق أو يثبت مسؤولية بمجرده.');
-                          },
-                    child: const Text('تسجيل اعتراض للمراجعة')),
+              if (widget.canAppeal) ...[
+                const Divider(),
+                const Text('اعتراضاتي ومراجعتها'),
+                for (final a in (data?['appeals'] as List?) ?? [])
+                  Card(
+                      child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Text(
+                              '${a['reason']}\n${a['status'] == 'OPEN' ? 'بانتظار المراجعة' : a['status'] == 'UPHELD' ? 'أُبقي القرار السابق' : 'مراجعة إضافية'}${a['decision'] != null ? '\n${a['decision']['reason']}' : ''}'))),
+                if (data != null) ...[
+                  Text(
+                      'مهلة الاعتراض العادي: ${(data!['claimPolicy']['appealSeconds'] as num) ~/ 3600} ساعة وفق السياسة المحفوظة للقضية.'),
+                  DropdownButtonFormField<String>(
+                      initialValue: topic,
+                      decoration:
+                          const InputDecoration(labelText: 'موضوع الاعتراض'),
+                      items: const [
+                        DropdownMenuItem(
+                            value: 'RESPONSIBILITY', child: Text('المسؤولية')),
+                        DropdownMenuItem(
+                            value: 'CUSTODY', child: Text('العهدة')),
+                        DropdownMenuItem(
+                            value: 'FINANCIAL', child: Text('الحقوق المالية')),
+                        DropdownMenuItem(
+                            value: 'SAFETY', child: Text('السلامة')),
+                        DropdownMenuItem(value: 'CASH', child: Text('النقد'))
+                      ],
+                      onChanged: busy
+                          ? null
+                          : (v) => setState(() => topic = v ?? topic)),
+                  TextField(
+                      controller: appealReference,
+                      maxLength: 500,
+                      decoration: const InputDecoration(
+                          labelText:
+                              'مرجع المستند أو التواصل المؤيد للاعتراض')),
+                  OutlinedButton(
+                      onPressed: busy
+                          ? null
+                          : () {
+                              if (appealReference.text.trim().length < 3) {
+                                setState(() =>
+                                    message = 'اكتب مرجعًا واضحًا للاعتراض.');
+                                return;
+                              }
+                              execute(
+                                  'OPEN_CASE_APPEAL',
+                                  {
+                                    'topic': topic,
+                                    'reference': appealReference.text.trim()
+                                  },
+                                  'سيسجل الاعتراض للمراجعة، ولن يعيد صرف حقوق أو يثبت مسؤولية بمجرده.');
+                            },
+                      child: const Text('تسجيل اعتراض للمراجعة')),
+                ],
               ],
             ])));
   }

@@ -22,9 +22,13 @@ class LegalRegistrationException implements Exception {
   String toString() => code;
 }
 
-String commercialAgreementsPath(String businessId, {bool agreementOnly = true}) {
-  final path = 'commercial-agreements?businessId=${Uri.encodeComponent(businessId)}';
-  return agreementOnly && !AppConfig.isProduction ? '$path&view=agreement' : path;
+String commercialAgreementsPath(String businessId,
+    {bool agreementOnly = true}) {
+  final path =
+      'commercial-agreements?businessId=${Uri.encodeComponent(businessId)}';
+  return agreementOnly && !AppConfig.isProduction
+      ? '$path&view=agreement'
+      : path;
 }
 
 class MerchantFinancialUnlockRequired implements Exception {
@@ -32,6 +36,12 @@ class MerchantFinancialUnlockRequired implements Exception {
 
   @override
   String toString() => 'افتح القسم المالي برمز التحقق أولًا.';
+}
+
+class DevicePairingFailure implements Exception {
+  const DevicePairingFailure(this.code, this.retryAfter);
+  final String code;
+  final Duration? retryAfter;
 }
 
 class BranchDraftFailure implements Exception {
@@ -43,10 +53,20 @@ class PersonOnboardingService {
   final http.Client client;
   PersonOnboardingService({http.Client? client})
       : client = client ?? http.Client();
-  Future<bool> startPhoneSignIn(String phone) =>
-      AppAuthService.startPhoneSignIn(phone);
+  int? _phoneChallengeRevision;
+  bool deferPhoneSessionCommit = false;
+  Future<bool> startPhoneSignIn(String phone) {
+    final response = AppAuthService.startPhoneSignIn(phone);
+    _phoneChallengeRevision = AppAuthService.personalAuthRevision;
+    return response;
+  }
+
   Future<bool> verifyPhoneCode(String code) async =>
-      (await AppAuthService.confirmPhoneCode(code)).success;
+      _phoneChallengeRevision != null &&
+      (await AppAuthService.confirmPhoneCode(code,
+              expectedRevision: _phoneChallengeRevision,
+              deferCommit: deferPhoneSessionCommit))
+          .success;
   Future<Map<String, dynamic>> call(String path,
       {Map<String, dynamic>? body, bool authenticated = true}) async {
     final uri = MerchantAuthRoutes.resolve(
@@ -60,22 +80,29 @@ class PersonOnboardingService {
     // Gateway verifies the ID token; the commercial service independently
     // validates the access token and checks the live Cognito account.
     final route = uri.pathSegments.last;
-    final requiresAccessToken =
-        const {'commercial-agreements', 'settlement-schedules', 'ownership-transfer'}
-                .contains(path.split('?').first) ||
-            (AppConfig.isProduction &&
-                const {'branch-staff', 'branch-devices'}.contains(route));
+    final requiresAccessToken = const {
+          'commercial-agreements',
+          'settlement-schedules',
+          'ownership-transfer'
+        }.contains(path.split('?').first) ||
+        (AppConfig.isProduction &&
+            const {'branch-staff', 'branch-devices'}.contains(route));
     if (authenticated && requiresAccessToken) {
       final accessToken = await TokenRefreshService.getValidUserAccessToken();
       if (accessToken == null || accessToken.isEmpty) {
         throw Exception('أعد تسجيل الدخول لعرض البيانات المالية والاتفاقيات.');
       }
       headers['Access-Token'] = accessToken;
-      if (['settlement-schedules','commercial-agreements'].contains(path.split('?').first) &&
-          !MerchantAuthRoutes.financialSessionActions.contains(body?['action'])) {
-        final branch =
-            (body?['branchId'] ?? body?['businessId'] ?? Uri.parse(path).queryParameters['branchId'] ?? Uri.parse(path).queryParameters['businessId'])
-                ?.toString();
+      if (Uri.parse(path).queryParameters['administration'] != 'true' &&
+          ['settlement-schedules', 'commercial-agreements']
+              .contains(path.split('?').first) &&
+          !MerchantAuthRoutes.financialSessionActions
+              .contains(body?['action'])) {
+        final branch = (body?['branchId'] ??
+                body?['businessId'] ??
+                Uri.parse(path).queryParameters['branchId'] ??
+                Uri.parse(path).queryParameters['businessId'])
+            ?.toString();
         final session = branch == null
             ? null
             : MerchantFinancialSessionState.instance.access(branch);
@@ -107,42 +134,90 @@ class PersonOnboardingService {
       throw const BranchDraftFailure(
           'تعذّر قراءة استجابة الخدمة. أعد المحاولة بعد قليل.');
     }
-    if (response.statusCode != 200 || (branchRequest && data['success'] == false)) {
+    if (response.statusCode != 200 ||
+        (branchRequest && data['success'] == false)) {
+      if (path.startsWith('device-pairing/v2/') ||
+          (path == 'branch-devices' &&
+              const {
+                'review_pairing_v2',
+                'approve_pairing_v2',
+                'pairing_approval_status_v2'
+              }.contains(body?['action'])) ||
+          (path == 'branch-devices' &&
+              body?['purpose'] == 'PAIRING_APPROVAL' &&
+              const {'pairing_phone_start', 'pairing_phone_confirm'}
+                  .contains(body?['action']))) {
+        final retryAfter = int.tryParse(response.headers['retry-after'] ?? '');
+        throw DevicePairingFailure(
+            data['code'] is String
+                ? data['code'] as String
+                : 'DEVICE_ACTIVATION_UNAVAILABLE',
+            retryAfter != null && retryAfter > 0
+                ? Duration(seconds: retryAfter)
+                : null);
+      }
       if (branchRequest) {
         throw BranchDraftFailure(const <String, String>{
-          'REGISTRATION_CERTIFICATE_REQUIRED': 'أرفق شهادة التسجيل المطلوبة لهذا النوع من الأنشطة ثم تابع.',
-          'ASSET_UNAVAILABLE': 'أحد المرفقات المحفوظة غير متاح. استبدله أو أزله إن كان اختياريًا، ثم أعد المحاولة.',
-          'INVALID_ASSET': 'تعذّر قراءة المرفق. اختر صورة JPEG أو PNG أخرى.',
-          'UNSUPPORTED_ASSET_FORMAT': 'صيغة المرفق غير مدعومة. اختر صورة JPEG أو PNG.',
-          'ASSET_SIZE_LIMIT': 'حجم الصورة بعد تجهيزها يتجاوز الحد المسموح (٣ ميغابايت). اختر صورة أصغر.',
-          'ASSET_ID_CONFLICT': 'تعذّر حفظ المرفق. اختر الصورة مجددًا وأعد رفعها.',
-          'ASSET_EXPIRED': 'انتهت صلاحية المرفق. أعد رفعه ثم تابع.',
-          'DRAFT_NOT_EDITABLE': 'المسودة لم تعد قابلة للتعديل. راجع حالتها في مطاعمي وأنشطتي.',
-          'DRAFT_NOT_FOUND': 'تعذّر العثور على المسودة. ارجع إلى مطاعمي وأنشطتي وحدّث القائمة.',
-          'BRANCH_DETAILS_REQUIRED': 'أكمل عنوان الفرع وموقعه وحدد ساعات عمل ليوم واحد على الأقل.',
-          'INVALID_DRAFT': 'تحقّق من اسم الفرع وطول العنوان والوصف ثم أعد المحاولة.',
-          'INVALID_PHONE': 'أدخل رقم هاتف عراقيًا صحيحًا أو اتركه فارغًا لاستخدام رقم المالك.',
-          'INVALID_HOURS': 'راجع ساعات العمل. يجب أن يكون وقت الإغلاق بعد الفتح وألّا تتداخل الفترات.',
-          'INVALID_LOCATION': 'أعد تحديد موقع الفرع على الخريطة.',
-          'INVALID_REGION': 'أعد اختيار البلد والمحافظة والقضاء والناحية.',
-          'REGION_PATH_REQUIRED': 'اختر البلد والمحافظة والقضاء والناحية.',
-          'REGION_UNAVAILABLE': 'إحدى المناطق المختارة غير متاحة. أعد تحميل المناطق واختر موقع الفرع.',
-          'REGION_NOT_FOUND': 'نقطة الموقع غير مشمولة بالخدمة. صحّح الدبوس واختر المنطقة المطابقة.',
-          'LOCATION_NOT_COVERED': 'نقطة الموقع غير مشمولة بالخدمة. صحّح موقع النشاط على الخريطة.',
-          'LOCATION_OUTSIDE_REGION': 'موقع الدبوس خارج المنطقة المختارة. صحّح الدبوس أو غيّر المنطقة.',
-          'REGISTRATION_CLOSED': 'التسجيل غير متاح لهذا النشاط أو المنطقة حاليًا. تبقى المسودة محفوظة.',
-          'BUSINESS_TYPE_UNAVAILABLE': 'نوع النشاط غير متاح. اختر نوعًا آخر من القائمة.',
-          'CONFIG_UNAVAILABLE': 'تعذّر تحميل متطلبات التسجيل. أعد المحاولة بعد قليل.',
-          'CONFIG_VERSION_UNAVAILABLE': 'حدّث المسودة لمراجعة أحدث متطلبات التسجيل.',
-          'PARTNERSHIP_AGREEMENT_REQUIRED': 'حدّث المسودة وافتح اتفاقية الشراكة للموافقة قبل التقديم.',
-          'VERSION_OR_STATE_CONFLICT': 'تغيّرت حالة المسودة أو بياناتها. افتحها مجددًا من مطاعمي وأنشطتي.',
-          'ACCOUNT_CLOSING': 'الحساب قيد الحذف. راجع حالة الطلب في إدارة حسابك.',
-          'PROFILE_REQUIRED': 'أكمل بياناتك الشخصية في حساب المالك ثم تابع.',
-          'ORGANIZATION_UNAVAILABLE': 'العلامة التجارية المختارة غير متاحة لهذا الحساب. حدّث قائمة الفروع.',
-          'UNAUTHORIZED': 'انتهت جلسة المالك. سجّل الدخول مجددًا ثم افتح المسودة.',
-        }[data['code']] ?? (response.statusCode == 401
-            ? 'انتهت جلسة المالك. سجّل الدخول مجددًا ثم افتح المسودة.'
-            : 'تعذّر إكمال العملية من خدمة تسجيل الفروع. أعد المحاولة بعد قليل.'));
+              'REGISTRATION_CERTIFICATE_REQUIRED':
+                  'أرفق شهادة التسجيل المطلوبة لهذا النوع من الأنشطة ثم تابع.',
+              'ASSET_UNAVAILABLE':
+                  'أحد المرفقات المحفوظة غير متاح. استبدله أو أزله إن كان اختياريًا، ثم أعد المحاولة.',
+              'INVALID_ASSET':
+                  'تعذّر قراءة المرفق. اختر صورة JPEG أو PNG أخرى.',
+              'UNSUPPORTED_ASSET_FORMAT':
+                  'صيغة المرفق غير مدعومة. اختر صورة JPEG أو PNG.',
+              'ASSET_SIZE_LIMIT':
+                  'حجم الصورة بعد تجهيزها يتجاوز الحد المسموح (٣ ميغابايت). اختر صورة أصغر.',
+              'ASSET_ID_CONFLICT':
+                  'تعذّر حفظ المرفق. اختر الصورة مجددًا وأعد رفعها.',
+              'ASSET_EXPIRED': 'انتهت صلاحية المرفق. أعد رفعه ثم تابع.',
+              'DRAFT_NOT_EDITABLE':
+                  'المسودة لم تعد قابلة للتعديل. راجع حالتها في مطاعمي وأنشطتي.',
+              'DRAFT_NOT_FOUND':
+                  'تعذّر العثور على المسودة. ارجع إلى مطاعمي وأنشطتي وحدّث القائمة.',
+              'BRANCH_DETAILS_REQUIRED':
+                  'أكمل عنوان الفرع وموقعه وحدد ساعات عمل ليوم واحد على الأقل.',
+              'INVALID_DRAFT':
+                  'تحقّق من اسم الفرع وطول العنوان والوصف ثم أعد المحاولة.',
+              'INVALID_PHONE':
+                  'أدخل رقم هاتف عراقيًا صحيحًا أو اتركه فارغًا لاستخدام رقم المالك.',
+              'INVALID_HOURS':
+                  'راجع ساعات العمل. يجب أن يكون وقت الإغلاق بعد الفتح وألّا تتداخل الفترات.',
+              'INVALID_LOCATION': 'أعد تحديد موقع الفرع على الخريطة.',
+              'INVALID_REGION': 'أعد اختيار البلد والمحافظة والقضاء والناحية.',
+              'REGION_PATH_REQUIRED': 'اختر البلد والمحافظة والقضاء والناحية.',
+              'REGION_UNAVAILABLE':
+                  'إحدى المناطق المختارة غير متاحة. أعد تحميل المناطق واختر موقع الفرع.',
+              'REGION_NOT_FOUND':
+                  'نقطة الموقع غير مشمولة بالخدمة. صحّح الدبوس واختر المنطقة المطابقة.',
+              'LOCATION_NOT_COVERED':
+                  'نقطة الموقع غير مشمولة بالخدمة. صحّح موقع النشاط على الخريطة.',
+              'LOCATION_OUTSIDE_REGION':
+                  'موقع الدبوس خارج المنطقة المختارة. صحّح الدبوس أو غيّر المنطقة.',
+              'REGISTRATION_CLOSED':
+                  'التسجيل غير متاح لهذا النشاط أو المنطقة حاليًا. تبقى المسودة محفوظة.',
+              'BUSINESS_TYPE_UNAVAILABLE':
+                  'نوع النشاط غير متاح. اختر نوعًا آخر من القائمة.',
+              'CONFIG_UNAVAILABLE':
+                  'تعذّر تحميل متطلبات التسجيل. أعد المحاولة بعد قليل.',
+              'CONFIG_VERSION_UNAVAILABLE':
+                  'حدّث المسودة لمراجعة أحدث متطلبات التسجيل.',
+              'PARTNERSHIP_AGREEMENT_REQUIRED':
+                  'حدّث المسودة وافتح اتفاقية الشراكة للموافقة قبل التقديم.',
+              'VERSION_OR_STATE_CONFLICT':
+                  'تغيّرت حالة المسودة أو بياناتها. افتحها مجددًا من مطاعمي وأنشطتي.',
+              'ACCOUNT_CLOSING':
+                  'الحساب قيد الحذف. راجع حالة الطلب في إدارة حسابك.',
+              'PROFILE_REQUIRED':
+                  'أكمل بياناتك الشخصية في حساب المالك ثم تابع.',
+              'ORGANIZATION_UNAVAILABLE':
+                  'العلامة التجارية المختارة غير متاحة لهذا الحساب. حدّث قائمة الفروع.',
+              'UNAUTHORIZED':
+                  'انتهت جلسة المالك. سجّل الدخول مجددًا ثم افتح المسودة.',
+            }[data['code']] ??
+            (response.statusCode == 401
+                ? 'انتهت جلسة المالك. سجّل الدخول مجددًا ثم افتح المسودة.'
+                : 'تعذّر إكمال العملية من خدمة تسجيل الفروع. أعد المحاولة بعد قليل.'));
       }
       final receptionData = body?['data'];
       if (route == 'branch-setup' &&
@@ -171,38 +246,89 @@ class PersonOnboardingService {
       ].contains(data['code'])) {
         throw LegalRegistrationException(data['code']);
       }
+      if (path == 'branch-devices' &&
+          const {
+            'read_print_policy',
+            'save_print_policy',
+            'set_print_mode',
+            'read_print_reconciliation',
+            'resolve_print_job_for_rollback'
+          }.contains(body?['action'])) {
+        throw Exception(const {
+              'VERSION_OR_STATE_CONFLICT':
+                  'تغيّرت إعدادات الفرع. حدّث القائمة ثم حاول مجددًا.',
+              'DEVICE_UNAVAILABLE':
+                  'الجهاز المحدد لم يعد معتمدًا. حدّث القائمة واختر جهازًا آخر.',
+              'INVALID_PRINT_POLICY':
+                  'راجع الجهاز الرئيسي وأنواع الوصولات وعدد النسخ.',
+              'PRINT_TARGET_NOT_CONFIGURED':
+                  'حدّث قائمة الطابعات واختر طابعة متاحة على الجهاز الرئيسي.',
+              'PRINT_LEGACY_CUTOVER_UNCONFIRMED':
+                  'أكّد تعطيل الطباعة التلقائية في كل النسخ القديمة أولًا.',
+              'PRINT_PAUSE_REQUIRED': 'أوقف الطباعة المركزية مؤقتًا أولًا.',
+              'PRINT_RECONCILIATION_REQUIRED':
+                  'راجع مهام الطباعة المعلّقة وغير المؤكدة قبل الاستعادة.',
+              'PRINT_JOB_IN_PROGRESS':
+                  'ما زالت المهمة قيد الإرسال. انتظر ثم حدّث القائمة.',
+              'PERMISSION_REQUIRED': 'حسابك غير مخوّل بإدارة سياسة الطباعة.',
+              'OWNERSHIP_TRANSFER_PENDING':
+                  'تغيير سياسة الطباعة متوقف أثناء نقل ملكية الفرع.',
+            }[data['code']] ??
+            'تعذّر تحميل أو حفظ سياسة الطباعة. حاول مجددًا.');
+      }
       throw Exception(<String, String>{
             'BUSINESS_UNAVAILABLE': 'تعذر فتح اتفاقية الفرع من هذا الحساب.',
-            'COMMERCIAL_PERIOD_EXPIRED': 'انتهت مدة هذه النسخة. اطلب تحديث الاتفاقية.',
-            'VERSION_OR_STATE_CONFLICT': 'تغيّرت نسخة الاتفاقية. حدّث القائمة وحاول مجددًا.',
-            'RECENT_VERIFICATION_REQUIRED': 'أعد تسجيل الدخول بالهاتف ثم حاول مجددًا خلال خمس دقائق.',
-            'TRANSFER_STATE_CHANGED': 'تغيّرت حالة طلب النقل. حدّث التفاصيل وحاول مجددًا.',
-            'ACCOUNT_CLOSING': 'حسابك قيد الإغلاق. راجع حالة طلب الحذف من إدارة حسابك.',
-            'PARTNERSHIP_AGREEMENT_REQUIRED': 'حدّث الدعوة وراجع نسخة الاتفاقية المتاحة قبل قبولها.',
-            'TRANSFER_NOT_FOUND': 'لم يُعثر على طلب نقل مرتبط بحسابك بهذا المرجع.',
-            'INVALID_TRANSFER_RECIPIENT': 'تحقق من رقم هاتف المالك الجديد المسجّل في تطبيق وز للتاجر.',
-            'TRANSFER_RECIPIENT_CHANGED': 'تغيّر الحساب المرتبط بالرقم. راجع اسم المالك الجديد ثم أعد المحاولة.',
-            'TRANSFER_ALREADY_PENDING': 'يوجد طلب نقل ملكية مفتوح لهذه المؤسسة.',
-            'TRANSFER_ORGANIZATION_UNAVAILABLE': 'تعذر العثور على المؤسسة المرتبطة بهذا الفرع.',
+            'COMMERCIAL_PERIOD_EXPIRED':
+                'انتهت مدة هذه النسخة. اطلب تحديث الاتفاقية.',
+            'VERSION_OR_STATE_CONFLICT':
+                'تغيّرت نسخة الاتفاقية. حدّث القائمة وحاول مجددًا.',
+            'RECENT_VERIFICATION_REQUIRED':
+                'أعد تسجيل الدخول بالهاتف ثم حاول مجددًا خلال خمس دقائق.',
+            'TRANSFER_STATE_CHANGED':
+                'تغيّرت حالة طلب النقل. حدّث التفاصيل وحاول مجددًا.',
+            'ACCOUNT_CLOSING':
+                'حسابك قيد الإغلاق. راجع حالة طلب الحذف من إدارة حسابك.',
+            'PARTNERSHIP_AGREEMENT_REQUIRED':
+                'حدّث الدعوة وراجع نسخة الاتفاقية المتاحة قبل قبولها.',
+            'TRANSFER_NOT_FOUND':
+                'لم يُعثر على طلب نقل مرتبط بحسابك بهذا المرجع.',
+            'INVALID_TRANSFER_RECIPIENT':
+                'تحقق من رقم هاتف المالك الجديد المسجّل في تطبيق وز للتاجر.',
+            'TRANSFER_RECIPIENT_CHANGED':
+                'تغيّر الحساب المرتبط بالرقم. راجع اسم المالك الجديد ثم أعد المحاولة.',
+            'TRANSFER_ALREADY_PENDING':
+                'يوجد طلب نقل ملكية مفتوح لهذه المؤسسة.',
+            'TRANSFER_ORGANIZATION_UNAVAILABLE':
+                'تعذر العثور على المؤسسة المرتبطة بهذا الفرع.',
             'TRANSFER_SCOPE_CHANGED': 'تغير نطاق الفروع. حدّث بيانات الطلب.',
             'TRANSFER_DESTINATION_RATE_LIMIT': 'انتظر دقيقة قبل طلب رمز جديد.',
-            'TRANSFER_DESTINATION_CODE_INVALID': 'الرمز غير صحيح أو انتهت صلاحيته.',
-            'TRANSFER_RECIPIENT_PROFILE_REQUIRED': 'تأكد من أن هاتفك الموثّق يطابق رقم هاتف ملفك الشخصي.',
+            'TRANSFER_DESTINATION_CODE_INVALID':
+                'الرمز غير صحيح أو انتهت صلاحيته.',
+            'TRANSFER_RECIPIENT_PROFILE_REQUIRED':
+                'تأكد من أن هاتفك الموثّق يطابق رقم هاتف ملفك الشخصي.',
             'OWNERSHIP_TRANSFER_UNAVAILABLE': 'نقل الملكية غير متاح حاليًا.',
-            'KITCHEN_NOT_ENABLED': 'خدمة شاشات المطبخ لم تُفعّل لهذا الإصدار بعد.',
-            'KITCHEN_PAIRING_EXPIRED': 'انتهت صلاحية رمز الشاشة أو استُخدم. أنشئ رمزًا جديدًا من التلفزيون.',
-            'KITCHEN_STATE_CHANGED': 'تغيرت إعدادات الشاشة. حدّث القائمة قبل إعادة المحاولة.',
+            'KITCHEN_NOT_ENABLED':
+                'خدمة شاشات المطبخ لم تُفعّل لهذا الإصدار بعد.',
+            'KITCHEN_PAIRING_EXPIRED':
+                'انتهت صلاحية رمز الشاشة أو استُخدم. أنشئ رمزًا جديدًا من التلفزيون.',
+            'KITCHEN_STATE_CHANGED':
+                'تغيرت إعدادات الشاشة. حدّث القائمة قبل إعادة المحاولة.',
             'KITCHEN_RATE_LIMIT': 'محاولات كثيرة. انتظر قليلًا ثم حاول مجددًا.',
-            'INVALID_KITCHEN_CONFIGURATION': 'اكتب اسم الشاشة واختر نمط استخدامها.',
-            'RECENT_SIGN_IN_REQUIRED': 'لربط شاشة جديدة، أعد التحقق من دخول حساب المالك ثم حاول خلال خمس دقائق.',
-            'MENU_CHANGED': 'تغيّرت بيانات الفرع أو المسودة. حدّث الصفحة قبل إعادة المحاولة.',
+            'INVALID_KITCHEN_CONFIGURATION':
+                'اكتب اسم الشاشة واختر نمط استخدامها.',
+            'RECENT_SIGN_IN_REQUIRED':
+                'لربط شاشة جديدة، أعد التحقق من دخول حساب المالك ثم حاول خلال خمس دقائق.',
+            'MENU_CHANGED':
+                'تغيّرت بيانات الفرع أو المسودة. حدّث الصفحة قبل إعادة المحاولة.',
             'BRANCH_UNAVAILABLE': 'تعذر فتح تجهيز الفرع من هذا الحساب.',
-            'MENU_CATEGORY_UNAVAILABLE': 'هذه الفئة غير متاحة. حدّث القائمة واختر فئة أخرى.',
-            'WORKING_HOURS_REQUIRED': 'حدد فترة صحيحة في يوم عمل واحد على الأقل.',
-            'MENU_TOO_LARGE': 'وصلت قائمة الفرع إلى الحد الأقصى للفئات أو الأصناف.',
+            'MENU_CATEGORY_UNAVAILABLE':
+                'هذه الفئة غير متاحة. حدّث القائمة واختر فئة أخرى.',
+            'WORKING_HOURS_REQUIRED':
+                'حدد فترة صحيحة في يوم عمل واحد على الأقل.',
+            'MENU_TOO_LARGE':
+                'وصلت قائمة الفرع إلى الحد الأقصى للفئات أو الأصناف.',
             'INVALID_MENU_FIELDS': 'تحقق من اسم الصنف والفئة والسعر والكمية.',
             'OWNER_REQUIRED': 'ربط شاشات المطبخ متاح لمالك الفرع فقط.',
-
             'PAYOUT_FINANCIAL_INVALID_CODE': 'رمز التحقق غير صحيح.',
             'PAYOUT_FINANCIAL_VERIFICATION_UNAVAILABLE':
                 'خدمة رمز التحقق المالي غير متاحة مؤقتًا. حاول بعد قليل.',
@@ -262,7 +388,12 @@ class PersonOnboardingService {
                 'اختر يومي بداية ونهاية صحيحين لفترة السجل.',
             'INVALID_ACTIVITY_REFERENCE':
                 'أدخل معرف المنتج أو الفرع كاملًا دون مسافات.',
-            'INVALID_PAIRING_CODE': 'رمز الربط غير صحيح. تحقق منه مع المالك.',
+            'INVALID_PAIRING_CODE':
+                'رمز الربط غير صالح أو انتهت صلاحيته. تحقق منه مع المالك.',
+            'PAIRING_RATE_LIMIT':
+                'محاولات كثيرة. انتظر خمس دقائق قبل المحاولة مجددًا.',
+            'DEVICE_ACTIVATION_UNAVAILABLE':
+                'تفعيل جهاز التشغيل غير متاح الآن. حاول مجددًا لاحقًا.',
             'PAIRING_EXPIRED':
                 'انتهى رمز الربط أو استُخدم. اطلب رمزًا جديدًا من المالك.',
             'INVALID_DEVICE_NAME':
@@ -270,6 +401,8 @@ class PersonOnboardingService {
             'DEVICE_REVOKED': 'الجهاز غير معتمد أو انتهت صلاحيته.',
             'DEVICE_SCOPE_REQUIRED': 'هذا الجهاز مرتبط بفرع آخر.',
             'MEMBERSHIP_REQUIRED': 'تحتاج عضوية فعالة في هذا الفرع.',
+            'STORE_PERMISSION_REQUIRED':
+                'حسابك غير مخوّل للعمل على جهاز الفرع. افتح مهامك من وضع الإدارة.',
             'INVALID_PIN': 'أدخل PIN من ستة أرقام.',
             'ROLE_ORDER_BUNDLE_REQUIRED':
                 'حزمة تشغيل الطلبات غير مكتملة في هذا النوع. تطلب من المنصة تجهيز القبول والرفض وتحديث الحالات معًا.',
@@ -292,7 +425,7 @@ class PersonOnboardingService {
             'SELF_MEMBERSHIP_FORBIDDEN':
                 'لا يمكن إنشاء أو تعديل عضوية للمالك بهذا المسار.',
             'INVITATION_ALREADY_PENDING':
-                'توجد دعوة معلقة لهذا الرقم في الفرع. ألغها أو انتظر انتهاءها.',
+                'يوجد تعيين معلق لهذا الرقم في الفرع. يمكنك تعديله من قائمة التعيينات.',
             'INVITATION_UNAVAILABLE': 'الدعوة غير متاحة لهويتك أو لهذا الفرع.',
             'INVITATION_EXPIRED_OR_CHANGED':
                 'انتهت الدعوة أو تغيرت حالتها. حدّث القائمة.',
@@ -354,7 +487,8 @@ class PersonOnboardingService {
                 'تحقق من ساعات العمل: وقت الإغلاق بعد الفتح والفترات لا تتداخل.',
             'REGISTRATION_CLOSED':
                 'التسجيل غير متاح لهذا النوع أو المنطقة حاليًا. تبقى المسودة محفوظة.',
-            'ADDRESS_SEARCH_UNAVAILABLE': 'تعذّر تحميل نتائج البحث. أعد المحاولة.',
+            'ADDRESS_SEARCH_UNAVAILABLE':
+                'تعذّر تحميل نتائج البحث. أعد المحاولة.',
             'INVALID_ADDRESS_SEARCH': 'تحقّق من اسم العنوان ثم أعد البحث.',
             'PLACE_NOT_FOUND': 'لم أجد هذا العنوان. اختر نتيجة أخرى.',
             'ASSET_UNAVAILABLE': 'المرفق غير متاح. أعد رفعه ثم حاول مجددًا.',

@@ -1,5 +1,5 @@
 'use strict';
-const {SignUpCommand,AdminGetUserCommand}=require('@aws-sdk/client-cognito-identity-provider');
+const {SignUpCommand}=require('@aws-sdk/client-cognito-identity-provider');
 const {GetCommand,QueryCommand,TransactWriteCommand}=require('@aws-sdk/lib-dynamodb');
 const {randomBytes,randomUUID}=require('node:crypto');
 const legal=require('./customer-legal-contract-344');
@@ -25,16 +25,13 @@ async function route({db,cognito,authenticate},event){
  if(method==='POST'&&path==='/auth/person-registration'){
   if(input.action==='entry_roles'){
    if(Object.keys(input).some(k=>!['action','phoneNumber'].includes(k)))throw fail('UNKNOWN_FIELD');
-   const number=phone(input.phoneNumber);
-   let user;
-   try{user=await cognito.send(new AdminGetUserCommand({UserPoolId:'us-east-1_gtCR3ndzT',Username:number}));}
-   catch(e){if(e.name!=='UserNotFoundException')throw e;}
-   return {roles:await readRole()(number,user)};
+   phone(input.phoneNumber);
+   return {nextStep:'PHONE_OTP'};
   }
   if(input.legalAccepted!==true||!input.legalAcceptance)throw fail('LEGAL_ACCEPTANCE_REQUIRED',409);
   await legal.consent(db,GetCommand,process.env.LEGAL_SETTINGS_TABLE,input.legalAcceptance,'MERCHANT');
   const p=registration(input),attributes=[{Name:'phone_number',Value:p.phoneNumber},{Name:'given_name',Value:p.firstName},{Name:'family_name',Value:p.lastName},{Name:'name',Value:p.firstName+' '+p.lastName}];if(p.email)attributes.push({Name:'email',Value:p.email});
-  try{await cognito.send(new SignUpCommand({ClientId:process.env.COGNITO_CLIENT_ID,Username:p.phoneNumber,Password:randomBytes(24).toString('base64')+'aA1!',UserAttributes:attributes}));}catch(e){if(e.name==='UsernameExistsException')throw fail('PHONE_ALREADY_REGISTERED',409);throw e;}
+  try{await cognito.send(new SignUpCommand({ClientId:process.env.COGNITO_CLIENT_ID,Username:p.phoneNumber,Password:randomBytes(24).toString('base64')+'aA1!',UserAttributes:attributes}));}catch(e){if(e.name!=='UsernameExistsException')throw e;}
   return {success:true,nextStep:'PHONE_OTP'};
  }
  const identity=await authenticate(event),sub=identity.claims.sub;
@@ -50,9 +47,11 @@ async function route({db,cognito,authenticate},event){
  if(path==='/auth/ownership-transfer')return require('./ownership-transfer-route').route({db,cognito,identity},event,input);
  if(path==='/auth/business-changes')return require('./business_changes').route({db,sub},event,input);
  if(path==='/auth/branch-assets')return require('./onboarding_assets').route({db,sub},event,input);
+ if(method==='GET'&&path==='/auth/branch-drafts'&&event.queryStringParameters?.view==='location-search')return require('./merchant_address_search').search(event.queryStringParameters);
  if(path.startsWith('/auth/branch-drafts'))return require('./onboarding_drafts').route({db,sub,phone},event,input);
  const current=(await db.send(new GetCommand({TableName:TABLE,Key:key,ConsistentRead:true}))).Item;
  if(method==='GET'&&path==='/auth/person-profile'&&event.queryStringParameters?.view==='entry_roles'){
+  if(Object.keys(event.queryStringParameters).some(k=>k!=='view'))throw fail('UNKNOWN_FIELD');
   return {roles:await readRole()(phone(roles.attributes(identity.user).phone_number),identity.user)};
  }
  if(method==='GET'&&path==='/auth/person-profile'){const c=(await db.send(new GetCommand({TableName:TABLE,Key:{pk:key.pk,sk:'CONTACT_CHANGE'},ConsistentRead:true}))).Item;return {profile:current||null,challenge:c&&!['DONE','FAILED'].includes(c.stage)?{requestId:c.requestId,scope:c.scope,businessId:c.businessId,stage:c.stage,expiresAt:c.expiresAt,maskedPhone:c.target.replace(/\d(?=\d{4})/g,'*')}:null};}

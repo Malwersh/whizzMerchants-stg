@@ -9,6 +9,7 @@ import '../models/notification.dart';
 import '../models/order.dart';
 import 'secure_token_storage.dart';
 import 'order_service.dart';
+import 'merchant_order_notice_target.dart';
 
 /// Device inbox, scoped to both the signed-in account and restaurant.
 class MerchantNotificationInbox extends ChangeNotifier {
@@ -106,6 +107,12 @@ class MerchantNotificationInbox extends ChangeNotifier {
 
   static Future<void> recordPush(Map<String, dynamic> data,
       {String? title, String? body, String? messageId}) async {
+    if (data['audience'] == 'branch_device') return;
+    final target = MerchantOrderNoticeTarget.parse(data);
+    if (target != null && target.ownerSubject == null &&
+        await SecureTokenStorage.branchDeviceStorage.read(key: SecureTokenStorage.pairedBranchDeviceKey) != null) {
+      return;
+    }
     final business = (data['businessId'] ?? data['branchId'])?.toString();
     if (business != null && business.isNotEmpty) _changes.add(business);
     final subject = await _currentSubject();

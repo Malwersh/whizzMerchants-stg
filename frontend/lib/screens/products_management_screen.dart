@@ -1,3 +1,5 @@
+import '../services/branch_employee_access.dart';
+import 'package:uuid/uuid.dart';
 import '../utils/product_numbers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,7 +22,10 @@ import '../services/product_service.dart';
 class ProductsManagementScreen extends ConsumerStatefulWidget {
   final Business business;
 
-  const ProductsManagementScreen({super.key, required this.business});
+  final BranchEmployeeAccess? employeeAccess;
+
+  const ProductsManagementScreen(
+      {super.key, required this.business, this.employeeAccess});
 
   @override
   ConsumerState<ProductsManagementScreen> createState() =>
@@ -36,9 +41,50 @@ class _ProductsManagementScreenState
   Map<String, dynamic>? _activeMenu;
   List<Map<String, dynamic>> _menuVersions = [];
 
+  BranchEmployeeAccess? get access => widget.employeeAccess;
+  bool get canOpenEditor =>
+      access == null || (!access!.storeOnly && access!.canEditProduct);
+  List<Product> _employeeProducts = [];
+  String? _employeeError;
+  bool _employeeLoading = true;
+  final _availabilityRequests = <String, String>{};
+
+  Future<void> _loadEmployeeProducts() async {
+    final employee = access!;
+    setState(() {
+      _employeeLoading = true;
+      _employeeError = null;
+    });
+    try {
+      final result = await employee.menuRequest('products');
+      if (!mounted) return;
+      final products = (result['products'] as List? ?? []).map((value) {
+        final data = Map<String, dynamic>.from(value);
+        return Product.fromJson({
+          ...data,
+          'id': data['productId'] ?? data['id'],
+          'businessId': employee.businessId
+        });
+      }).toList();
+      setState(() => _employeeProducts = products);
+    } catch (error) {
+      if (mounted)
+        setState(() {
+          _employeeProducts = [];
+          _employeeError = error.toString();
+        });
+    } finally {
+      if (mounted) setState(() => _employeeLoading = false);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    if (access != null) {
+      _loadEmployeeProducts();
+      return;
+    }
     ProductService.publicationChanges.addListener(_loadPublicationState);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -69,7 +115,9 @@ class _ProductsManagementScreenState
           ],
         ),
       ),
-      bottomNavigationBar: _buildAddProductBar(),
+      bottomNavigationBar: access == null || access!.canCreateProduct
+          ? _buildAddProductBar()
+          : null,
     );
   }
 
@@ -326,18 +374,31 @@ class _ProductsManagementScreenState
               enableHapticFeedback: true,
             ),
           ),
-          const SizedBox(width: 8),
-          FilledButton.tonalIcon(
-            onPressed: _showManagementTools,
-            icon: const Icon(Icons.tune_rounded),
-            label: const Text('إدارة القائمة'),
-          ),
+          if (access == null) ...[
+            const SizedBox(width: 8),
+            FilledButton.tonalIcon(
+              onPressed: _showManagementTools,
+              icon: const Icon(Icons.tune_rounded),
+              label: const Text('إدارة القائمة'),
+            ),
+          ],
         ],
       ),
     );
   }
 
   Widget _buildProductContent() {
+    if (access != null) {
+      if (_employeeLoading) return _buildLoadingState();
+      if (_employeeError != null)
+        return Center(
+          child: TextButton.icon(
+              onPressed: _loadEmployeeProducts,
+              icon: const Icon(Icons.refresh),
+              label: Text(_employeeError!)),
+        );
+      return _filteredProductContent(_employeeProducts);
+    }
     return Consumer(
       builder: (context, ref, child) {
         final productState = ref.watch(productProviderRiverpod);
@@ -350,18 +411,18 @@ class _ProductsManagementScreenState
           return _buildErrorState(productState.error!);
         }
 
-        final filteredProducts = productState.products.where((product) {
-          return product.name.toLowerCase().contains(_searchQuery) ||
-              product.description.toLowerCase().contains(_searchQuery);
-        }).toList();
-
-        if (filteredProducts.isEmpty) {
-          return _buildEmptyState();
-        }
-
-        return _buildProductList(filteredProducts);
+        return _filteredProductContent(productState.products);
       },
     );
+  }
+
+  Widget _filteredProductContent(List<Product> products) {
+    final filtered = products
+        .where((product) =>
+            product.name.toLowerCase().contains(_searchQuery) ||
+            product.description.toLowerCase().contains(_searchQuery))
+        .toList();
+    return filtered.isEmpty ? _buildEmptyState() : _buildProductList(filtered);
   }
 
   Widget _buildLoadingState() {
@@ -547,7 +608,205 @@ class _ProductsManagementScreenState
     );
   }
 
-  Widget _buildModernProductCard(Product product) {
+  Widget _buildModernProductCard(Product product) => BranchProductCard(
+        product: product,
+        onEdit: canOpenEditor ? () => _openProductEditor(product) : null,
+        actions:
+            access == null || access!.canEditProduct || access!.canDeleteProduct
+                ? IconButton(
+                    tooltip: 'خيارات المنتج',
+                    onPressed: () => _showProductActions(product),
+                    icon: const Icon(Icons.more_vert_rounded,
+                        color: WhizzColors.secondary),
+                  )
+                : null,
+      );
+
+  Future<void> _showProductActions(Product product) async {
+    final loc = AppLocalizations.of(context)!;
+    final branch = widget.business.id;
+    final selected = await showProductSheet<String>(
+      context,
+      title: product.name,
+      builder: (context) => Column(children: [
+        if (canOpenEditor)
+          _tool(context, 'edit', Icons.edit_outlined, loc.edit),
+        if (access == null || access!.canEditProductAvailability)
+          _tool(
+              context,
+              'availability',
+              product.isAvailable
+                  ? Icons.visibility_off_outlined
+                  : Icons.visibility_outlined,
+              product.isAvailable ? loc.makeUnavailable : loc.makeAvailable),
+        if (access == null || access!.canDeleteProduct)
+          _tool(context, 'delete', Icons.delete_outline, loc.delete,
+              destructive: true),
+      ]),
+    );
+    if (!mounted || widget.business.id != branch) return;
+    switch (selected) {
+      case 'edit':
+        _openProductEditor(product);
+      case 'delete':
+        await _showDeleteConfirmation(product);
+      case 'availability':
+        if (access != null) {
+          final key = '${product.id}:${!product.isAvailable}';
+          final requestId =
+              _availabilityRequests.putIfAbsent(key, () => const Uuid().v4());
+          await _mutateEmployeeProduct(product,
+              {'isAvailable': !product.isAvailable, 'requestId': requestId});
+          return;
+        }
+        final success = await ref
+            .read(productProviderRiverpod.notifier)
+            .updateProduct(product.copyWith(isAvailable: !product.isAvailable));
+        if (!success && mounted && widget.business.id == branch) {
+          showAdaptiveSnackBar(
+            context: context,
+            message: ref.read(productProviderRiverpod).error?.message ??
+                loc.unknownError,
+            type: AdaptiveSnackBarType.error,
+          );
+        }
+    }
+  }
+
+  Widget _buildAddProductBar() {
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: WhizzColors.white,
+        border: Border(top: BorderSide(color: Color(0xFFE1E7EF))),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+          child: Align(
+            alignment: AlignmentDirectional.centerEnd,
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 360),
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(50),
+                  backgroundColor: WhizzColors.primary,
+                  foregroundColor: WhizzColors.secondary,
+                  textStyle: TypographySystem.titleSmall
+                      .copyWith(fontWeight: FontWeight.w700),
+                ),
+                onPressed: () => _openProductEditor(),
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('إضافة منتج'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openProductEditor([Product? product]) async {
+    final employee = access;
+    final saved = await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => product == null && employee == null
+          ? AddProductScreen(businessId: widget.business.id)
+          : ProductFormScreen(
+              product: product,
+              businessId: widget.business.id,
+              employeeAccess: employee),
+    ));
+    if (mounted && saved == true && employee != null)
+      await _loadEmployeeProducts();
+  }
+
+  Future<void> _mutateEmployeeProduct(
+      Product product, Map<String, dynamic> changes,
+      {String? method}) async {
+    try {
+      final result = await access!
+          .menuRequest('products/${product.id}', body: changes, method: method);
+      if (!mounted) return;
+      _availabilityRequests.clear();
+      showAdaptiveSnackBar(
+        context: context,
+        message: result['publication']?['status'] == 'pending'
+            ? 'حُفظ التعديل، والنشر للزبائن قيد الانتظار.'
+            : 'تم تحديث قائمة الفرع.',
+        type: AdaptiveSnackBarType.success,
+      );
+      await _loadEmployeeProducts();
+    } catch (error) {
+      if (mounted)
+        showAdaptiveSnackBar(
+            context: context,
+            message: error.toString(),
+            type: AdaptiveSnackBarType.error);
+    }
+  }
+
+  Future<void> _showDeleteConfirmation(Product product) async {
+    final loc = AppLocalizations.of(context)!;
+    final branch = widget.business.id;
+    final confirmed = await showProductSheet<bool>(
+      context,
+      title: loc.deleteProduct,
+      builder: (context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(loc.areYouSureYouWantToDeleteProduct(product.name)),
+          const SizedBox(height: 12),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: WhizzColors.error,
+              foregroundColor: WhizzColors.white,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(loc.delete),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(loc.cancel),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || widget.business.id != branch) return;
+    if (access != null) {
+      await _mutateEmployeeProduct(product, {}, method: 'DELETE');
+      return;
+    }
+    final success = await ref
+        .read(productProviderRiverpod.notifier)
+        .deleteProduct(product.id);
+    if (!mounted || widget.business.id != branch) return;
+    final error =
+        ref.read(productProviderRiverpod).error?.message ?? loc.unknownError;
+    showAdaptiveSnackBar(
+      context: context,
+      message: success
+          ? loc.productDeletedSuccessfully
+          : loc.failedToDeleteProduct(error),
+      type: success ? AdaptiveSnackBarType.success : AdaptiveSnackBarType.error,
+    );
+  }
+}
+
+class BranchProductCard extends StatelessWidget {
+  final Product product;
+  final VoidCallback? onEdit;
+  final Widget? actions;
+
+  const BranchProductCard({
+    super.key,
+    required this.product,
+    this.onEdit,
+    this.actions,
+  });
+
+  @override
+  Widget build(BuildContext context) {
     final loc = AppLocalizations.of(context)!;
     final imageUrl = product.images.firstOrNull ?? product.imageUrl;
     final statusColor =
@@ -573,7 +832,7 @@ class _ProductsManagementScreenState
         side: const BorderSide(color: Color(0xFFE1E7EF)),
       ),
       child: InkWell(
-        onTap: () => _openProductEditor(context, product),
+        onTap: onEdit,
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Row(
@@ -653,143 +912,11 @@ class _ProductsManagementScreenState
                   ],
                 ),
               ),
-              IconButton(
-                tooltip: 'خيارات المنتج',
-                onPressed: () => _showProductActions(product),
-                icon: const Icon(Icons.more_vert_rounded,
-                    color: WhizzColors.secondary),
-              ),
+              if (actions != null) actions!,
             ],
           ),
         ),
       ),
-    );
-  }
-
-  Future<void> _showProductActions(Product product) async {
-    final loc = AppLocalizations.of(context)!;
-    final branch = widget.business.id;
-    final selected = await showProductSheet<String>(
-      context,
-      title: product.name,
-      builder: (context) => Column(children: [
-        _tool(context, 'edit', Icons.edit_outlined, loc.edit),
-        _tool(
-            context,
-            'availability',
-            product.isAvailable
-                ? Icons.visibility_off_outlined
-                : Icons.visibility_outlined,
-            product.isAvailable ? loc.makeUnavailable : loc.makeAvailable),
-        _tool(context, 'delete', Icons.delete_outline, loc.delete,
-            destructive: true),
-      ]),
-    );
-    if (!mounted || widget.business.id != branch) return;
-    switch (selected) {
-      case 'edit':
-        _openProductEditor(context, product);
-      case 'delete':
-        await _showDeleteConfirmation(product);
-      case 'availability':
-        final success = await ref
-            .read(productProviderRiverpod.notifier)
-            .updateProduct(product.copyWith(isAvailable: !product.isAvailable));
-        if (!success && mounted && widget.business.id == branch) {
-          showAdaptiveSnackBar(
-            context: context,
-            message: ref.read(productProviderRiverpod).error?.message ??
-                loc.unknownError,
-            type: AdaptiveSnackBarType.error,
-          );
-        }
-    }
-  }
-
-  Widget _buildAddProductBar() {
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        color: WhizzColors.white,
-        border: Border(top: BorderSide(color: Color(0xFFE1E7EF))),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-          child: Align(
-            alignment: AlignmentDirectional.centerEnd,
-            heightFactor: 1,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 360),
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(50),
-                  backgroundColor: WhizzColors.primary,
-                  foregroundColor: WhizzColors.secondary,
-                  textStyle: TypographySystem.titleSmall
-                      .copyWith(fontWeight: FontWeight.w700),
-                ),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) =>
-                        AddProductScreen(businessId: widget.business.id),
-                  ),
-                ),
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('إضافة منتج'),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _openProductEditor(BuildContext context, Product product) {
-    Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => ProductFormScreen(
-            product: product, businessId: widget.business.id)));
-  }
-
-  Future<void> _showDeleteConfirmation(Product product) async {
-    final loc = AppLocalizations.of(context)!;
-    final branch = widget.business.id;
-    final confirmed = await showProductSheet<bool>(
-      context,
-      title: loc.deleteProduct,
-      builder: (context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(loc.areYouSureYouWantToDeleteProduct(product.name)),
-          const SizedBox(height: 12),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: WhizzColors.error,
-              foregroundColor: WhizzColors.white,
-            ),
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(loc.delete),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(loc.cancel),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted || widget.business.id != branch) return;
-    final success = await ref
-        .read(productProviderRiverpod.notifier)
-        .deleteProduct(product.id);
-    if (!mounted || widget.business.id != branch) return;
-    final error =
-        ref.read(productProviderRiverpod).error?.message ?? loc.unknownError;
-    showAdaptiveSnackBar(
-      context: context,
-      message: success
-          ? loc.productDeletedSuccessfully
-          : loc.failedToDeleteProduct(error),
-      type: success ? AdaptiveSnackBarType.success : AdaptiveSnackBarType.error,
     );
   }
 }

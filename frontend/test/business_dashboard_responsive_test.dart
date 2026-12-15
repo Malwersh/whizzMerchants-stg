@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:whizz_merchants/l10n/app_localizations.dart';
 import 'package:whizz_merchants/models/business.dart';
 import 'package:whizz_merchants/providers/business_provider.dart';
+import 'package:whizz_merchants/providers/branch_device_provider.dart';
 import 'package:whizz_merchants/providers/session_provider.dart';
 import 'package:whizz_merchants/screens/dashboards/business_dashboard.dart';
 import 'package:whizz_merchants/screens/orders_page.dart';
@@ -45,7 +46,12 @@ void main() {
     ));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    final orderPage = tester.state(find.byType(OrdersPage));
+    final orderView = find.byType(
+        merchantDualModePreview ? MerchantOrderMonitor : OrdersPage);
+    if (merchantDualModePreview) {
+      expect(find.byType(OrdersPage), findsNothing);
+    }
+    final orderPage = tester.state(orderView);
     final legacyReturnMenu = find.descendant(
       of: find.byType(TopAppBar),
       matching: find.byIcon(Icons.more_vert),
@@ -66,7 +72,7 @@ void main() {
           usesRail ? findsOneWidget : findsNothing);
       expect(find.byType(BottomNavigationBar),
           usesRail ? findsNothing : findsOneWidget);
-      expect(tester.state(find.byType(OrdersPage)), same(orderPage));
+      expect(tester.state(orderView), same(orderPage));
       expect(tester.takeException(), isNull);
     }
     await tester.pumpWidget(const SizedBox());

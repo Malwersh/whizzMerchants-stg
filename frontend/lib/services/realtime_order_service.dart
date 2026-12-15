@@ -174,17 +174,18 @@ class RealtimeOrderService with WidgetsBindingObserver {
         _newOrderController != null &&
         !_newOrderController!.isClosed) {
       _newOrderController!.add(order);
-      MerchantOrderAlerts.receive(
-          {'orderId': order.id, 'businessId': order.businessId});
+      MerchantOrderAlerts.receive({
+        'orderId': order.id,
+        'businessId': order.businessId,
+        'action': 'new_order'
+      });
       unawaited(MerchantNotificationInbox.recordPush({
         'businessId': order.businessId,
         'orderId': order.id,
         'action': 'new_order',
         'orderNumber': order.orderNumber,
         'updatedAt': order.createdAt.toIso8601String()
-      },
-              title: 'طلب جديد',
-              body: 'راجع الطلب من قائمة طلبات الفرع.')
+      }, title: 'طلب جديد', body: 'راجع الطلب من قائمة طلبات الفرع.')
           .catchError((Object _) {}));
 
       // Play sound notification for new order (with deduplication)
@@ -226,6 +227,7 @@ class RealtimeOrderService with WidgetsBindingObserver {
 
   /// Play sound notification for new orders (with deduplication)
   void _playNewOrderNotificationSoundOnce(Order order) {
+    if (!_audioService.allowsOrderSound(order.businessId)) return;
     try {
       // Check if we've already played sound for this order
       if (_soundPlayedForOrders.contains(order.id)) {
@@ -240,7 +242,7 @@ class RealtimeOrderService with WidgetsBindingObserver {
       bool isUrgent = order.totalAmount > 100.0; // Orders over $100 are urgent
 
       // Play appropriate sound based on urgency
-      _audioService.playNewOrderSoundOnce(order.id);
+      _audioService.playNewOrderSoundOnce(order.id, branch: order.businessId);
 
       debugPrint(
           '🔊 Sound notification played for order: ${order.id} (${isUrgent ? 'URGENT' : 'NORMAL'})');
@@ -455,8 +457,7 @@ class RealtimeOrderService with WidgetsBindingObserver {
       debugPrint('   platform: $platform');
       debugPrint('   appVersion: $appVersion');
       debugPrint('   deviceId: $deviceId');
-      debugPrint(
-          '   token: ✅ Present (${token.length} chars)');
+      debugPrint('   token: ✅ Present (${token.length} chars)');
       debugPrint(
           '🔗 Full WebSocket URL: ${wsUri.toString().replaceAll(RegExp(r'token=[^&]+'), 'token=***')}');
       debugPrint('🔗 URL scheme: ${wsUri.scheme}');
@@ -484,7 +485,8 @@ class RealtimeOrderService with WidgetsBindingObserver {
       }
 
       await _channel!.ready.timeout(const Duration(seconds: 15));
-      if (generation != _branchGeneration || _isDisposed || _manualDisconnect) return;
+      if (generation != _branchGeneration || _isDisposed || _manualDisconnect)
+        return;
 
       // Start manual ping for all platforms
       _startPing();
@@ -495,17 +497,20 @@ class RealtimeOrderService with WidgetsBindingObserver {
       // Listen for messages
       _channel!.stream.listen(
         (message) {
-          if (generation == _branchGeneration && connectionEpoch == _connectionEpoch) {
+          if (generation == _branchGeneration &&
+              connectionEpoch == _connectionEpoch) {
             _handleWebSocketMessage(message);
           }
         },
         onError: (Object error) {
-          if (generation == _branchGeneration && connectionEpoch == _connectionEpoch) {
+          if (generation == _branchGeneration &&
+              connectionEpoch == _connectionEpoch) {
             _handleWebSocketError(error);
           }
         },
         onDone: () {
-          if (generation == _branchGeneration && connectionEpoch == _connectionEpoch) {
+          if (generation == _branchGeneration &&
+              connectionEpoch == _connectionEpoch) {
             _handleWebSocketDisconnection();
           }
         },
@@ -516,12 +521,15 @@ class RealtimeOrderService with WidgetsBindingObserver {
       _reconnectAttempts = 0;
       _safeAddToConnectionController(true);
       _sessionRenewalTimer?.cancel();
-      final renewAfter = JwtDecoder.getExpirationDate(token).difference(DateTime.now()) -
-          const Duration(seconds: 60);
+      final renewAfter =
+          JwtDecoder.getExpirationDate(token).difference(DateTime.now()) -
+              const Duration(seconds: 60);
       _sessionRenewalTimer = Timer(
         renewAfter.isNegative ? const Duration(seconds: 1) : renewAfter,
         () {
-          if (generation == _branchGeneration && !_manualDisconnect && !_isDisposed) {
+          if (generation == _branchGeneration &&
+              !_manualDisconnect &&
+              !_isDisposed) {
             _connectWebSocket();
           }
         },
@@ -622,6 +630,13 @@ class RealtimeOrderService with WidgetsBindingObserver {
         case 'order_update':
           debugPrint('📝 ORDER UPDATE RECEIVED');
           _safeAddToOrderUpdateController(payload ?? message);
+          break;
+        case 'DEVICE_REVOKED':
+        case 'device_revoked':
+          MerchantOrderAlerts.receiveDeviceApprovalHint({
+            ...?payload,
+            'action': 'device_revoked',
+          });
           break;
         case 'order_status_update':
         case 'ORDER_STATUS_UPDATE':
@@ -756,7 +771,9 @@ class RealtimeOrderService with WidgetsBindingObserver {
     if (callback != null && _orderRefreshPending) {
       final generation = _branchGeneration;
       scheduleMicrotask(() {
-        if (generation == _branchGeneration && !_isDisposed && _onOrdersNeedRefresh != null) {
+        if (generation == _branchGeneration &&
+            !_isDisposed &&
+            _onOrdersNeedRefresh != null) {
           _triggerOrdersRefresh();
         }
       });
@@ -1110,14 +1127,14 @@ class RealtimeOrderService with WidgetsBindingObserver {
   /// Schedule reconnection attempt
   void _scheduleReconnect() {
     if (_isDisposed || _manualDisconnect) {
-      debugPrint(
-          'Order connection stopped.');
+      debugPrint('Order connection stopped.');
       return;
     }
 
     _reconnectTimer?.cancel();
     final delay = _reconnectAttempts >= maxReconnectAttempts
-        ? const Duration(seconds: 30) : reconnectDelay;
+        ? const Duration(seconds: 30)
+        : reconnectDelay;
     _reconnectTimer = Timer(delay, () {
       _reconnectAttempts++;
       debugPrint('🔄 WebSocket reconnection attempt $_reconnectAttempts');

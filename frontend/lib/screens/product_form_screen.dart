@@ -1,3 +1,4 @@
+import '../services/branch_employee_access.dart';
 import '../utils/product_numbers.dart';
 import '../widgets/product_sheet.dart';
 import '../widgets/product_classifications_field.dart';
@@ -25,7 +26,9 @@ import 'product_inventory_screen.dart';
 class ProductFormScreen extends ConsumerStatefulWidget {
   final Product? product;
   final String? businessId;
-  const ProductFormScreen({super.key, this.product, this.businessId});
+  final BranchEmployeeAccess? employeeAccess;
+  const ProductFormScreen(
+      {super.key, this.product, this.businessId, this.employeeAccess});
   @override
   ConsumerState<ProductFormScreen> createState() => _ProductFormScreenState();
 }
@@ -41,6 +44,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
   late bool available;
   String? category, imageUrl, branch;
   Uint8List? imageBytes;
+  String _imageContentType = 'image/jpeg';
   bool busy = false, picking = false, creatingCategory = false;
   final List<ProductCategory> _createdCategories = [];
   String? _categoryRequestId, _categoryRequestName;
@@ -50,7 +54,12 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
   String? taxonomyError;
   Future<void> loadTaxonomy() async {
     try {
-      final result = await ProductService.taxonomy(branch);
+      final result = access == null
+          ? await ProductService.taxonomy(branch)
+          : List<Map<String, dynamic>>.from((await access!.menuRequest(
+                  'products',
+                  query: {'taxonomy': '1'}))['classifications'] ??
+              []);
       if (mounted)
         setState(() {
           taxonomy = result;
@@ -68,6 +77,123 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
   List<Map<String, dynamic>> suggestions = [];
   String? globalId;
   String? lastCreatePayload, createRequestId;
+  BranchEmployeeAccess? get access => widget.employeeAccess;
+  bool get canEditInfo =>
+      access == null || !editing || access!.canEditProductInfo;
+  bool get canEditPrice =>
+      access == null || !editing || access!.canEditProductPrice;
+  bool get canEditAvailability =>
+      access == null || !editing || access!.canEditProductAvailability;
+  bool get fullProductDetails => access == null || !editing;
+  bool _loadingEmployeeCategories = false;
+  String? _employeeCategoryError;
+  String? _employeeRequestFingerprint, _employeeRequestId;
+
+  Future<void> _loadEmployeeCategories() async {
+    setState(() {
+      _loadingEmployeeCategories = true;
+      _employeeCategoryError = null;
+    });
+    try {
+      final result = await access!.menuRequest('categories');
+      if (!mounted) return;
+      final categories = (result['categories'] as List? ?? [])
+          .map(
+              (raw) => ProductCategory.fromJson(Map<String, dynamic>.from(raw)))
+          .where((category) => category.isActive)
+          .toList();
+      setState(() => _createdCategories
+        ..clear()
+        ..addAll(categories));
+    } catch (e) {
+      if (mounted) setState(() => _employeeCategoryError = e.toString());
+    } finally {
+      if (mounted) setState(() => _loadingEmployeeCategories = false);
+    }
+  }
+
+  Future<void> _saveEmployeeProduct(BranchEmployeeAccess employee) async {
+    final original = widget.product;
+    final priceValue =
+        canEditPrice ? int.tryParse(normalizeProductNumber(price.text)) : null;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final bytes = imageBytes;
+      if (original == null && bytes != null && employee.canUploadProductImage) {
+        final upload = await employee.menuRequest(
+          'products',
+          method: 'POST',
+          query: {'upload': 'product-image'},
+          body: {
+            'image': 'data:$_imageContentType;base64,${base64Encode(bytes)}'
+          },
+        );
+        if (!mounted) return;
+        final uploaded = upload['imageUrl'];
+        if (upload['success'] != true ||
+            uploaded is! String ||
+            uploaded.isEmpty) {
+          throw StateError(ImageUploadService.uploadError);
+        }
+        imageUrl = uploaded;
+        imageBytes = null;
+      }
+      final values = <String, dynamic>{
+        if (canEditInfo &&
+            (original == null || name.text.trim() != original.name))
+          'name': name.text.trim(),
+        if (canEditInfo &&
+            (original == null ||
+                description.text.trim() != original.description))
+          'description': description.text.trim(),
+        if (canEditPrice && (original == null || priceValue != original.price))
+          'price': priceValue,
+        if (canEditAvailability &&
+            (original == null || available != original.isAvailable))
+          'isAvailable': available,
+        if (original == null) ...{
+          'categoryId': category,
+          if (employee.canUploadProductImage && imageUrl != null)
+            'imageUrl': imageUrl,
+          if (barcode.text.trim().isNotEmpty)
+            'barcode': asciiProductDigits(barcode.text.trim()),
+          if (cuisineIds.isNotEmpty) 'cuisineIds': cuisineIds,
+          if (employee.canEditProductOptions && options.isNotEmpty)
+            'optionGroups': options,
+        },
+      };
+      if (values.isEmpty) {
+        Navigator.of(context).pop(false);
+        return;
+      }
+      final fingerprint = jsonEncode(values);
+      if (_employeeRequestFingerprint != fingerprint) {
+        _employeeRequestFingerprint = fingerprint;
+        _employeeRequestId = const Uuid().v4();
+      }
+      final result = await employee.menuRequest(
+        original == null ? 'products' : 'products/${original.id}',
+        method: original == null ? 'POST' : 'PUT',
+        body: {...values, 'requestId': _employeeRequestId},
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(
+        result['publication']?['status'] == 'pending'
+            ? 'حُفظ المنتج، والنشر للزبائن قيد الانتظار.'
+            : 'تم حفظ المنتج.',
+      )));
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   bool get editing => widget.product != null;
   @override
   void initState() {
@@ -94,6 +220,14 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
         .toList();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (access != null) {
+        branch = access!.businessId;
+        if (!editing) {
+          _loadEmployeeCategories();
+          loadTaxonomy();
+        }
+        return;
+      }
       branch = widget.businessId ??
           p?.businessId ??
           ref.read(productProviderRiverpod.notifier).businessId;
@@ -302,6 +436,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
       if (mounted) {
         setState(() {
           imageBytes = prepared.bytes;
+          _imageContentType = prepared.contentType;
           error = null;
         });
       }
@@ -345,6 +480,10 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
     }
     if (!editing && imageBytes == null && imageUrl == null) {
       setState(() => error = 'أضف صورة واضحة للمنتج قبل الحفظ.');
+      return;
+    }
+    if (access != null) {
+      await _saveEmployeeProduct(access!);
       return;
     }
     final notifier = ref.read(productProviderRiverpod.notifier);
@@ -534,9 +673,9 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(productProviderRiverpod);
+    final state = access == null ? ref.watch(productProviderRiverpod) : null;
     final categories = {
-      for (final c in [...state.categories, ..._createdCategories])
+      for (final c in [...?state?.categories, ..._createdCategories])
         if (c.isActive || c.id == category) c.id: c
     }.values.toList()
       ..sort((a, b) {
@@ -547,7 +686,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
         return order == 0 ? a.name.compareTo(b.name) : order;
       });
     final sizeIndex = _sizeIndex;
-    final hasSizes = sizeIndex >= 0;
+    final hasSizes = fullProductDetails && sizeIndex >= 0;
     final extraGroups = [...options];
     final sizeGroup = hasSizes ? extraGroups.removeAt(sizeIndex) : null;
     return ProductOperationsTheme(
@@ -577,331 +716,361 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
                                     crossAxisAlignment:
                                         CrossAxisAlignment.stretch,
                                     children: [
-                                      section(
-                                          editing
-                                              ? 'صورة المنتج'
-                                              : 'صورة المنتج *',
-                                          Icons.photo_outlined,
-                                          [
-                                            ClipRRect(
-                                                borderRadius:
-                                                    BorderRadius.circular(14),
-                                                child: SizedBox(
-                                                    height: imageBytes == null &&
-                                                            imageUrl == null
-                                                        ? 78
-                                                        : 170,
-                                                    child: imageBytes != null
-                                                        ? Image.memory(
-                                                            imageBytes!,
-                                                            fit: BoxFit.cover)
-                                                        : imageUrl != null
-                                                            ? Image.network(
-                                                                imageUrl!,
-                                                                fit: BoxFit
-                                                                    .cover,
-                                                                errorBuilder: (_,
-                                                                        __,
-                                                                        ___) =>
-                                                                    const Center(
-                                                                        child: Icon(Icons.image_not_supported_outlined,
-                                                                            size:
-                                                                                44)))
-                                                            : const ColoredBox(
-                                                                color: Color(0xFFF0F3F9),
-                                                                child: Center(child: Icon(Icons.add_photo_alternate_outlined, size: 44, color: ProductOperationsTheme.navy))))),
-                                            const SizedBox(height: 10),
-                                            OutlinedButton.icon(
-                                                onPressed: busy || picking
-                                                    ? null
-                                                    : pickImage,
-                                                icon: const Icon(Icons
-                                                    .photo_library_outlined),
-                                                label: Text(picking
-                                                    ? 'جارٍ تجهيز الصورة…'
-                                                    : imageUrl == null &&
-                                                            imageBytes == null
-                                                        ? 'اختيار صورة'
-                                                        : 'تغيير الصورة')),
-                                            const Text(
-                                              'اختر صورة حتى ١٥ ميغابايت. يجهّزها التطبيق للرفع تلقائيًا.',
-                                              style: TextStyle(
-                                                  fontSize: 12,
-                                                  color: Color(0xFF52627A)),
-                                            ),
-                                          ]),
-                                      section('بيانات المنتج',
-                                          Icons.restaurant_menu, [
-                                        TextFormField(
-                                            controller: name,
-                                            enabled: !busy,
-                                            maxLength: 150,
-                                            decoration: field('اسم المنتج *'),
-                                            onChanged: search,
-                                            validator: (v) =>
-                                                v == null || v.trim().isEmpty
-                                                    ? 'أدخل اسم المنتج'
-                                                    : null),
-                                        if (suggestions.isNotEmpty &&
-                                            !editing) ...[
-                                          const Text('اقتراحات من الكتالوج'),
-                                          for (final item
-                                              in suggestions.take(5))
-                                            ListTile(
-                                                title: Text(
-                                                    (item['canonicalName'] ??
-                                                            item['name'] ??
-                                                            '')
-                                                        .toString()),
-                                                subtitle: const Text(
-                                                    'استخدام الاسم والوصف؛ اختر صورة المنتج لهذا الفرع'),
-                                                onTap: busy
-                                                    ? null
-                                                    : () => setState(() {
-                                                          searchVersion++;
-                                                          globalId = item[
-                                                                  'globalProductId']
-                                                              ?.toString();
-                                                          name.text = (item[
-                                                                      'canonicalName'] ??
-                                                                  item[
-                                                                      'name'] ??
-                                                                  '')
-                                                              .toString();
-                                                          description.text =
-                                                              (item['description'] ??
-                                                                      '')
-                                                                  .toString();
-                                                          suggestions = [];
-                                                        })),
-                                        ],
-                                        const SizedBox(height: 12),
-                                        TextFormField(
-                                            controller: description,
-                                            enabled: !busy,
-                                            minLines: 2,
-                                            maxLines: 4,
-                                            maxLength: 2000,
-                                            decoration:
-                                                field('الوصف (اختياري)')),
-                                        const SizedBox(height: 12),
-                                        const SizedBox(height: 18),
-                                        ProductSheetField(
-                                          label: 'قسم المنيو *',
-                                          helperText:
-                                              'يحدد مكان ظهور المنتج داخل منيو المتجر.',
-                                          searchHint: 'ابحث عن قسم',
-                                          createLabel: 'إنشاء قسم خاص بالفرع',
-                                          onCreate: busy || creatingCategory
-                                              ? null
-                                              : createCategory,
-                                          optionGroups: {
-                                            for (final item in categories)
-                                              item.id:
-                                                  item.businessId?.isNotEmpty ==
+                                      if (fullProductDetails &&
+                                          (access?.canUploadProductImage ??
+                                              true))
+                                        section(
+                                            editing
+                                                ? 'صورة المنتج'
+                                                : 'صورة المنتج *',
+                                            Icons.photo_outlined,
+                                            [
+                                              ClipRRect(
+                                                  borderRadius:
+                                                      BorderRadius.circular(14),
+                                                  child: SizedBox(
+                                                      height: imageBytes == null &&
+                                                              imageUrl == null
+                                                          ? 78
+                                                          : 170,
+                                                      child: imageBytes != null
+                                                          ? Image.memory(
+                                                              imageBytes!,
+                                                              fit: BoxFit.cover)
+                                                          : imageUrl != null
+                                                              ? Image.network(
+                                                                  imageUrl!,
+                                                                  fit: BoxFit
+                                                                      .cover,
+                                                                  errorBuilder: (_, __, ___) => const Center(
+                                                                      child: Icon(Icons.image_not_supported_outlined,
+                                                                          size:
+                                                                              44)))
+                                                              : const ColoredBox(
+                                                                  color: Color(0xFFF0F3F9),
+                                                                  child: Center(child: Icon(Icons.add_photo_alternate_outlined, size: 44, color: ProductOperationsTheme.navy))))),
+                                              const SizedBox(height: 10),
+                                              OutlinedButton.icon(
+                                                  onPressed: busy || picking
+                                                      ? null
+                                                      : pickImage,
+                                                  icon: const Icon(Icons
+                                                      .photo_library_outlined),
+                                                  label: Text(picking
+                                                      ? 'جارٍ تجهيز الصورة…'
+                                                      : imageUrl == null &&
+                                                              imageBytes == null
+                                                          ? 'اختيار صورة'
+                                                          : 'تغيير الصورة')),
+                                              const Text(
+                                                'اختر صورة حتى ١٥ ميغابايت. يجهّزها التطبيق للرفع تلقائيًا.',
+                                                style: TextStyle(
+                                                    fontSize: 12,
+                                                    color: Color(0xFF52627A)),
+                                              ),
+                                            ]),
+                                      if (canEditInfo)
+                                        section('بيانات المنتج',
+                                            Icons.restaurant_menu, [
+                                          TextFormField(
+                                              controller: name,
+                                              enabled: !busy,
+                                              maxLength: 150,
+                                              decoration: field('اسم المنتج *'),
+                                              onChanged: access == null
+                                                  ? search
+                                                  : null,
+                                              validator: (v) =>
+                                                  v == null || v.trim().isEmpty
+                                                      ? 'أدخل اسم المنتج'
+                                                      : null),
+                                          if (suggestions.isNotEmpty &&
+                                              !editing) ...[
+                                            const Text('اقتراحات من الكتالوج'),
+                                            for (final item
+                                                in suggestions.take(5))
+                                              ListTile(
+                                                  title: Text(
+                                                      (item['canonicalName'] ??
+                                                              item['name'] ??
+                                                              '')
+                                                          .toString()),
+                                                  subtitle: const Text(
+                                                      'استخدام الاسم والوصف؛ اختر صورة المنتج لهذا الفرع'),
+                                                  onTap: busy
+                                                      ? null
+                                                      : () => setState(() {
+                                                            searchVersion++;
+                                                            globalId = item[
+                                                                    'globalProductId']
+                                                                ?.toString();
+                                                            name.text = (item[
+                                                                        'canonicalName'] ??
+                                                                    item[
+                                                                        'name'] ??
+                                                                    '')
+                                                                .toString();
+                                                            description.text =
+                                                                (item['description'] ??
+                                                                        '')
+                                                                    .toString();
+                                                            suggestions = [];
+                                                          })),
+                                          ],
+                                          const SizedBox(height: 12),
+                                          TextFormField(
+                                              controller: description,
+                                              enabled: !busy,
+                                              minLines: 2,
+                                              maxLines: 4,
+                                              maxLength: 2000,
+                                              decoration:
+                                                  field('الوصف (اختياري)')),
+                                          const SizedBox(height: 12),
+                                          const SizedBox(height: 18),
+                                          if (access == null || !editing)
+                                            ProductSheetField(
+                                              label: 'قسم المنيو *',
+                                              helperText:
+                                                  'يحدد مكان ظهور المنتج داخل منيو المتجر.',
+                                              searchHint: 'ابحث عن قسم',
+                                              createLabel:
+                                                  'إنشاء قسم خاص بالفرع',
+                                              onCreate: access != null ||
+                                                      busy ||
+                                                      creatingCategory
+                                                  ? null
+                                                  : createCategory,
+                                              optionGroups: {
+                                                for (final item in categories)
+                                                  item.id: item.businessId
+                                                              ?.isNotEmpty ==
                                                           true
                                                       ? 'أقسام الفرع'
                                                       : 'الأقسام العامة',
-                                          },
-                                          value: category,
-                                          options: {
-                                            for (final item in categories)
-                                              item.id: item.name
-                                          },
-                                          onChanged: busy
-                                              ? null
-                                              : (value) => setState(
-                                                  () => category = value),
-                                          validator: (value) => value == null
-                                              ? 'اختر قسمًا متاحًا لهذا الفرع'
-                                              : null,
-                                        ),
-                                        const SizedBox(height: 12),
-                                        if (categories.isEmpty)
-                                          TextButton.icon(
-                                              onPressed: busy || state.isLoading
+                                              },
+                                              value: category,
+                                              options: {
+                                                for (final item in categories)
+                                                  item.id: item.name
+                                              },
+                                              onChanged: busy
                                                   ? null
-                                                  : () => ref
-                                                      .read(
-                                                          productProviderRiverpod
-                                                              .notifier)
-                                                      .loadCategories(
-                                                          'restaurant'),
-                                              icon: const Icon(Icons.refresh),
-                                              label: Text(state.isLoading
-                                                  ? 'جارٍ تحميل الأقسام…'
-                                                  : 'إعادة تحميل الأقسام')),
-                                      ]),
-                                      section(
-                                          'السعر', Icons.payments_outlined, [
-                                        if (!hasSizes) ...[
-                                          TextFormField(
-                                              controller: price,
-                                              enabled: !busy,
-                                              keyboardType:
-                                                  TextInputType.number,
-                                              inputFormatters: [
-                                                arabicProductDigitInput
-                                              ],
-                                              decoration: field(
-                                                  'السعر بالدينار العراقي *'),
-                                              validator: (v) {
-                                                final n = int.tryParse(
-                                                    normalizeProductNumber(
-                                                        v ?? ''));
-                                                return n == null ||
-                                                        n <= 0 ||
-                                                        n > 1000000000
-                                                    ? 'أدخل سعرًا صحيحًا موجبًا بالدينار'
-                                                    : null;
-                                              }),
-                                        ] else
-                                          ListTile(
-                                            contentPadding: EdgeInsets.zero,
-                                            title: Text(
-                                                'السعر يبدأ من ${formatProductAmount(num.parse(normalizeProductNumber(price.text)))}'),
-                                            subtitle: const Text(
-                                                'يختار الزبون حجمًا واحدًا.'),
-                                            trailing: TextButton(
-                                              onPressed:
-                                                  busy ? null : editSizes,
-                                              child:
-                                                  const Text('تعديل الأسعار'),
+                                                  : (value) => setState(
+                                                      () => category = value),
+                                              validator: (value) => value ==
+                                                      null
+                                                  ? 'اختر قسمًا متاحًا لهذا الفرع'
+                                                  : null,
                                             ),
-                                          ),
-                                        const SizedBox(height: 8),
-                                        SwitchListTile.adaptive(
-                                          contentPadding: EdgeInsets.zero,
-                                          title: const Text(
-                                              'للمنتج أحجام بأسعار مختلفة'),
-                                          value: hasSizes,
-                                          onChanged: busy
-                                              ? null
-                                              : (value) {
-                                                  if (value) {
-                                                    editSizes();
-                                                  } else {
-                                                    _removeSizes();
-                                                  }
-                                                },
-                                        ),
-                                      ]),
-                                      section(
-                                          editing
-                                              ? 'التوفّر والمخزون'
-                                              : 'التوفّر للبيع',
-                                          Icons.inventory_2_outlined,
-                                          [
-                                            SwitchListTile.adaptive(
-                                                contentPadding: EdgeInsets.zero,
-                                                title: const Text('متاح للبيع'),
-                                                subtitle: const Text(
-                                                    'يستطيع الزبون طلب المنتج عند نشره وتوفّر الكمية.'),
-                                                value: available,
-                                                onChanged: busy
+                                          const SizedBox(height: 12),
+                                          if ((access == null || !editing) &&
+                                              categories.isEmpty)
+                                            TextButton.icon(
+                                                onPressed: busy ||
+                                                        (state?.isLoading ??
+                                                            _loadingEmployeeCategories)
                                                     ? null
-                                                    : (v) => setState(
-                                                        () => available = v)),
-                                            if (editing) ...[
-                                              const Divider(),
-                                              Text(widget.product!.stock == null
-                                                  ? 'المخزون: لا يجري تتبع الكمية'
-                                                  : 'الكمية المسجلة: ${arabicProductDigits(widget.product!.stock.toString())}'),
-                                              TextButton.icon(
+                                                    : access != null
+                                                        ? _loadEmployeeCategories
+                                                        : () => ref
+                                                            .read(
+                                                                productProviderRiverpod
+                                                                    .notifier)
+                                                            .loadCategories(
+                                                                'restaurant'),
+                                                icon: const Icon(Icons.refresh),
+                                                label: Text((state?.isLoading ??
+                                                        _loadingEmployeeCategories)
+                                                    ? 'جارٍ تحميل الأقسام…'
+                                                    : 'إعادة تحميل الأقسام')),
+                                        ]),
+                                      if (canEditPrice)
+                                        section(
+                                            'السعر', Icons.payments_outlined, [
+                                          if (!hasSizes) ...[
+                                            TextFormField(
+                                                controller: price,
+                                                enabled: !busy,
+                                                keyboardType:
+                                                    TextInputType.number,
+                                                inputFormatters: [
+                                                  arabicProductDigitInput
+                                                ],
+                                                decoration: field(
+                                                    'السعر بالدينار العراقي *'),
+                                                validator: (v) {
+                                                  final n = int.tryParse(
+                                                      normalizeProductNumber(
+                                                          v ?? ''));
+                                                  return n == null ||
+                                                          n <= 0 ||
+                                                          n > 1000000000
+                                                      ? 'أدخل سعرًا صحيحًا موجبًا بالدينار'
+                                                      : null;
+                                                }),
+                                          ] else
+                                            ListTile(
+                                              contentPadding: EdgeInsets.zero,
+                                              title: Text(
+                                                  'السعر يبدأ من ${formatProductAmount(num.parse(normalizeProductNumber(price.text)))}'),
+                                              subtitle: const Text(
+                                                  'يختار الزبون حجمًا واحدًا.'),
+                                              trailing: TextButton(
+                                                onPressed:
+                                                    busy ? null : editSizes,
+                                                child:
+                                                    const Text('تعديل الأسعار'),
+                                              ),
+                                            ),
+                                          const SizedBox(height: 8),
+                                          if (fullProductDetails)
+                                            SwitchListTile.adaptive(
+                                              contentPadding: EdgeInsets.zero,
+                                              title: const Text(
+                                                  'للمنتج أحجام بأسعار مختلفة'),
+                                              value: hasSizes,
+                                              onChanged: busy
+                                                  ? null
+                                                  : (value) {
+                                                      if (value) {
+                                                        editSizes();
+                                                      } else {
+                                                        _removeSizes();
+                                                      }
+                                                    },
+                                            ),
+                                        ]),
+                                      if (canEditAvailability)
+                                        section(
+                                            editing && access == null
+                                                ? 'التوفّر والمخزون'
+                                                : 'التوفّر للبيع',
+                                            Icons.inventory_2_outlined,
+                                            [
+                                              SwitchListTile.adaptive(
+                                                  contentPadding:
+                                                      EdgeInsets.zero,
+                                                  title:
+                                                      const Text('متاح للبيع'),
+                                                  subtitle: const Text(
+                                                      'يستطيع الزبون طلب المنتج عند نشره وتوفّر الكمية.'),
+                                                  value: available,
+                                                  onChanged: busy
+                                                      ? null
+                                                      : (v) => setState(
+                                                          () => available = v)),
+                                              if (editing &&
+                                                  access == null) ...[
+                                                const Divider(),
+                                                Text(widget.product!.stock ==
+                                                        null
+                                                    ? 'المخزون: لا يجري تتبع الكمية'
+                                                    : 'الكمية المسجلة: ${arabicProductDigits(widget.product!.stock.toString())}'),
+                                                TextButton.icon(
+                                                    onPressed: busy
+                                                        ? null
+                                                        : () {
+                                                            if (branch != null)
+                                                              Navigator.of(
+                                                                      context)
+                                                                  .push(MaterialPageRoute(
+                                                                      builder: (_) =>
+                                                                          ProductInventoryScreen(
+                                                                              businessId: branch!)));
+                                                          },
+                                                    icon: const Icon(Icons
+                                                        .inventory_outlined),
+                                                    label: const Text(
+                                                        'إدارة كميات المخزون'))
+                                              ],
+                                            ]),
+                                      if (fullProductDetails)
+                                        _optionalDetails(
+                                          title: 'إضافات يختارها الزبون',
+                                          icon: Icons.tune,
+                                          controller: _additionsTile,
+                                          formKey: _additionsForm,
+                                          children: [
+                                            BranchOptionsEditor(
+                                              value: extraGroups,
+                                              enabled: !busy,
+                                              showHeading: false,
+                                              maxGroups: hasSizes ? 19 : 20,
+                                              onChanged: (groups) =>
+                                                  setState(() {
+                                                options = groups;
+                                                if (sizeGroup != null) {
+                                                  options.insert(
+                                                      sizeIndex.clamp(
+                                                          0, options.length),
+                                                      sizeGroup);
+                                                }
+                                              }),
+                                            ),
+                                          ],
+                                        ),
+                                      if (fullProductDetails)
+                                        _optionalDetails(
+                                          title: 'تصنيفات البحث والباركود',
+                                          icon: Icons.category_outlined,
+                                          controller: _metadataTile,
+                                          formKey: _metadataForm,
+                                          children: [
+                                            ProductClassificationsField(
+                                              choices: taxonomy,
+                                              selected: cuisineIds,
+                                              enabled: !busy,
+                                              onChanged: (ids) {
+                                                if (mounted)
+                                                  setState(
+                                                      () => cuisineIds = ids);
+                                              },
+                                            ),
+                                            if (taxonomyError != null)
+                                              TextButton(
                                                   onPressed: busy
                                                       ? null
-                                                      : () {
-                                                          if (branch != null)
-                                                            Navigator.of(
-                                                                    context)
-                                                                .push(MaterialPageRoute(
-                                                                    builder: (_) =>
-                                                                        ProductInventoryScreen(
-                                                                            businessId:
-                                                                                branch!)));
-                                                        },
-                                                  icon: const Icon(
-                                                      Icons.inventory_outlined),
-                                                  label: const Text(
-                                                      'إدارة كميات المخزون'))
-                                            ],
-                                          ]),
-                                      _optionalDetails(
-                                        title: 'إضافات يختارها الزبون',
-                                        icon: Icons.tune,
-                                        controller: _additionsTile,
-                                        formKey: _additionsForm,
-                                        children: [
-                                          BranchOptionsEditor(
-                                            value: extraGroups,
-                                            enabled: !busy,
-                                            showHeading: false,
-                                            maxGroups: hasSizes ? 19 : 20,
-                                            onChanged: (groups) => setState(() {
-                                              options = groups;
-                                              if (sizeGroup != null) {
-                                                options.insert(
-                                                    sizeIndex.clamp(
-                                                        0, options.length),
-                                                    sizeGroup);
-                                              }
-                                            }),
-                                          ),
-                                        ],
-                                      ),
-                                      _optionalDetails(
-                                        title: 'تصنيفات البحث والباركود',
-                                        icon: Icons.category_outlined,
-                                        controller: _metadataTile,
-                                        formKey: _metadataForm,
-                                        children: [
-                                          ProductClassificationsField(
-                                            choices: taxonomy,
-                                            selected: cuisineIds,
-                                            enabled: !busy,
-                                            onChanged: (ids) {
-                                              if (mounted)
-                                                setState(
-                                                    () => cuisineIds = ids);
-                                            },
-                                          ),
-                                          if (taxonomyError != null)
-                                            TextButton(
-                                                onPressed:
-                                                    busy ? null : loadTaxonomy,
-                                                child: const Text(
-                                                    'تعذر تحميل التصنيفات — إعادة المحاولة')),
-                                          const SizedBox(height: 18),
-                                          TextFormField(
-                                              controller: barcode,
-                                              inputFormatters: [
-                                                arabicProductDigitInput
-                                              ],
-                                              enabled: !busy,
-                                              decoration:
-                                                  field('الباركود (اختياري)'),
-                                              validator: (v) => editing &&
-                                                      (widget.product!.barcode
-                                                              ?.isNotEmpty ??
-                                                          false) &&
-                                                      (v?.isEmpty ?? true)
-                                                  ? 'أدخل باركودًا بدل الباركود الحالي'
-                                                  : v != null &&
-                                                          v.isNotEmpty &&
-                                                          !RegExp(r'^[0-9A-Za-z._-]{1,100}$')
-                                                              .hasMatch(
-                                                                  asciiProductDigits(
-                                                                      v))
-                                                      ? 'استخدم أرقامًا أو أحرفًا دون مسافات'
-                                                      : null),
-                                        ],
-                                      ),
-                                      const Padding(
-                                        padding:
-                                            EdgeInsets.only(top: 4, bottom: 12),
-                                        child: Text(
-                                            'بعد الحفظ يحاول التطبيق نشر المنتج للزبائن. عند تعذّر النشر يظهر خيار إعادة المحاولة في قائمة المنتجات.'),
-                                      ),
+                                                      : loadTaxonomy,
+                                                  child: const Text(
+                                                      'تعذر تحميل التصنيفات — إعادة المحاولة')),
+                                            const SizedBox(height: 18),
+                                            TextFormField(
+                                                controller: barcode,
+                                                inputFormatters: [
+                                                  arabicProductDigitInput
+                                                ],
+                                                enabled: !busy,
+                                                decoration:
+                                                    field('الباركود (اختياري)'),
+                                                validator: (v) => editing &&
+                                                        (widget.product!.barcode
+                                                                ?.isNotEmpty ??
+                                                            false) &&
+                                                        (v?.isEmpty ?? true)
+                                                    ? 'أدخل باركودًا بدل الباركود الحالي'
+                                                    : v != null &&
+                                                            v.isNotEmpty &&
+                                                            !RegExp(r'^[0-9A-Za-z._-]{1,100}$')
+                                                                .hasMatch(
+                                                                    asciiProductDigits(
+                                                                        v))
+                                                        ? 'استخدم أرقامًا أو أحرفًا دون مسافات'
+                                                        : null),
+                                          ],
+                                        ),
+                                      if (access == null)
+                                        const Padding(
+                                          padding: EdgeInsets.only(
+                                              top: 4, bottom: 12),
+                                          child: Text(
+                                              'بعد الحفظ يحاول التطبيق نشر المنتج للزبائن. عند تعذّر النشر يظهر خيار إعادة المحاولة في قائمة المنتجات.'),
+                                        ),
+                                      if (_employeeCategoryError != null)
+                                        TextButton(
+                                            onPressed: _loadEmployeeCategories,
+                                            child:
+                                                Text(_employeeCategoryError!)),
                                       if (error != null)
                                         Container(
                                             margin: const EdgeInsets.only(

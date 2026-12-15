@@ -30,7 +30,8 @@ class WorkspaceApi extends PersonOnboardingService {
                 }
               ]
       };
-    if (path == 'branch-staff?view=memberships')
+    if (path == 'branch-staff?view=memberships' ||
+        path == 'branch-staff?view=memberships&storePreview=true&administration=true')
       return {
         'items': !accepted
             ? []
@@ -73,7 +74,7 @@ void main() {
     expect(
         api.paths.every(
             (p) => p == 'branch-staff' || p.startsWith('branch-staff?view=')),
-        true);
+        true, reason: api.paths.join(', '));
     expect(find.byIcon(Icons.dashboard), findsNothing);
     expect(t.takeException(), isNull);
   });

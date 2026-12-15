@@ -1,4 +1,10 @@
+require('../shared/finance-rollout-config-208').restoreFinanceRolloutConfig();
 const {merchantLifecycleClient,merchantHandler,merchantRequestContext}=require('../shared/merchant-lifecycle');
+const { canShowDriverPhoto, createDriverPhotoSigner } = require('../shared/driver-order-photo');
+const driversTable = process.env.DRIVERS_TABLE || 'WhizzDrivers_staging';
+const signDriverPhoto = createDriverPhotoSigner(
+    process.env.DRIVER_DOCUMENTS_BUCKET || 'whizzdrivers-documents-staging-699561669180'
+);
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
 const { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand, QueryCommand, ScanCommand, BatchGetCommand } = require('@aws-sdk/lib-dynamodb');
 const { SNSClient, PublishCommand, CreatePlatformEndpointCommand } = require('@aws-sdk/client-sns');
@@ -245,9 +251,41 @@ exports.handler = async (event) => {
  */
 async function handleGetOrdersForBusiness(businessId, queryParams) {
     try {
+        const actor = merchantRequestContext.getStore();
+        const ownerMonitoring = Boolean(actor?.administrationGuards &&
+            actor.ownerId && actor.sub === actor.ownerId);
+        const photoByDriver = new Map();
+        const photoFor = order => {
+            const canShowPhoto = canShowDriverPhoto(order);
+            const canReadContact = ownerMonitoring && (canShowPhoto ||
+                (['confirmed', 'preparing', 'in_kitchen'].includes(order.status) &&
+                    canShowDriverPhoto({ ...order, status: 'assigned' })));
+            if (actor?.businessId !== businessId || actor.deviceGuards ||
+                resolveBusinessId(order) !== businessId || !(canShowPhoto || canReadContact)) return undefined;
+            if (!photoByDriver.has(order.driverId)) {
+                photoByDriver.set(order.driverId, lifecycleRawDb.send(new GetCommand({
+                    TableName: driversTable, Key: {driverId: order.driverId},
+                    ConsistentRead: true,
+                    ProjectionExpression: 'approvedProfilePhotoUrl,deletionRequestId,deletedAt,isDeleted,#name' +
+                        (ownerMonitoring ? ',phoneNumber,phone' : ''),
+                    ExpressionAttributeNames: {'#name':'name'},
+                })).catch(() => undefined));
+            }
+            return photoByDriver.get(order.driverId).then(async result => {
+                const driver = result?.Item;
+                if (!driver || driver.deletionRequestId || driver.deletedAt || driver.isDeleted) return undefined;
+                return {
+                    url: canShowPhoto ? await signDriverPhoto(order.driverId, driver) : undefined,
+                    name: driver.name,
+                    phone: canReadContact ? driver.phoneNumber || driver.phone : undefined,
+                };
+            });
+        };
         const status = queryParams?.status; // Don't default to pending - return ALL if no status specified
         const limit = queryParams?.limit ? parseInt(queryParams.limit) : 50;
         const offset = queryParams?.offset ? parseInt(queryParams.offset) : 0; // New: pagination offset
+        const readDeliveredArchive = actor?.administrationGuards &&
+            (status === 'completed' || status === 'delivered');
 
         console.log(`🔍 Getting orders for business: ${businessId}, status: ${status || 'ALL'}`);
         
@@ -272,6 +310,10 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
             statusesToQuery = [status];
         }
 
+        if (!status && actor?.administrationGuards) {
+            statusesToQuery.push('driver_assigned', 'reassigning', 'in_kitchen');
+        }
+
         console.log(`🔍 Querying orders for business: ${businessId}, statuses: ${statusesToQuery.join(', ')}`);
 
         // Query buckets in parallel with timeout protection to prevent Lambda timeout
@@ -281,7 +323,7 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
         // Parallel query execution with Promise.allSettled for resilience
         const queryPromises = [];
         
-        for (const statusToQuery of statusesToQuery) {
+        for (const statusToQuery of readDeliveredArchive ? [] : statusesToQuery) {
             for (const bucket of buckets) {
                 const queryPromise = (async () => {
                     const dbQueryParams = {
@@ -333,6 +375,46 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
             }
         }
 
+        if (readDeliveredArchive) {
+            // Delivery can leave storeStatus behind. The branch index projects
+            // the canonical status independently of the old status partition.
+            const target = offset + Math.min(limit, 200) + 1;
+            const pages = await Promise.all([
+                ['GSI_StoreId', 'storeId'],
+                ['GSI_BusinessId', 'businessId'],
+            ].map(async ([index, partition]) => {
+                const rows = new Map();
+                let cursor;
+                do {
+                    const result = await dynamodb.send(new QueryCommand({
+                        TableName: ORDERS_TABLE,
+                        IndexName: index,
+                        KeyConditionExpression: '#branch = :branch',
+                        FilterExpression: '#status IN (:delivered, :completed, :returned)',
+                        ExpressionAttributeNames: { '#branch': partition, '#status': 'status' },
+                        ExpressionAttributeValues: {
+                            ':branch': businessId, ':delivered': 'delivered',
+                            ':completed': 'completed', ':returned': 'returned',
+                        },
+                        ScanIndexForward: false,
+                        ExclusiveStartKey: cursor,
+                    }));
+                    for (const row of result.Items || []) {
+                        if (row.SK === 'META' && row.orderId && row.PK === 'ORDER#' + row.orderId &&
+                            resolveBusinessId(row) === businessId &&
+                            (!row.storeId || row.storeId === businessId) &&
+                            (!row.businessId || row.businessId === businessId) &&
+                            !row.isDeleted && !row.deletedAt && !row.deletionRequestId) {
+                            rows.set(row.orderId, row);
+                        }
+                    }
+                    cursor = result.LastEvaluatedKey;
+                } while (cursor && rows.size < target);
+                return rows;
+            }));
+            allOrders.push(...new Map(pages.flatMap(rows => [...rows])).values());
+        }
+
         // Sort all orders by createdAt descending and apply limit
         allOrders.sort((a, b) => {
             const aDate = new Date(a.createdAt || a.updatedAt || 0).getTime();
@@ -366,17 +448,37 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
                 // Merge full data back into limitedOrders (preserve GSI fields, add missing fields)
                 for (let i = 0; i < limitedOrders.length; i++) {
                     const fullOrder = fullOrders.find(fo => fo.orderId === limitedOrders[i].orderId);
+                    if (readDeliveredArchive && (!fullOrder ||
+                        resolveBusinessId(fullOrder) !== businessId ||
+                        (fullOrder.storeId && fullOrder.storeId !== businessId) ||
+                        (fullOrder.businessId && fullOrder.businessId !== businessId) ||
+                        fullOrder.isDeleted || fullOrder.deletedAt || fullOrder.deletionRequestId ||
+                        !['delivered', 'completed', 'returned'].includes(fullOrder.status))) {
+                        limitedOrders[i] = null;
+                        continue;
+                    }
                     if (fullOrder) {
                         // ⭐ Use REAL status from full order, not GSI storeStatus
                         // GSI storeStatus doesn't update when driver changes status!
                         limitedOrders[i] = {
                             ...limitedOrders[i],
+                            ...(readDeliveredArchive ? fullOrder : {}),
+                            storeOrderNumber: fullOrder.storeOrderNumber,
+                            storeOrderBusinessDate: fullOrder.storeOrderBusinessDate,
                             exceptionCancellation: fullOrder.exceptionCancellation ?? null,
                             updatedAt: fullOrder.updatedAt,
+                            ...(actor?.administrationGuards ? Object.fromEntries([
+                                'customerName', 'customerPhone', 'confirmedAt', 'inKitchenAt', 'readyAt', 'deliveredAt',
+                                'canceledAt', 'returnedAt', 'arrivedAtCustomerAt', 'startHeadingToCustomerAt',
+                                'cancelReason', 'pricing', 'subtotal',
+                                'serviceFee_legacy', 'discount_legacy', 'tip_legacy',
+                                'packagingFee_legacy', 'tax_legacy', 'paymentStatus',
+                            ].filter(key => fullOrder[key] != null).map(key => [key, fullOrder[key]])) : {}),
+
                             status: fullOrder.status || limitedOrders[i].status,  // 🔥 الحالة الحقيقية
-                            driverId: fullOrder.driverId || limitedOrders[i].driverId,
+                            driverId: ownerMonitoring ? fullOrder.driverId : fullOrder.driverId || limitedOrders[i].driverId,
                             driverName: fullOrder.driverName || limitedOrders[i].driverName,
-                            driverPhone: fullOrder.driverPhone || limitedOrders[i].driverPhone,
+                            driverPhone: ownerMonitoring ? fullOrder.driverPhone : fullOrder.driverPhone || limitedOrders[i].driverPhone,
                             vehicleType: fullOrder.vehicleType || limitedOrders[i].vehicleType,
                             vehiclePlate: fullOrder.vehiclePlate || fullOrder.licenseNumber || limitedOrders[i].vehiclePlate,
                             driverAssignedAt: fullOrder.driverAssignedAt || fullOrder.assignedAt || limitedOrders[i].driverAssignedAt,
@@ -409,7 +511,8 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
         }
 
         // Transform orders for display - Use only total field for pricing and status field for order status
-        const transformedOrders = limitedOrders.map(order => {
+        const transformedOrders = await Promise.all(limitedOrders.filter(Boolean).map(async order => {
+            const photo = await photoFor(order);
             console.log('📄 Processing order:', order.orderId, 'status:', order.status);
             
             // Use status field directly (no fallbacks or extraction from other fields)
@@ -471,6 +574,10 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
                 id: order.orderId, // alias for frontend models expecting `id`
                 orderId: order.orderId,
                 orderNumber: orderNumber,
+                ...(order.storeOrderNumber ? {
+                    storeOrderNumber: order.storeOrderNumber,
+                    storeOrderBusinessDate: order.storeOrderBusinessDate,
+                } : {}),
                 userId: order.userId || order.customerId, // Handle both field names
                 customerName: order.customerName || 'Unknown Customer',
                 customerPhone: order.customerPhone,
@@ -478,7 +585,7 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
                 storeName: order.storeName,
                 status: displayStatus, // Use normalized display status
                 originalStatus: orderStatus, // Keep original for debugging
-                pricing: Object.fromEntries(['goodsSubtotal', 'serviceFee', 'discount', 'tip', 'packagingFee', 'tax', 'deliveryFee', 'total'].filter(key => Number.isFinite(Number(pricing[key])) && pricing[key] != null).map(key => [key, Number(pricing[key])])),
+                pricing: Object.fromEntries(['goodsSubtotal', 'serviceFee', 'discount', 'tip', 'packagingFee', 'tax', 'rounding', 'deliveryFee', 'total'].filter(key => Number.isFinite(Number(pricing[key])) && pricing[key] != null).map(key => [key, Number(pricing[key])])),
                 ...Object.fromEntries(['subtotal', 'serviceFee_legacy', 'discount_legacy', 'tip_legacy', 'packagingFee_legacy', 'tax_legacy'].filter(key => order[key] != null && Number.isFinite(Number(order[key]))).map(key => [key, Number(order[key])])),
                 totalAmount: totalAmount,
                 deliveryFee: deliveryFee,
@@ -487,6 +594,12 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
                 deliveryInstructions: order.deliveryInstructions,
                 paymentMethod: order.paymentMethod,
                 paymentStatus: order.paymentStatus,
+                ...(Number.isSafeInteger(order.cashCollectedAmount) && order.cashCollectedAmount >= 0
+                    ? { cashCollectedAmount: order.cashCollectedAmount } : {}),
+                confirmedAt: order.confirmedAt,
+                inKitchenAt: order.inKitchenAt,
+                scheduledAt: order.scheduledAt || order.scheduledTime,
+                scheduled: order.scheduled === true || Boolean(order.scheduledAt || order.scheduledDate_gsi || order.scheduledTime || order.scheduledSlotId),
                 merchantAcceptanceDeadlineAt: order.merchantAcceptanceDeadlineAt,
                 estimatedPreparationTime: order.estimatedPreparationTime,
                 estimatedReadyAt: order.estimatedReadyAt,
@@ -495,11 +608,22 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
                 updatedAt: order.updatedAt,
                 notes: order.notes || order.cancelReason,
                 cancelReason: order.cancelReason, // Include cancel reason for cancelled orders
+                ...(actor?.administrationGuards ? {
+                    readyAt: order.readyAt,
+                    deliveredAt: order.deliveredAt,
+                    canceledAt: order.canceledAt,
+                    returnedAt: order.returnedAt,
+                    startHeadingToCustomerAt: order.startHeadingToCustomerAt,
+                    arrivedAtCustomerAt: order.arrivedAtCustomerAt,
+                } : {}),
                 businessId: businessId, // explicit for frontend session alignment
                 // 🚗 معلومات السائق - Driver Information
                 driverId: order.driverId || null,
-                driverName: order.driverName || null,
-                driverPhone: order.driverPhone || null,
+                driverPhotoUrl: photo?.url,
+                driverName: order.driverName || photo?.name || null,
+                driverPhone: ownerMonitoring
+                    ? (order.driverId ? order.driverPhone || photo?.phone || null : null)
+                    : order.driverPhone || null,
                 vehicleType: order.vehicleType || null,
                 vehiclePlate: order.vehiclePlate || order.licenseNumber || null,
                 driverAssignedAt: order.driverAssignedAt || order.assignedAt || null,
@@ -507,7 +631,7 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
                 startHeadingToStoreAt: order.startHeadingToStoreAt || null,
                 arrivedAtStoreAt: order.arrivedAtStoreAt || null
             };
-        });
+        }));
 
         return createResponse(200, {
             success: true,

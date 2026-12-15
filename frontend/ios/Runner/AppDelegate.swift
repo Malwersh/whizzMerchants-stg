@@ -389,6 +389,25 @@ extension NotificationSoundFiles {
 }
 
 class SceneDelegate: FlutterSceneDelegate {
+  private var privacyCover: UIView?
+
+  override func sceneWillResignActive(_ scene: UIScene) {
+    if let window, privacyCover == nil {
+      let cover = UIView(frame: window.bounds)
+      cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      cover.backgroundColor = .systemBackground
+      window.addSubview(cover)
+      privacyCover = cover
+    }
+    super.sceneWillResignActive(scene)
+  }
+
+  override func sceneDidBecomeActive(_ scene: UIScene) {
+    super.sceneDidBecomeActive(scene)
+    privacyCover?.removeFromSuperview()
+    privacyCover = nil
+  }
+
   override func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
       options connectionOptions: UIScene.ConnectionOptions) {
     guard let windowScene = scene as? UIWindowScene,

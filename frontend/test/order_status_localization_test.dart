@@ -113,7 +113,7 @@ void main() {
       expect(find.text('ملاحظة: بدون بصل'), findsOneWidget);
       expect(find.text('ملاحظات الطلب: حمّص الخبز'), findsOneWidget);
       expect(find.text('Test Customer'), findsNothing);
-      await tester.tap(find.text('1 × بيتزا'));
+      await tester.tap(find.text('١ × بيتزا'));
       await tester.pumpAndSettle();
       expect(find.text('تفاصيل الطلب'), findsOneWidget);
       expect(find.text('ORD1796761130799'), findsOneWidget);

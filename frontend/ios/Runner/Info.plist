@@ -53,7 +53,7 @@
 		</dict>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>This app needs camera access to take photos of your products for your business listings.</string>
+	<string>Use the camera to scan a restaurant device pairing code or take photos of your products.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Used to send accepted orders to kitchen printers on your network.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>

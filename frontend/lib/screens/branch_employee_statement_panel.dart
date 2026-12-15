@@ -7,16 +7,21 @@ import '../services/branch_employee_access.dart';
 import '../services/branch_employee_wallet_service.dart';
 
 class BranchEmployeeStatementPanel extends StatefulWidget {
-  final BranchEmployeeAccess access;
+  final BranchEmployeeAccess? access;
+  final PersonalBranchWalletAccess? personal;
+  Map<String, dynamic> get capabilities =>
+      personal?.capabilities ?? access!.capabilities;
   final BranchEmployeeWalletService api;
   final StatementFileExportService? fileExporter;
   final bool sales;
   const BranchEmployeeStatementPanel(
       {super.key,
-      required this.access,
+      this.access,
+      this.personal,
       required this.api,
       this.fileExporter,
-      this.sales = false});
+      this.sales = false})
+      : assert((access == null) != (personal == null));
   @override
   State<BranchEmployeeStatementPanel> createState() => _StatementState();
 }
@@ -32,17 +37,18 @@ class _StatementState extends State<BranchEmployeeStatementPanel> {
     super.didUpdateWidget(oldWidget);
     final old = oldWidget.access, current = widget.access;
     if (oldWidget.sales != widget.sales ||
-        old.capabilities['readSalesReports'] !=
-            current.capabilities['readSalesReports'] ||
-        old.businessId != current.businessId ||
-        old.token != current.token ||
-        old.session != current.session ||
-        old.capabilities['readWalletTransactions'] !=
-            current.capabilities['readWalletTransactions'] ||
-        old.capabilities['exportSalesReports'] !=
-            current.capabilities['exportSalesReports'] ||
-        old.capabilities['exportWallet'] !=
-            current.capabilities['exportWallet']) {
+        oldWidget.personal != widget.personal ||
+        oldWidget.capabilities['readSalesReports'] !=
+            widget.capabilities['readSalesReports'] ||
+        old?.businessId != current?.businessId ||
+        old?.token != current?.token ||
+        old?.session != current?.session ||
+        oldWidget.capabilities['readWalletTransactions'] !=
+            widget.capabilities['readWalletTransactions'] ||
+        oldWidget.capabilities['exportSalesReports'] !=
+            widget.capabilities['exportSalesReports'] ||
+        oldWidget.capabilities['exportWallet'] !=
+            widget.capabilities['exportWallet']) {
       generation++;
       statement = null;
       error = null;
@@ -83,9 +89,14 @@ class _StatementState extends State<BranchEmployeeStatementPanel> {
       error = null;
     });
     try {
-      final data = await widget.api.read(
-          access, widget.sales ? 'sales-report' : 'statement',
-          from: day(selected.start), to: day(selected.end), exportCsv: export);
+      final personal = widget.personal;
+      final kind = widget.sales ? 'sales-report' : 'statement';
+      final from = day(selected.start), to = day(selected.end);
+      final data = await (personal == null
+          ? widget.api
+              .read(access!, kind, from: from, to: to, exportCsv: export)
+          : widget.api.readPersonal(personal, kind,
+              from: from, to: to, exportCsv: export));
       if (!mounted || epoch != generation) return;
       if (data['complete'] != true) {
         throw StateError('تعذر إعداد كشف مكتمل');
@@ -132,7 +143,7 @@ class _StatementState extends State<BranchEmployeeStatementPanel> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.access.capabilities[
+    if (widget.capabilities[
             widget.sales ? 'readSalesReports' : 'readWalletTransactions'] !=
         true) {
       return const SizedBox.shrink();
@@ -159,7 +170,7 @@ class _StatementState extends State<BranchEmployeeStatementPanel> {
                 TextButton(
                     onPressed: busy || period == null ? null : load,
                     child: Text(widget.sales ? 'عرض التقرير' : 'عرض الكشف')),
-                if (widget.access.capabilities[
+                if (widget.capabilities[
                         widget.sales ? 'exportSalesReports' : 'exportWallet'] ==
                     true)
                   TextButton(
@@ -167,7 +178,7 @@ class _StatementState extends State<BranchEmployeeStatementPanel> {
                           ? null
                           : () => load(export: true),
                       child: const Text('نسخ CSV')),
-                if (widget.access.capabilities[
+                if (widget.capabilities[
                         widget.sales ? 'exportSalesReports' : 'exportWallet'] ==
                     true)
                   TextButton(

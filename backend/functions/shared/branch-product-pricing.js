@@ -321,6 +321,7 @@ function createStagingOrderGoodsPricing(options) {
       if (liveStock !== void 0 && liveStock < quantities.get(item.productId)) return fail("GOODS_UNAVAILABLE");
       let unitPrice, lineTotal;
       const optionSummary = [];
+      const optionPrices = [];
       try {
         if (typeof product.price !== "number" || !Number.isFinite(product.price) || product.price <= 0 || product.price > 1e9) return fail("GOODS_PRICING_UNSUPPORTED");
         unitPrice = parseIqd(String(product.price));
@@ -343,8 +344,11 @@ function createStagingOrderGoodsPricing(options) {
             const maxQuantity = option.maxQuantity ?? (allowsQuantity ? MAX_BRANCH_OPTION_UNITS : 1);
             if (quantity > maxQuantity) return fail("INVALID_GOODS_SELECTION");
             const paid = Math.max(0, quantity - (option.includedQuantity ?? 0));
-            unitPrice = addMoney(unitPrice, multiplyMoney(parseIqd(String(option.extraUnitPrice ?? option.extraPrice)), paid, 1, "EXACT"));
-            if (allowsQuantity) optionSummary.push(`${option.name} \xD7 ${quantity}`);
+            const charge = multiplyMoney(parseIqd(String(option.extraUnitPrice ?? option.extraPrice)), paid, 1, "EXACT");
+            unitPrice = addMoney(unitPrice, charge);
+            const label2 = `${group.title}: ${option.name}${allowsQuantity ? ` \xD7 ${quantity}` : ""}`;
+            optionSummary.push(label2);
+            optionPrices.push({ label: label2, unitChargeMinor: charge.minorAmount });
           }
         }
         lineTotal = multiplyMoney(unitPrice, item.quantity, 1, "EXACT");
@@ -377,7 +381,7 @@ function createStagingOrderGoodsPricing(options) {
         if (publishedVersion) conditions.push({ ConditionCheck: { TableName: TABLE, Key: { productId: item.productId }, ConditionExpression: "businessId=:b AND isAvailable=:yes AND attribute_not_exists(deletedAt) AND (attribute_not_exists(isDeleted) OR isDeleted=:no)", ExpressionAttributeValues: { ":b": branchId, ":yes": true, ":no": false } } });
         pinnedProducts.add(item.productId);
       }
-      lines.push({ ...item, ...item.selectedOptions ? { lineId: "CONFIG#" + quoteHash({ productId: item.productId, selectedOptions: item.selectedOptions }) } : {}, ...optionSummary.length ? { optionSummary } : {}, unitPrice, lineTotal });
+      lines.push({ ...item, ...item.selectedOptions ? { lineId: "CONFIG#" + quoteHash({ productId: item.productId, selectedOptions: item.selectedOptions }) } : {}, ...optionSummary.length ? { optionSummary, optionPrices } : {}, unitPrice, lineTotal });
       if (!categories.has(product.categoryId)) {
         const categoryFields = ["categoryId", "businessId", "isActive", "is_active"];
         const categoryNames = Object.fromEntries(categoryFields.map((f, i) => ["#c" + i, f]));

@@ -6,7 +6,13 @@ import '../services/order_print_service.dart';
 
 class OrderPrintScreen extends StatefulWidget {
   final Order order;
-  const OrderPrintScreen({super.key, required this.order});
+  final Future<void> Function()? verifyAccess;
+  final bool previewOnly;
+  const OrderPrintScreen(
+      {super.key,
+      required this.order,
+      this.verifyAccess,
+      this.previewOnly = false});
   @override
   State<OrderPrintScreen> createState() => _OrderPrintScreenState();
 }
@@ -60,6 +66,7 @@ class _OrderPrintScreenState extends State<OrderPrintScreen> {
     try {
       await OrderPrintService.printOrder(widget.order,
           reprint: reprint,
+          verifyAccess: widget.verifyAccess,
           cancellation: widget.order.status == OrderStatus.cancelled);
     } catch (e) {
       if (mounted) {
@@ -125,30 +132,33 @@ class _OrderPrintScreenState extends State<OrderPrintScreen> {
                       ? '${s.error}'.replaceFirst('Bad state: ', '')
                       : 'جارٍ تجهيز المعاينة…')),
           const SizedBox(height: 16),
-          FilledButton.icon(
-              onPressed: busy ? null : printReceipt,
-              icon: const Icon(Icons.print_outlined),
-              label: Text(busy ? 'جارٍ الإرسال…' : 'إرسال للطابعات')),
-          const SizedBox(height: 20),
-          const Text('سجل هذا الطلب',
-              style: TextStyle(fontWeight: FontWeight.bold)),
-          FutureBuilder<List<Map<String, dynamic>>>(
-              future: jobs,
-              builder: (_, s) => Column(children: [
-                    for (final job in (s.data ?? [])
-                        .where((j) => j['orderId'] == widget.order.id))
-                      ListTile(
-                          title: Text(
-                              '${job['printer']} · ${job['type'] == 'customer' ? 'الزبون' : job['type'] == 'cancel' ? 'الإلغاء' : 'المطبخ'}'),
-                          subtitle: Text('${{
-                                'queued': 'بانتظار الإرسال',
-                                'sending': 'الإرسال لم يُحسم؛ تحقق قبل الإعادة',
-                                'sent': 'أُرسلت للطابعة؛ تحقق من الورق',
-                                'uncertain':
-                                    'تعذر تأكيد الإرسال؛ قد تكون طُبعت',
-                                'failed': 'فشل تجهيز التذكرة'
-                              }[job['status']] ?? job['status']}\n${job['at']}')),
-                  ])),
+          if (!widget.previewOnly) ...[
+            FilledButton.icon(
+                onPressed: busy ? null : printReceipt,
+                icon: const Icon(Icons.print_outlined),
+                label: Text(busy ? 'جارٍ الإرسال…' : 'إرسال للطابعات')),
+            const SizedBox(height: 20),
+            const Text('سجل هذا الطلب',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+            FutureBuilder<List<Map<String, dynamic>>>(
+                future: jobs,
+                builder: (_, s) => Column(children: [
+                      for (final job in (s.data ?? [])
+                          .where((j) => j['orderId'] == widget.order.id))
+                        ListTile(
+                            title: Text(
+                                '${job['printer']} · ${job['type'] == 'customer' ? 'الزبون' : job['type'] == 'cancel' ? 'الإلغاء' : 'المطبخ'}'),
+                            subtitle: Text('${{
+                                  'queued': 'بانتظار الإرسال',
+                                  'sending':
+                                      'الإرسال لم يُحسم؛ تحقق قبل الإعادة',
+                                  'sent': 'أُرسلت للطابعة؛ تحقق من الورق',
+                                  'uncertain':
+                                      'تعذر تأكيد الإرسال؛ قد تكون طُبعت',
+                                  'failed': 'فشل تجهيز التذكرة'
+                                }[job['status']] ?? job['status']}\n${job['at']}')),
+                    ])),
+          ],
         ]),
       );
 }

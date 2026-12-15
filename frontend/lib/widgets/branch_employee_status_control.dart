@@ -1,3 +1,4 @@
+import 'branch_reception_toggle.dart';
 import '../services/order_reception_service.dart';
 import 'package:flutter/material.dart';
 import '../services/branch_employee_access.dart';
@@ -25,9 +26,15 @@ class _BranchEmployeeStatusControlState
     OrderReceptionService.changes.addListener(_onReceptionChanged);
   }
 
-  void _onReceptionChanged(){if(mounted)_load();}
+  void _onReceptionChanged() {
+    if (mounted) _load();
+  }
+
   @override
-  void dispose(){OrderReceptionService.changes.removeListener(_onReceptionChanged);super.dispose();}
+  void dispose() {
+    OrderReceptionService.changes.removeListener(_onReceptionChanged);
+    super.dispose();
+  }
 
   @override
   void didUpdateWidget(covariant BranchEmployeeStatusControl oldWidget) {
@@ -101,8 +108,8 @@ class _BranchEmployeeStatusControlState
     final accepting = _status!['acceptingOrders'] == true;
     return Tooltip(
       message: accepting ? 'استقبال الطلبات متصل' : 'استقبال الطلبات غير متصل',
-      child: Switch(
-          value: accepting, onChanged: (value) => _load(accepting: value)),
+      child: BranchReceptionToggle(
+          isOnline: accepting, onChanged: (value) => _load(accepting: value)),
     );
   }
 }

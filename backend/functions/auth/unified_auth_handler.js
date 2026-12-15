@@ -96,6 +96,11 @@ module.exports.handler = async (event) => {
         try {
             const input = JSON.parse(event.body || '{}');
             if (!input || Array.isArray(input) || typeof input !== 'object') throw Object.assign(Error('INVALID_JSON'),{status:400});
+            if (typeof input.action === 'string' && (input.action.startsWith('staff_activation_') || input.action.startsWith('owner_setup_') || input.action.startsWith('pin_recovery_'))) {
+                const result = await require('./staff_activation').run({db:dynamodb,cognito:cognitoClient},event,input);
+                const response=createResponse(200,result);
+                return {...response,headers:{...response.headers,'Cache-Control':'no-store'}};
+            }
             return createResponse(200,await require('./branch_devices').runtime(dynamodb,event,input));
         } catch(error) { return createResponse(error.status || 503,{code:error.status?error.message:'DEVICE_UNAVAILABLE'}); }
     }
@@ -108,6 +113,46 @@ module.exports.handler = async (event) => {
     }
 
     try {
+        const pairingAction = /^\/auth\/device-pairing\/v2\/(create|status|claim|cancel)$/.exec(path)?.[1];
+        if (pairingAction) {
+            try {
+                if (httpMethod !== 'POST' || event.requestContext?.stage !== 'staging' ||
+                    typeof event.body !== 'string' || event.body.length > 1024) {
+                    return createResponse(400, {code:'INVALID_DEVICE_REQUEST'});
+                }
+                const input = JSON.parse(event.body);
+                const fields = {
+                    create: ['createSecret','platform'],
+                    status: ['requestId','requestSecret'],
+                    claim: ['requestId','requestSecret','confirmed','approvalVersion'],
+                    cancel: ['requestId','requestSecret'],
+                };
+                if (!input || Array.isArray(input) || typeof input !== 'object' ||
+                    Object.keys(input).some(field => !fields[pairingAction].includes(field))) {
+                    return createResponse(400, {code:'INVALID_DEVICE_REQUEST'});
+                }
+                const result = await require('./branch_devices').pairingV2(dynamodb).device(event,pairingAction,input);
+                const response = createResponse(200,result);
+                return {...response,headers:{...response.headers,'Cache-Control':'no-store'}};
+            } catch (error) {
+                const response = createResponse(error.status || (error instanceof SyntaxError ? 400 : 503),
+                    {code:error.status ? error.message : 'DEVICE_ACTIVATION_UNAVAILABLE'});
+                return error.status===429?{...response,headers:{...response.headers,'Retry-After':'5'}}:response;
+            }
+        }
+        if (path === '/auth/device-activation') {
+            try {
+                if (typeof event.body !== 'string' || event.body.length > 128) return createResponse(400,{code:'INVALID_PAIRING_CODE'});
+                const input = JSON.parse(event.body);
+                if (!input || Array.isArray(input) || typeof input !== 'object') return createResponse(400,{code:'INVALID_PAIRING_CODE'});
+                const result = await require('./branch_devices').activateSharedDevice(dynamodb,event,input);
+                const response = createResponse(200,result);
+                return {...response,headers:{...response.headers,'Cache-Control':'no-store'}};
+            } catch (error) {
+                return createResponse(error.status || (error instanceof SyntaxError ? 400 : 503),
+                    {code:error.status ? error.message : 'DEVICE_ACTIVATION_UNAVAILABLE'});
+            }
+        }
         if(path==='/auth/onboarding-regions'&&httpMethod==='GET'){
             try{return createResponse(200,await require('./onboarding_regions').list(dynamodb));}
             catch(_){return createResponse(503,{success:false,code:'REGIONS_UNAVAILABLE',message:'تعذر تحميل المناطق. حاول مجددًا.'});}

@@ -9,15 +9,10 @@ const MAX_ATTEMPTS = 3;
 exports.handler = async (event) => {
   const session = event.request.session || [];
 
-  if (event.request.userNotFound) {
-    event.response.issueTokens = false;
-    event.response.failAuthentication = true;
-    return event;
-  }
-
   const last = session[session.length - 1];
 
-  if (last && last.challengeName === 'CUSTOM_CHALLENGE' && last.challengeResult === true) {
+  if (!event.request.userNotFound && last?.challengeName === 'CUSTOM_CHALLENGE' &&
+      last.challengeResult === true && last.challengeMetadata?.startsWith('OTP_V1:')) {
     event.response.issueTokens = true;
     event.response.failAuthentication = false;
   } else if (session.length >= MAX_ATTEMPTS) {

@@ -101,6 +101,7 @@ class OrderService {
     String? status,
     int? offset,
     bool reportFailure = false,
+    bool administration = false,
   }) async {
     AppLogger.api('OrderService.getMerchantOrders called');
 
@@ -128,6 +129,10 @@ class OrderService {
         final uri = Uri.parse(
           '$_ordersBase/merchant/orders/${Uri.encodeComponent(businessId)}',
         ).replace(queryParameters: {
+          if (administration) ...{
+            'administration': 'true',
+            'businessId': businessId,
+          },
           if (status != null && status.isNotEmpty) 'status': status,
           if (offset != null) 'offset': '$offset',
         });
@@ -146,6 +151,8 @@ class OrderService {
 
         // Authorization / auth-related status checks
         if (response.statusCode == 401 || response.statusCode == 403) {
+          if (administration)
+            throw AuthTokenExpiredException('Order access denied');
           if (attempt == 1) {
             // Try refresh then retry once
             await TokenRefreshService.refreshTokens();

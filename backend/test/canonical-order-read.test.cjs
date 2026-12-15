@@ -11,3 +11,29 @@ test('canonical read failure propagates instead of passing stale pending orders'
  const context={limitedOrders:[{orderId:'1'}],ORDERS_TABLE:'WizzOrders',GetCommand:class{},dynamodb:{async send(){throw Error('unavailable');}}};
  await assert.rejects(vm.runInNewContext('(async()=>{'+block+'})()',context),/unavailable/);
 });
+
+test('administrative delivered archive finds orders whose status partition is stale', async () => {
+ const archive = source.slice(source.indexOf('        if (readDeliveredArchive) {'),
+  source.indexOf('        // Sort all orders by createdAt'));
+ const order = {
+  orderId: 'delivered-order', PK: 'ORDER#delivered-order', SK: 'META',
+  storeId: 'branch', businessId: 'branch', status: 'delivered',
+  storeStatus: 'branch#ready_for_pickup#b3',
+ };
+ const allOrders = [];
+ const queries = [];
+ await vm.runInNewContext('(async()=>{' + archive + '})()', {
+  readDeliveredArchive: true, allOrders, ORDERS_TABLE: 'WizzOrders',
+  offset: 0, limit: 50, businessId: 'branch',
+  resolveBusinessId: row => row.businessId || row.storeId,
+  QueryCommand: class { constructor(input) { this.input = input; } },
+  dynamodb: { async send({input}) {
+   queries.push(input);
+   return {Items: [order, {...order, storeId: 'other'}]};
+  }},
+ });
+ assert.equal(allOrders.length, 1);
+ assert.equal(allOrders[0], order);
+ assert.deepEqual(queries.map(query => query.IndexName), ['GSI_StoreId', 'GSI_BusinessId']);
+ assert.ok(queries.every(query => query.FilterExpression.includes('#status')));
+});

@@ -7,7 +7,14 @@ import '../services/order_returns_service.dart';
 class OrderReturnScreen extends StatefulWidget {
   final Map<String, dynamic> selectors;
   final OrderReturnsService? service;
-  const OrderReturnScreen({super.key, required this.selectors, this.service});
+  final bool canRecordReadiness, canConfirmReceipt, canManageSettings;
+  const OrderReturnScreen(
+      {super.key,
+      required this.selectors,
+      this.service,
+      this.canRecordReadiness = true,
+      this.canConfirmReceipt = true,
+      this.canManageSettings = true});
   @override
   State<OrderReturnScreen> createState() => _OrderReturnScreenState();
 }
@@ -77,8 +84,12 @@ class _OrderReturnScreenState extends State<OrderReturnScreen>
       final v = await service.call(scope);
       if (mounted && turn == generation) setState(() => data = v);
     } catch (_) {
-      if (mounted && turn == generation)
-        setState(() => error = 'تعذر تحميل حالة العودة. أعد المحاولة');
+      if (mounted && turn == generation) {
+        setState(() {
+          if (service.deviceCall != null) data = null;
+          error = 'تعذر تحميل حالة العودة. أعد المحاولة';
+        });
+      }
     } finally {
       if (mounted && turn == generation) setState(() => busy = false);
     }
@@ -215,7 +226,7 @@ class _OrderReturnScreenState extends State<OrderReturnScreen>
                     child: const Text('إعادة التحميل'))
               ],
               if (data != null) ...[
-                if (data!['continuation'] != null)
+                if (widget.canConfirmReceipt && data!['continuation'] != null)
                   OutlinedButton(
                       onPressed: busy
                           ? null
@@ -227,6 +238,7 @@ class _OrderReturnScreenState extends State<OrderReturnScreen>
                                       caseKey:
                                           'RETURN#${widget.selectors['attempt']}',
                                       driver: false,
+                                      canAppeal: widget.canManageSettings,
                                       call: (body) {
                                         final payload =
                                             Map<String, dynamic>.from(body);
@@ -238,13 +250,15 @@ class _OrderReturnScreenState extends State<OrderReturnScreen>
                                             });
                                       }))),
                       child: const Text('متابعة الكميات الإضافية والاعتراضات')),
-                SwitchListTile(
-                    value:
-                        data!['automaticReturnAcceptance']?['enabled'] == true,
-                    onChanged: busy ? null : setAutomaticAcceptance,
-                    title: const Text('استقبال المرتجعات تلقائيًا أثناء العمل'),
-                    subtitle: const Text(
-                        'موافقة دائمة للفرع؛ تأكيد الاستلام الفعلي يبقى مطلوبًا.')),
+                if (widget.canManageSettings)
+                  SwitchListTile(
+                      value: data!['automaticReturnAcceptance']?['enabled'] ==
+                          true,
+                      onChanged: busy ? null : setAutomaticAcceptance,
+                      title:
+                          const Text('استقبال المرتجعات تلقائيًا أثناء العمل'),
+                      subtitle: const Text(
+                          'موافقة دائمة للفرع؛ تأكيد الاستلام الفعلي يبقى مطلوبًا.')),
                 if (data!['handoverIssue']?['state'] == 'AWAITING_SUPPORT')
                   Text(
                       'بلاغ من السائق عند الفرع: ${data!['handoverIssue']['note']} — يحتاج مراجعة وتواصلًا عاجلًا.'),
@@ -262,7 +276,8 @@ class _OrderReturnScreenState extends State<OrderReturnScreen>
                       : 'الاستلام الجزئي أو العهدة قيد المراجعة؛ تواصل مع الدعم',
                   _ => 'حالة غير متاحة'
                 }),
-                if (data!['status'] == 'REQUESTED' &&
+                if (widget.canRecordReadiness &&
+                    data!['status'] == 'REQUESTED' &&
                     data!['continuation']?['plan'] == null) ...[
                   if (data!['branchReadiness'] != null)
                     const Text(
@@ -303,11 +318,12 @@ class _OrderReturnScreenState extends State<OrderReturnScreen>
                   const SizedBox(height: 12),
                 ],
                 const Text(
-                    'تأكيد المالك إقرار باستلام فعلي. أجرة العودة تُراجع وفق السياسة؛ لا ينشأ رد لزبون لم يدفع.'),
+                    'تأكيد الاستلام إقرار باستلام فعلي. أجرة العودة تُراجع وفق السياسة؛ لا ينشأ رد لزبون لم يدفع.'),
                 if (data!['itemReceipt'] is Map)
                   ReturnItemReceiptSummary(
                       receipt: Map<String, dynamic>.from(data!['itemReceipt'])),
-                if (data!['status'] == 'ARRIVED_AT_BRANCH' &&
+                if (widget.canConfirmReceipt &&
+                    data!['status'] == 'ARRIVED_AT_BRANCH' &&
                     data!['continuation']?['plan'] == null) ...[
                   if (data!['itemManifest'] is Map)
                     ReturnItemReceiptEditor(

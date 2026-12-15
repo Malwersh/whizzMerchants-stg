@@ -9,6 +9,9 @@ environment:
   sdk: '>=3.0.0 <4.0.0'
 
 dependencies:
+  connectivity_plus: 6.1.5
+  qr_flutter: 4.1.0
+  mobile_scanner: 7.5.1
   crypto: ^3.0.3
   flutter:
     sdk: flutter
@@ -63,7 +66,17 @@ flutter:
   generate: true
   uses-material-design: true
 
+  fonts:
+    - family: Tajawal
+      fonts:
+        - asset: assets/fonts/Tajawal-Regular.ttf
+        - asset: assets/fonts/Tajawal-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Tajawal-Bold.ttf
+          weight: 700
+
   assets:
+    - assets/fonts/OFL.txt
     - assets/sounds/
     - assets/images/
     - assets/images/wizz-wordmark-blue.png

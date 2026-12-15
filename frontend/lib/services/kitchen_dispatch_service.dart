@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -33,6 +34,8 @@ class KitchenPrinter {
   });
 
   int get dotsWidth => paperWidthMm == 58 ? 384 : 576;
+  String get printTargetId =>
+      sha256.convert(utf8.encode('$ip:$port')).toString();
 
   Map<String, dynamic> toJson() => {
         'name': name,
@@ -249,10 +252,12 @@ class KitchenDispatchService {
 
   // ---------------------------------------------------------------- transport
 
-  static Future<void> sendRaw(String ip, int port, Uint8List bytes) async {
+  static Future<void> sendRaw(String ip, int port, Uint8List bytes,
+      {Future<void> Function()? beforeWrite}) async {
     final socket =
         await Socket.connect(ip, port, timeout: const Duration(seconds: 5));
     try {
+      if (beforeWrite != null) await beforeWrite();
       socket.add(bytes);
       await socket.flush();
     } finally {
@@ -394,6 +399,16 @@ class KitchenDispatchService {
               14 * scale);
           continue;
         }
+        if (customerReceipt && order.storeOrderNumber != null) {
+          if (line == 'طلب #${order.storeOrderNumber}') {
+            add(tp(line, 38 * scale, bold: true), 12 * scale);
+            continue;
+          }
+          if (line.startsWith('مرجع الدعم: ')) {
+            add(tp(line, 18 * scale));
+            continue;
+          }
+        }
         final parts = line.split('\t');
         if (parts.length == 2) {
           final total = parts.first == 'الإجمالي';
@@ -428,7 +443,8 @@ class KitchenDispatchService {
       if (businessName.isNotEmpty) {
         add(tp(businessName, 24 * scale, align: TextAlign.center));
       }
-      add(tp('طلب #${order.orderNumber ?? order.id}', 40 * scale,
+      add(tp('طلب #${order.storeOrderNumber ?? order.orderNumber ?? order.id}',
+          40 * scale,
           bold: true, align: TextAlign.center));
       add(
           tp('${two(t.hour)}:${two(t.minute)}  ${t.year}-${two(t.month)}-${two(t.day)}',

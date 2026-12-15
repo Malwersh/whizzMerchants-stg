@@ -4,7 +4,6 @@ import '../screens/merchant_payout_notice_screen.dart';
 import '../widgets/merchant_financial_gate.dart';
 import '../screens/merchant_wallet_accounts_screen.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:jwt_decoder/jwt_decoder.dart';
 import '../screens/commercial_agreements_screen.dart';
 import '../screens/ownership_transfer_screen.dart';
@@ -123,7 +122,7 @@ class CommercialNoticeNavigation {
     if (!ownerReady || data == null || nav == null || _opening) return;
     _opening = true;
     try {
-      if (await const FlutterSecureStorage().read(key: BranchDeviceNotifier.key) != null) {
+      if (await SecureTokenStorage.branchDeviceStorage.read(key: BranchDeviceNotifier.key) != null) {
         _pending = null;
         return;
       }

@@ -15,7 +15,7 @@ Map<String, dynamic> policy({bool enabled = true}) => {
           'permissions': ['branch.read']
         }
       ],
-      'capabilities': [
+      'capabilities': <Map<String, dynamic>>[
         {'id': 'branch.read', 'implemented': true, 'delegable': true}
       ],
     };
@@ -44,6 +44,33 @@ void main() {
     await tester.pumpAndSettle();
     expect(result, {'roleId': 'operational', 'expectedPolicyVersion': 7});
   });
+  testWidgets('search finds the grouped order actions by individual ID',
+      (tester) async {
+    final config = policy();
+    final actions = [
+      'orders.read',
+      'orders.accept',
+      'orders.reject',
+      'orders.prepare',
+      'orders.ready',
+    ];
+    config['enabledPermissions'].addAll(actions);
+    config['roles'][0]['permissions'].addAll(actions);
+    (config['capabilities'] as List<Map<String, dynamic>>).addAll(
+      actions.map((id) => {'id': id, 'implemented': true, 'delegable': true}),
+    );
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: StaffGrantEditor(
+                policy: config,
+                initialGrant: {'roleId': 'operational'},
+                allowPermissionSelection: true))));
+    await tester.enterText(find.byType(TextField), 'orders.ready');
+    await tester.pumpAndSettle();
+    expect(find.byType(CheckboxListTile), findsOneWidget);
+    expect(find.textContaining('إدارة الطلبات'), findsOneWidget);
+  });
+
   testWidgets('no type is selected implicitly', (tester) async {
     await tester
         .pumpWidget(MaterialApp(home: StaffGrantEditor(policy: policy())));

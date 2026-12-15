@@ -51,9 +51,16 @@ class _MerchantOwnerBranchesScreenState
             id.trim().isEmpty) {
           continue;
         }
-        final name = (row['businessName'] ?? row['name'])?.toString().trim();
-        branches
-            .add((id: id, name: name == null || name.isEmpty ? 'الفرع' : name));
+        final name = (row['branchName'] ?? row['businessName'] ?? row['name'])
+            ?.toString()
+            .trim();
+        final business = row['organizationName']?.toString().trim();
+        final branch = name == null || name.isEmpty ? 'الفرع' : name;
+        final label =
+            business != null && business.isNotEmpty && business != branch
+                ? '$business · $branch'
+                : branch;
+        branches.add((id: id, name: label));
       }
       if (mounted) setState(() => _branches = branches);
     } catch (_) {
@@ -150,8 +157,13 @@ class _MerchantOwnerBranchesScreenState
                                 : const Icon(Icons.chevron_left),
                             onTap: widget.finance
                                 ? null
-                                : () => _open(
-                                    BranchStaffScreen(businessId: branch.id)),
+                                : () => _open(BranchStaffScreen(
+                                      businessId: branch.id,
+                                      ownedBranches: {
+                                        for (final owned in _branches)
+                                          owned.id: owned.name
+                                      },
+                                    )),
                           ),
                           if (widget.finance)
                             Padding(

@@ -1,3 +1,6 @@
+import '../services/app_auth_service.dart';
+import 'branch_device_setup_screen.dart';
+import '../providers/branch_device_provider.dart';
 import 'orders_page.dart';
 import '../services/secure_token_storage.dart';
 import '../services/merchant_order_notice_target.dart';
@@ -26,7 +29,8 @@ import 'wallet_transfer_screen.dart';
 import 'delete_account_screen.dart';
 
 class MerchantBusinessesScreen extends ConsumerStatefulWidget {
-  const MerchantBusinessesScreen({super.key});
+  final String? scopedBusinessId;
+  const MerchantBusinessesScreen({super.key, this.scopedBusinessId});
   @override
   ConsumerState<MerchantBusinessesScreen> createState() =>
       _MerchantBusinessesScreenState();
@@ -71,16 +75,25 @@ class _MerchantBusinessesScreenState
 
   Future<void> _loadBusinesses() async {
     final epoch = ++_businessLoadEpoch;
+    final revision = AppAuthService.personalAuthRevision;
+    bool current() =>
+        mounted &&
+        epoch == _businessLoadEpoch &&
+        revision == AppAuthService.personalAuthRevision;
     final selection = ref.read(sessionProvider);
     try {
       final rows = await ref.read(businessListLoaderProvider)();
-      if (!mounted || epoch != _businessLoadEpoch) return;
+      if (!current()) return;
       setState(() {
-        _businesses = rows;
+        _businesses = rows
+            .where((row) =>
+                widget.scopedBusinessId == null ||
+                row['businessId'] == widget.scopedBusinessId)
+            .toList();
         _error = null;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || epoch != _businessLoadEpoch) return;
+        if (!current()) return;
         CommercialNoticeNavigation.ownerReady = true;
         CommercialNoticeNavigation.tryOpen();
         if (MerchantOrderNoticeTarget.pending.value != null) {
@@ -90,7 +103,7 @@ class _MerchantBusinessesScreenState
         }
       });
     } catch (_) {
-      if (mounted && epoch == _businessLoadEpoch) {
+      if (current()) {
         setState(() => _error = 'تعذر تحميل أنشطتك. أعد المحاولة.');
       }
     }
@@ -109,36 +122,75 @@ class _MerchantBusinessesScreenState
       final subject = JwtDecoder.decode(token)['sub'];
       if (subject is! String) return;
       if (!target.allowsOwner(subject)) {
-        target.consume();
+        target.reject();
         return;
       }
-      final branches = await ApiService().getUserBusinesses();
+      final branches = await ref.read(businessListLoaderProvider)();
       final current = await SecureTokenStorage.getAccessToken();
       if (!mounted ||
           current == null ||
           JwtDecoder.isExpired(current) ||
           JwtDecoder.decode(current)['sub'] != subject ||
           !identical(MerchantOrderNoticeTarget.pending.value, target)) return;
-      target.consume();
       final ownsBranch = branches.any((branch) =>
           branch['businessId'] == target.businessId &&
           branch['deletionRequestId'] == null &&
           const ['approved', 'active']
               .contains(branch['status']?.toString().toLowerCase()));
-      if (ownsBranch) {
-        Navigator.of(context).push<void>(MaterialPageRoute(
-            builder: (_) => Scaffold(
-                appBar: AppBar(title: const Text('تفاصيل الطلب')),
-                body: OrdersPage(
-                    businessId: target.businessId,
-                    focusOrderId: target.orderId))));
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('هذا الفرع غير متاح لحسابك الحالي.')),
-        );
+      if (!ownsBranch) {
+        target.reject();
+        return;
       }
+      if (merchantDualModePreview) {
+        final binding = ref.read(branchDeviceProvider);
+        if (binding.isLoading || binding.hasError) {
+          target.reject('تعذر التحقق من اعتماد الجهاز. أعد المحاولة.');
+          return;
+        }
+        final confirmed = binding.valueOrNull != null
+            ? false
+            : await confirmOrderDeviceSetup(context);
+        final activeToken = await SecureTokenStorage.getAccessToken();
+        if (!mounted ||
+            !identical(MerchantOrderNoticeTarget.pending.value, target)) return;
+        target.consume();
+        if (activeToken == null ||
+            JwtDecoder.isExpired(activeToken) ||
+            JwtDecoder.decode(activeToken)['sub'] != subject) return;
+        if (confirmed == false) {
+          Navigator.of(context).push<void>(MaterialPageRoute(
+            builder: (_) => Scaffold(
+              appBar: AppBar(title: const Text('مراقبة الطلب')),
+              body: MerchantOrderMonitor(
+                  businessId: target.businessId, orderId: target.orderId),
+            ),
+          ));
+          return;
+        }
+        if (confirmed == true &&
+            ref.read(branchDeviceProvider).asData?.value == null &&
+            ref.read(branchDeviceProvider).hasValue) {
+          Navigator.of(context).push<void>(MaterialPageRoute(
+            builder: (_) => BranchDeviceSetupScreen(
+              businessId: target.businessId,
+              owner: true,
+            ),
+          ));
+        }
+        return;
+      }
+      target.consume();
+      Navigator.of(context).push<void>(MaterialPageRoute(
+          builder: (_) => Scaffold(
+              appBar: AppBar(title: const Text('تفاصيل الطلب')),
+              body: OrdersPage(
+                  businessId: target.businessId,
+                  focusOrderId: target.orderId))));
     } catch (_) {
-      // Keep the destination so the next resume or successful reload can retry.
+      if (mounted &&
+          identical(MerchantOrderNoticeTarget.pending.value, target)) {
+        target.reject('تعذر التحقق من صلاحية عرض الطلب. أعد المحاولة.');
+      }
     } finally {
       _checkingOrderNotice = false;
       final pending = MerchantOrderNoticeTarget.pending.value;
@@ -165,8 +217,9 @@ class _MerchantBusinessesScreenState
       return;
     }
     _checkedRestoredBranch = true;
-    final branchId = selection.businessId;
-    if (!selection.isAuthenticated || branchId == null) return;
+    final branchId = widget.scopedBusinessId ?? selection.businessId;
+    if (branchId == null ||
+        (widget.scopedBusinessId == null && !selection.isAuthenticated)) return;
     try {
       for (final branch in rows) {
         if (branch['businessId'] == branchId && _canOpenBranch(branch)) {
@@ -186,15 +239,16 @@ class _MerchantBusinessesScreenState
   }
 
   Future<void> _loadDrafts() async {
+    final revision = AppAuthService.personalAuthRevision;
     try {
       final data = await PersonOnboardingService().call('branch-drafts');
-      if (mounted)
+      if (mounted && revision == AppAuthService.personalAuthRevision)
         setState(() {
           _drafts = List<Map<String, dynamic>>.from(data['items'] ?? []);
           _draftError = null;
         });
     } catch (_) {
-      if (mounted)
+      if (mounted && revision == AppAuthService.personalAuthRevision)
         setState(() => _draftError = 'تعذر تحميل المسودات. أعد المحاولة.');
     }
   }
@@ -271,11 +325,13 @@ class _MerchantBusinessesScreenState
               future: readiness,
               builder: (context, snapshot) {
                 final result = snapshot.data;
-                final loading = snapshot.connectionState != ConnectionState.done;
+                final loading =
+                    snapshot.connectionState != ConnectionState.done;
                 final checks = result?['missing'];
                 final missing = checks is List ? checks : const [];
                 final active = result?['alreadyActivated'] == true;
-                final canActivate = checks is List && !active && missing.isEmpty;
+                final canActivate =
+                    checks is List && !active && missing.isEmpty;
                 return Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -383,22 +439,20 @@ class _MerchantBusinessesScreenState
           child: Builder(builder: (context) {
             final theme = Theme.of(context);
             final cardShape = RoundedRectangleBorder(
-              borderRadius: AppDimensions.borderRadiusXLValue,
+              borderRadius: BorderRadius.circular(14),
               side: BorderSide(color: WhizzColors.borderPrimary),
             );
             const buttonHeight = Size(0, AppDimensions.touchTargetComfortable);
-            final shortcutStyle = OutlinedButton.styleFrom(
-              alignment: AlignmentDirectional.centerStart,
-              backgroundColor: WhizzColors.white,
-              foregroundColor: WhizzColors.secondary,
-              side: BorderSide(color: WhizzColors.borderPrimary),
-              minimumSize: const Size(
-                  double.infinity, AppDimensions.touchTargetComfortable),
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-              shape: cardShape,
-              textStyle: theme.textTheme.titleSmall
-                  ?.copyWith(fontWeight: FontWeight.w600),
+            final sectionStyle = theme.textTheme.titleLarge?.copyWith(
+              fontSize: 18,
+              fontFamily: 'Tajawal',
+              color: WhizzColors.secondary,
+              fontWeight: FontWeight.w700,
             );
+            Widget heading(String title) => Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(title, style: sectionStyle),
+                );
             return Theme(
               data: theme.copyWith(
                 cardTheme: theme.cardTheme.copyWith(
@@ -420,25 +474,13 @@ class _MerchantBusinessesScreenState
                         ?.copyWith(fontWeight: FontWeight.w700),
                   ),
                 ),
-                outlinedButtonTheme: OutlinedButtonThemeData(
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: buttonHeight,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 20, vertical: 12),
-                    shape: const StadiumBorder(),
-                    backgroundColor: WhizzColors.white,
-                    foregroundColor: WhizzColors.secondary,
-                    side: BorderSide(color: WhizzColors.borderPrimary),
-                    textStyle: theme.textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                ),
               ),
               child: Scaffold(
                 backgroundColor: const Color(0xFFF3F6FB),
                 appBar: AppBar(
                   centerTitle: true,
-                  title: const Text('مطاعمي وأنشطتي'),
+                  title: Text('مطاعمي وأنشطتي',
+                      style: sectionStyle?.copyWith(fontSize: 20)),
                   backgroundColor: WhizzColors.white,
                   surfaceTintColor: Colors.transparent,
                   actions: [
@@ -465,13 +507,22 @@ class _MerchantBusinessesScreenState
                     onRefresh: _load,
                     child: ListView(
                       physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.all(20),
+                      padding: EdgeInsets.symmetric(
+                        horizontal:
+                            ((MediaQuery.sizeOf(context).width - 640) / 2)
+                                .clamp(14.0, double.infinity)
+                                .toDouble(),
+                        vertical: 22,
+                      ),
                       children: [
+                        heading('أنشطتي التجارية'),
                         if (_businesses?.isNotEmpty == true) ...[
                           Text(
                             'اختر النشاط أو الفرع الذي تريد إدارته.',
                             style: theme.textTheme.bodyMedium?.copyWith(
-                              color: WhizzColors.onSurfaceVariant,
+                              color: const Color(0xFF536078),
+                              fontFamily: 'Tajawal',
+                              fontSize: 13,
                             ),
                           ),
                           const SizedBox(height: 12),
@@ -536,25 +587,34 @@ class _MerchantBusinessesScreenState
                               businessName:
                                   (b['businessName'] ?? b['name'])?.toString()),
                           Card(
-                              child: ListTile(
-                                  leading: const Icon(Icons.storefront),
+                            clipBehavior: Clip.antiAlias,
+                            child: Column(
+                              children: [
+                                ListTile(
+                                  contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 14, vertical: 8),
+                                  leading: Container(
+                                    width: 48,
+                                    height: 48,
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFE4EEFC),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: const Icon(Icons.storefront_outlined,
+                                        color: WhizzColors.secondary),
+                                  ),
                                   title: Text(
                                       (b['businessName'] ?? b['name'] ?? 'نشاط')
-                                          .toString()),
-                                  subtitle: Text(switch (
-                                      b['status']?.toString().toLowerCase()) {
-                                    'approved' => 'معتمد',
-                                    'active' => 'نشط',
-                                    'pending' ||
-                                    'pending_review' ||
-                                    'under_review' =>
-                                      'قيد المراجعة',
-                                    'rejected' => 'لم تتم الموافقة',
-                                    'suspended' => 'معلّق',
-                                    'inactive' || 'disabled' => 'غير مفعّل',
-                                    'draft' => 'مسودة',
-                                    _ => 'قيد المراجعة',
-                                  }),
+                                          .toString(),
+                                      style:
+                                          sectionStyle?.copyWith(fontSize: 16)),
+                                  subtitle: Align(
+                                    alignment: AlignmentDirectional.centerStart,
+                                    child: _BusinessStatus(
+                                        status: b['status']
+                                            ?.toString()
+                                            .toLowerCase()),
+                                  ),
                                   trailing: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
@@ -606,22 +666,24 @@ class _MerchantBusinessesScreenState
                                         const Icon(Icons.chevron_left,
                                             textDirection: TextDirection.ltr)
                                       ]),
-                                  onTap: _opening ? null : () => _open(b))),
-                          if ((b['businessId'] ?? b['id'])
-                              case final String branchId
-                              when branchId.isNotEmpty &&
-                                  b['status'] == 'approved')
-                            OutlinedButton.icon(
-                              onPressed: () => WalletTransferScreen.open(
-                                context,
-                                businessId: branchId,
-                              ),
-                              icon: const Icon(
-                                  Icons.account_balance_wallet_outlined),
-                              label: Text(
-                                'تحويل رصيد محفظة ${b['businessName'] ?? b['name'] ?? 'الفرع'}',
-                              ),
+                                  onTap: _opening ? null : () => _open(b),
+                                ),
+                                if ((b['businessId'] ?? b['id'])
+                                    case final String branchId
+                                    when branchId.isNotEmpty &&
+                                        b['status'] == 'approved') ...[
+                                  const _ManagementDivider(),
+                                  _ManagementRow(
+                                    icon: Icons.account_balance_wallet_outlined,
+                                    title: 'تحويل رصيد المحفظة',
+                                    onTap: () => WalletTransferScreen.open(
+                                        context,
+                                        businessId: branchId),
+                                  ),
+                                ],
+                              ],
                             ),
+                          ),
                         ],
                         const SizedBox(height: 16),
                         FilledButton.icon(
@@ -643,71 +705,85 @@ class _MerchantBusinessesScreenState
                                       }[draft['reviewStatus']] ??
                                       'مسودة'),
                                   onTap: () => _draft(draft))),
-                        const SizedBox(height: 10),
-                        OutlinedButton.icon(
-                          onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                                builder: (_) =>
-                                    const MerchantWalletAccountsScreen()),
-                          ),
-                          icon:
-                              const Icon(Icons.account_balance_wallet_outlined),
-                          label: const Text('المحافظ والصلاحيات المالية'),
-                        ),
-                        const SizedBox(height: 24),
-                        OutlinedButton.icon(
-                          style: shortcutStyle,
-                          onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                                builder: (_) =>
-                                    const NotificationSettingsPage()),
-                          ),
-                          icon: const Icon(Icons.notifications_active_outlined),
-                          label: const Text('إعدادات الإشعارات'),
-                        ),
-                        const SizedBox(height: 8),
-                        OutlinedButton.icon(
-                          style: shortcutStyle,
-                          onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                                builder: (_) => const MerchantOwnerBranchesScreen.staff()),
-                          ),
-                          icon: const Icon(Icons.groups_outlined),
-                          label: const Text('فرق الفروع والدعوات'),
-                        ),
-                        const SizedBox(height: 8),
-                        OutlinedButton.icon(
-                          style: shortcutStyle,
-                          onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                                builder: (_) => const PersonProfileScreen()),
-                          ),
-                          icon: const Icon(Icons.person_outline),
-                          label: const Text('بياناتي الشخصية'),
-                        ),
-                        if (AppConfig.ownershipTransferEnabled) ...[
-                          const SizedBox(height: 8),
-                          OutlinedButton.icon(
-                            style: shortcutStyle,
-                            onPressed: () => Navigator.of(context).push(
+                        const SizedBox(height: 22),
+                        heading('الإدارة المالية'),
+                        Card(
+                          clipBehavior: Clip.antiAlias,
+                          child: _ManagementRow(
+                            icon: Icons.account_balance_wallet_outlined,
+                            title: 'المحافظ والصلاحيات المالية',
+                            onTap: () => Navigator.of(context).push(
                               MaterialPageRoute(
                                   builder: (_) =>
-                                      const OwnershipTransferScreen()),
+                                      const MerchantWalletAccountsScreen()),
                             ),
-                            icon: const Icon(Icons.swap_horiz_rounded),
-                            label: const Text('طلبات نقل الملكية'),
                           ),
-                        ],
-                        const SizedBox(height: 12),
-                        TextButton(
-                          style:
-                              TextButton.styleFrom(minimumSize: buttonHeight),
-                          onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                                builder: (_) => const DeleteAccountScreen(
-                                    scope: 'ACCOUNT')),
-                          ),
-                          child: const Text('إدارة حذف حسابي الشخصي'),
+                        ),
+                        const SizedBox(height: 16),
+                        heading('الإعدادات والإدارة'),
+                        Card(
+                          clipBehavior: Clip.antiAlias,
+                          child: Column(children: [
+                            _ManagementRow(
+                              icon: Icons.groups_outlined,
+                              title: 'فرق الفروع والدعوات',
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute(
+                                    builder: (_) =>
+                                        const MerchantOwnerBranchesScreen
+                                            .staff()),
+                              ),
+                            ),
+                            const _ManagementDivider(),
+                            _ManagementRow(
+                              icon: Icons.notifications_none_rounded,
+                              title: 'إعدادات الإشعارات',
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute(
+                                    builder: (_) =>
+                                        const NotificationSettingsPage()),
+                              ),
+                            ),
+                            if (AppConfig.ownershipTransferEnabled) ...[
+                              const _ManagementDivider(),
+                              _ManagementRow(
+                                icon: Icons.swap_horiz_rounded,
+                                title: 'طلبات نقل الملكية',
+                                onTap: () => Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                      builder: (_) =>
+                                          const OwnershipTransferScreen()),
+                                ),
+                              ),
+                            ],
+                          ]),
+                        ),
+                        const SizedBox(height: 16),
+                        heading('الحساب الشخصي'),
+                        Card(
+                          clipBehavior: Clip.antiAlias,
+                          child: Column(children: [
+                            _ManagementRow(
+                              icon: Icons.person_outline,
+                              title: 'بياناتي الشخصية',
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute(
+                                    builder: (_) =>
+                                        const PersonProfileScreen()),
+                              ),
+                            ),
+                            const _ManagementDivider(),
+                            _ManagementRow(
+                              icon: Icons.delete_outline,
+                              title: 'إدارة حذف حسابي الشخصي',
+                              destructive: true,
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute(
+                                    builder: (_) => const DeleteAccountScreen(
+                                        scope: 'ACCOUNT')),
+                              ),
+                            ),
+                          ]),
                         ),
                       ],
                     ),
@@ -718,4 +794,95 @@ class _MerchantBusinessesScreenState
           }),
         ),
       );
+}
+
+class _ManagementDivider extends StatelessWidget {
+  const _ManagementDivider();
+
+  @override
+  Widget build(BuildContext context) => Divider(
+        height: 1,
+        indent: 14,
+        endIndent: 14,
+        color: WhizzColors.borderPrimary,
+      );
+}
+
+class _ManagementRow extends StatelessWidget {
+  const _ManagementRow({
+    required this.icon,
+    required this.title,
+    required this.onTap,
+    this.destructive = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final VoidCallback onTap;
+  final bool destructive;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = destructive
+        ? Theme.of(context).colorScheme.error
+        : WhizzColors.secondary;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+      leading: Icon(icon, color: color),
+      title: Text(title,
+          style: TextStyle(
+              fontFamily: 'Tajawal',
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: color)),
+      trailing: const Icon(Icons.chevron_left,
+          color: WhizzColors.secondary, textDirection: TextDirection.ltr),
+      onTap: onTap,
+    );
+  }
+}
+
+class _BusinessStatus extends StatelessWidget {
+  const _BusinessStatus({required this.status});
+  final String? status;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = switch (status) {
+      'approved' => 'معتمد',
+      'active' => 'نشط',
+      'rejected' => 'لم تتم الموافقة',
+      'suspended' => 'معلّق',
+      'inactive' || 'disabled' => 'غير مفعّل',
+      'draft' => 'مسودة',
+      _ => 'قيد المراجعة',
+    };
+    final approved = status == 'approved' || status == 'active';
+    final color = approved ? const Color(0xFF14633B) : const Color(0xFF536078);
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: approved ? const Color(0xFFE6F5EB) : const Color(0xFFF0F3F8),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          child: Wrap(
+            spacing: 5,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Icon(Icons.circle, size: 7, color: color),
+              Text(label,
+                  style: TextStyle(
+                      fontFamily: 'Tajawal',
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: color)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
