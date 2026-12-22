@@ -13,11 +13,15 @@ const returnConditionLabels = <String, String>{
 class ReturnItemReceiptEditor extends StatefulWidget {
   final Map<String, dynamic> manifest;
   final bool enabled;
+  final String? instructions;
+  final bool startAtZero;
   final ValueChanged<List<Map<String, dynamic>>?> onChanged;
   const ReturnItemReceiptEditor(
       {super.key,
       required this.manifest,
       required this.enabled,
+      this.instructions,
+      this.startAtZero = false,
       required this.onChanged});
   @override
   State<ReturnItemReceiptEditor> createState() =>
@@ -27,6 +31,17 @@ class ReturnItemReceiptEditor extends StatefulWidget {
 class _ReturnItemReceiptEditorState extends State<ReturnItemReceiptEditor> {
   final drafts = <String, Map<String, dynamic>>{};
   late final lines = List<Map<String, dynamic>>.from(widget.manifest['lines']);
+  @override
+  void initState() {
+    super.initState();
+    if (widget.startAtZero) {
+      for (final line in lines) {
+        final id = line['lineId'] as String;
+        drafts[id] = {'lineId': id, 'receivedQty': 0, 'condition': 'MISSING'};
+      }
+    }
+  }
+
   void change(Map<String, dynamic> line, {String? qty, String? condition}) {
     final id = line['lineId'] as String;
     final draft = drafts.putIfAbsent(id, () => {'lineId': id});
@@ -60,7 +75,7 @@ class _ReturnItemReceiptEditorState extends State<ReturnItemReceiptEditor> {
       Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const Text('مطابقة كميات المرتجع',
             style: TextStyle(fontWeight: FontWeight.bold)),
-        const Text(
+        Text(widget.instructions ??
             'سجّل ما استلمته فعليًا لكل صنف. الباقي عهدة غير محسومة؛ لا يثبت فقده أو مسؤولية السائق. استلام الطعام لا يصرح بإعادة تقديمه.'),
         for (final line in lines)
           Card(
@@ -73,6 +88,7 @@ class _ReturnItemReceiptEditorState extends State<ReturnItemReceiptEditor> {
                             '${line['name']} — المتوقع ${line['expectedQty']}'),
                         TextFormField(
                           key: ValueKey('return-qty-${line['lineId']}'),
+                          initialValue: widget.startAtZero ? '0' : null,
                           enabled: widget.enabled,
                           decoration: InputDecoration(
                               labelText: 'الكمية المستلمة — ${line['name']}'),

@@ -113,6 +113,29 @@ class DeviceApi extends BranchDeviceService {
   }
 }
 
+class FullRosterDeviceApi extends DeviceApi {
+  @override
+  Future<Map<String, dynamic>> call(String token, Map<String, dynamic> body,
+      {String? session}) async {
+    final result = await super.call(token, body, session: session);
+    if (body['action'] != 'reception') return result;
+    return {
+      ...result,
+      'ordersEnabled': true,
+      'pushRegistered': true,
+      'staff': [
+        for (var i = 0; i < 12; i++)
+          {
+            'displayName': i == 0 ? 'أحمد' : 'موظف $i',
+            'operatorRef': 'operator-$i',
+            'role': 'OPERATIONAL_EMPLOYEE',
+            'pinReady': true,
+          },
+      ],
+    };
+  }
+}
+
 class SwitchingDeviceApi extends DeviceApi {
   @override
   Future<Map<String, dynamic>> call(String token, Map<String, dynamic> body,
@@ -184,6 +207,8 @@ Future<void> unlock(WidgetTester t, {bool settle = true}) async {
   await t.tap(find.text('أحمد'));
   await t.pumpAndSettle();
   await t.enterText(find.byType(TextField), '147258');
+  await t.pump();
+  await t.ensureVisible(find.text('فتح المهام'));
   await t.tap(find.text('فتح المهام'));
   if (settle) {
     await t.pumpAndSettle();
@@ -265,7 +290,7 @@ void main() {
       ),
     ));
     await paint();
-    expect(find.text('طلبات جديدة: 1'), findsOneWidget);
+    expect(find.text('طلب جديد واحد'), findsOneWidget);
     active.value = 1;
     second.offline = true;
     await first.operation('first-device', 'merchant/order/o/confirm',
@@ -274,11 +299,11 @@ void main() {
     await paint();
     expect(
         find.text('انتهت مهلة استجابة الخادم. أعد المحاولة.'), findsOneWidget);
-    expect(find.text('طلبات جديدة: 1'), findsOneWidget);
+    expect(find.text('تعذّر تحديث الطلبات'), findsOneWidget);
     second.offline = false;
     await t.pump(const Duration(seconds: 15));
     await paint();
-    expect(find.text('طلبات جديدة: 0'), findsOneWidget);
+    expect(find.text('لا توجد طلبات جديدة'), findsOneWidget);
     expect(second.orderSessions.every((session) => session == null), true);
     await expectLater(
         second.operation('second-device', 'merchant/order/o/confirm',
@@ -437,7 +462,7 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('مدير الفرع · جاهز لفتح المهام'), findsOneWidget);
+    expect(find.text('مدير الفرع', findRichText: true), findsOneWidget);
     Future<void> openSheet() async {
       await tester.tap(find.byTooltip('خيارات جهاز التشغيل'));
       await tester.pumpAndSettle();
@@ -484,7 +509,7 @@ void main() {
       (t) async {
     final api = DeviceApi()..operational = true;
     await open(t, api);
-    expect(find.text('طلبات جديدة: 0'), findsOneWidget);
+    expect(find.text('لا توجد طلبات جديدة'), findsOneWidget);
     expect(api.orderSessions, [null]);
     await unlock(t);
     expect(find.byType(OrdersPage), findsOneWidget);
@@ -494,7 +519,7 @@ void main() {
     await t.tap(find.byTooltip('قفل مهامي'));
     await t.pumpAndSettle();
     expect(find.byType(OrdersPage), findsNothing);
-    expect(find.text('طلبات جديدة: 0'), findsOneWidget);
+    expect(find.text('لا توجد طلبات جديدة'), findsOneWidget);
     expect(api.calls, contains('lock'));
     await t.pump(const Duration(seconds: 15));
     await t.pumpAndSettle();
@@ -545,6 +570,103 @@ void main() {
     await t.pump(const Duration(milliseconds: 350));
   });
 
+  testWidgets('operator selection adapts its grid and searches only the roster',
+      (t) async {
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final api = FullRosterDeviceApi();
+    await t.binding.setSurfaceSize(const Size(320, 640));
+    await open(t, api);
+    final first = find.text('أحمد');
+    final second = find.text('موظف 1');
+    expect(t.getTopLeft(second).dy, greaterThan(t.getTopLeft(first).dy));
+    for (final size in const [
+      Size(844, 390),
+      Size(820, 1060),
+      Size(1280, 800),
+      Size(1920, 1080)
+    ]) {
+      await t.binding.setSurfaceSize(size);
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(second).dy, t.getTopLeft(first).dy);
+      expect(t.takeException(), isNull, reason: 'layout at $size');
+    }
+    await t.enterText(find.byType(TextField), 'احمد');
+    await t.pumpAndSettle();
+    expect(first, findsOneWidget);
+    expect(second, findsNothing);
+    expect(find.text('موظف تشغيلي', findRichText: true), findsOneWidget);
+    await t.tap(find.byTooltip('مسح البحث'));
+    await t.pumpAndSettle();
+    expect(second, findsOneWidget);
+    expect(api.calls, isNot(contains('unlock')));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('pull to refresh keeps the rounded operator panel in place',
+      (t) async {
+    final api = DeviceApi();
+    await open(t, api);
+    final refresh = find.byType(RefreshIndicator);
+    final frame = find.ancestor(of: refresh, matching: find.byType(ClipRRect));
+    final branch = find.text('فتوش');
+    final frameTop = t.getTopLeft(frame);
+    final branchTop = t.getTopLeft(branch);
+    final before = api.calls.where((call) => call == 'reception').length;
+
+    final gesture = await t.startGesture(t.getCenter(refresh));
+    await gesture.moveBy(const Offset(0, 60));
+    await t.pump();
+    await gesture.moveBy(const Offset(0, 200));
+    await t.pump();
+    expect(t.getTopLeft(branch).dy, greaterThan(branchTop.dy));
+    expect(t.getTopLeft(frame), frameTop);
+
+    await gesture.up();
+    await t.pumpAndSettle();
+    expect(
+        api.calls.where((call) => call == 'reception'), hasLength(before + 1));
+    expect(t.getTopLeft(branch), branchTop);
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
+
+  testWidgets('PIN keypad deletes a digit and unlocks only after confirmation',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final api = DeviceApi();
+    await open(t, api);
+    await t.tap(find.text('أحمد'));
+    await t.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    final submit = find.widgetWithText(FilledButton, 'فتح المهام');
+    expect(t.widget<FilledButton>(submit).onPressed, isNull);
+    for (final digit in ['1', '4', '7', '2', '5', '9']) {
+      await t.tap(find.widgetWithText(TextButton, digit));
+      await t.pump();
+    }
+    final pinField =
+        t.getRect(find.byKey(const ValueKey('operator-pin-field')));
+    for (var i = 0; i < 6; i++) {
+      final dot = t.getRect(find.byKey(ValueKey(('operator-pin-dot', i))));
+      expect(pinField.contains(dot.topLeft), isTrue);
+      expect(pinField.contains(dot.bottomRight), isTrue);
+      expect(dot.center.dy, pinField.center.dy);
+    }
+    await t.tap(find.byTooltip('حذف رقم'));
+    await t.pump();
+    expect(t.widget<FilledButton>(submit).onPressed, isNull);
+    await t.tap(find.widgetWithText(TextButton, '8'));
+    await t.pump();
+    expect(api.calls, isNot(contains('unlock')));
+    await t.tap(submit);
+    await t.pumpAndSettle();
+    expect(api.requests.singleWhere((r) => r['action'] == 'unlock')['pin'],
+        '147258');
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('two operators switch with separate PIN prompts and sessions',
       (t) async {
     await t.binding.setSurfaceSize(const Size(540, 1000));
@@ -556,11 +678,19 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('فتح مهام $name'), findsOneWidget);
       await t.enterText(find.byType(TextField), '147258');
+      await t.pump();
+      await t.ensureVisible(find.text('فتح المهام'));
       await t.tap(find.text('فتح المهام'));
       await t.pumpAndSettle();
       expect(find.byType(OrdersPage), findsOneWidget);
       if (name == 'علي') {
-        await t.tap(find.byTooltip('قفل مهامي'));
+        if (const bool.fromEnvironment('MERCHANT_DUAL_MODE_PREVIEW')) {
+          await t.tap(find.byTooltip('قفل الجلسة'));
+          await t.pumpAndSettle();
+          await t.tap(find.text('تأكيد القفل'));
+        } else {
+          await t.tap(find.byTooltip('قفل مهامي'));
+        }
         await t.pumpAndSettle();
         expect(find.byType(OrdersPage), findsNothing);
         expect(api.calls, contains('lock'));
@@ -585,7 +715,11 @@ void main() {
     await open(t, api);
     expect(find.text('القائمة'), findsNothing);
     await unlock(t);
-    expect(find.byTooltip('قفل مهامي'), findsOneWidget);
+    expect(
+        find.byTooltip(const bool.fromEnvironment('MERCHANT_DUAL_MODE_PREVIEW')
+            ? 'قفل الجلسة'
+            : 'قفل مهامي'),
+        findsOneWidget);
     expect(find.byType(BusinessDashboard), findsOneWidget);
     expect(find.byType(OrdersPage), findsOneWidget);
     expect(find.text('المنتجات'), findsOneWidget);

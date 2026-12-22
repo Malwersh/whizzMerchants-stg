@@ -1,3 +1,4 @@
+import '../core/design_system/merchant_management_theme.dart';
 import '../services/branch_employee_access.dart';
 import '../services/branch_settlement_service.dart';
 import 'merchant_payouts_screen.dart';
@@ -32,6 +33,7 @@ import '../core/utils/app_logger.dart';
 class ProfileSettingsPage extends ConsumerStatefulWidget {
   final Business business;
   final BranchEmployeeAccess? employeeAccess;
+  final bool managementDesign;
   final List<Order> orders;
   final Function(int)? onNavigateToPage;
   final Function(String, OrderStatus)? onOrderUpdated;
@@ -40,6 +42,7 @@ class ProfileSettingsPage extends ConsumerStatefulWidget {
     super.key,
     required this.business,
     this.employeeAccess,
+    this.managementDesign = false,
     required this.orders,
     this.onNavigateToPage,
     this.onOrderUpdated,
@@ -101,6 +104,21 @@ class _ProfileSettingsPageState extends ConsumerState<ProfileSettingsPage> {
     required VoidCallback onTap,
   }) {
     final theme = Theme.of(context);
+    if (widget.managementDesign) {
+      final layout = MerchantManagementTheme.of(context);
+      return Card(
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          minTileHeight: layout.tablet ? 72 : 64,
+          contentPadding: EdgeInsets.symmetric(horizontal: layout.gutter),
+          leading: Icon(icon, color: MerchantManagementTheme.navy),
+          title: Text(title, style: theme.textTheme.titleMedium),
+          subtitle: Text(subtitle, style: theme.textTheme.bodySmall),
+          trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
+          onTap: onTap,
+        ),
+      );
+    }
 
     return Container(
       decoration: BoxDecoration(
@@ -251,14 +269,21 @@ class _ProfileSettingsPageState extends ConsumerState<ProfileSettingsPage> {
     final access = widget.employeeAccess;
 
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: widget.managementDesign
+          ? MerchantManagementTheme.background
+          : Colors.white,
       body: SafeArea(
         child: ListView(
-          padding: EdgeInsets.all(AppSpacing.lg),
+          padding: EdgeInsets.all(widget.managementDesign
+              ? MerchantManagementTheme.of(context).gutter
+              : AppSpacing.lg),
           children: [
             Text(
               arabic ? 'إدارة الفرع' : 'Branch management',
-              style: theme.textTheme.titleMedium?.copyWith(
+              style: (widget.managementDesign
+                      ? theme.textTheme.headlineSmall
+                      : theme.textTheme.titleMedium)
+                  ?.copyWith(
                 color: WhizzColors.secondary,
                 fontWeight: FontWeight.w700,
               ),

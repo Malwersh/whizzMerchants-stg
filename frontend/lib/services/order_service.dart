@@ -92,6 +92,48 @@ class OrderService {
     throw AuthTokenExpiredException('Could not refresh merchant session');
   }
 
+  Future<Map<String, dynamic>> getOfferAnalytics(
+    String businessId,
+    String offerId, {
+    required DateTime from,
+    required DateTime to,
+    String? orderDay,
+  }) async {
+    final uri = Uri.parse(
+      '$_ordersBase/merchant/orders/${Uri.encodeComponent(businessId)}',
+    ).replace(queryParameters: {
+      'administration': 'true',
+      'view': 'analytics',
+      'offerId': offerId,
+      if (orderDay != null) 'orderDay': orderDay,
+      'businessId': businessId,
+      'from': from.toUtc().toIso8601String(),
+      'to': to.toUtc().toIso8601String(),
+    });
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final token = await _getToken(orderApi: true);
+      if (token == null) throw AuthTokenExpiredException('Auth token missing');
+      final response = await http.get(uri, headers: {
+        'Authorization': 'Bearer $token',
+      }).timeout(const Duration(seconds: 18));
+      if (response.statusCode == 401 && attempt == 0) {
+        await TokenRefreshService.refreshTokens();
+        continue;
+      }
+      if (response.statusCode == 422) {
+        throw StateError('الفترة تحتوي على طلبات كثيرة. اختر فترة أقصر.');
+      }
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        if (data['offerAnalytics'] is Map<String, dynamic>) {
+          return data['offerAnalytics'] as Map<String, dynamic>;
+        }
+      }
+      throw StateError('تعذر تحميل نتائج العرض.');
+    }
+    throw AuthTokenExpiredException('Could not refresh merchant session');
+  }
+
   Future<List<Order>> getMerchantOrders(String? businessId,
           {String? status}) async =>
       (await getMerchantOrdersPage(businessId, status: status)).orders;

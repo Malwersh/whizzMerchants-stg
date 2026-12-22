@@ -434,6 +434,18 @@ test('store preview lists operational staff and leaves finance-only memberships 
  assert.equal(legacy.staff.some(member=>member.subjectId==='finance'),true);
 });
 
+test('both split order assignments can unlock an approved device and keep only their grants',async()=>{
+ for(const actions of [['orders.accept','orders.reject'],['orders.prepare','orders.ready']]){
+  const f=fixture(),permissions=['branch.read','orders.read',...actions];
+  explicit(f,permissions);
+  const device=await unlocked(f);
+  const session=await f.runtime(device.deviceToken,{action:'unlock',subjectId:'employee',pin:'147258',storeOnly:true});
+  assert.ok(session.staffSession);
+  const profile=await f.runtime(device.deviceToken,{action:'profile'},session.staffSession);
+  assert.deepEqual(Array.from(profile.staff.permissions).sort(),permissions.sort());
+ }
+});
+
 test('store roster and sessions respect effective central grants and keep reception available on policy outage', async () => {
  const f=fixture(),policy=explicit(f,['branch.read','orders.read']);
  const device=await unlocked(f);

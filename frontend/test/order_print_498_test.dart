@@ -37,6 +37,30 @@ void main() {
           updatedAt: DateTime.now().add(const Duration(minutes: 1)),
           createdAt: DateTime(2026, 11, 10));
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  test('a saved gift appears once on each receipt without raising the total',
+      () {
+    final original = order();
+    final gifted = Order.fromJson({
+      ...original.toJson(),
+      'items': [
+        ...original.items.map((item) => item.toJson()),
+        {
+          'itemId': 'p',
+          'name': 'بيتزا',
+          'quantity': 1,
+          'unitPrice': 0,
+          'benefitKind': 'MERCHANT_GIFT',
+        },
+      ],
+    });
+    final restored = Order.fromJson(gifted.toJson());
+    expect(restored.totalAmount, original.totalAmount);
+    expect(restored.items.last.totalPrice, 0);
+    for (final type in ['kitchen', 'customer']) {
+      final lines = OrderPrintService.lines(restored, type);
+      expect(lines.where((line) => line.contains('بيتزا · هدية')), hasLength(1));
+    }
+  });
   test('the saved short number prints on both receipts and survives reprint',
       () {
     final saved = Order.fromJson({

@@ -7,7 +7,7 @@ const T='staging-MerchantPlatform',B='WhizzMerchants_Businesses',D='staging-Acco
 const now=()=>Math.floor(Date.now()/1000);
 const STAFF_SESSION_IDLE_SECONDS=2*3600;
 const operatorReference=(token,sub)=>createHmac('sha256',token).update('staff-roster:'+sub).digest('base64url');
-const OWNER_STORE_PERMISSIONS=['orders.read','orders.accept','orders.reject','orders.prepare','orders.ready','orders.handover','orders.cancel_after_acceptance','orders.return_readiness','orders.return_receipt','branch.read','branch.status.write','menu.read','menu.availability.write'];
+const OWNER_STORE_PERMISSIONS=['orders.read','orders.accept','orders.reject','orders.prepare','orders.ready','orders.handover','orders.cancel_after_acceptance','orders.return_readiness','orders.return_receipt','orders.post_delivery_return_receipt','branch.read','branch.status.write','menu.read','menu.availability.write'];
 const validOwnerPin=(p,b)=>p?.actorType==='OWNER'&&p.subjectId===b.ownerId&&p.ownerId===b.ownerId&&p.businessId===b.businessId&&p.status==='ACTIVE'&&p.attempts<5;
 function canPrintOrders({permissions,authorization,m}){
  const explicit=permissions??authorization?.permissions;
@@ -522,10 +522,14 @@ async function runtime(db,event,input){
    confirm_return:['orders.return_receipt'],
    read_return_continuation:['orders.return_receipt'],
    receive_return_remainder:['orders.return_receipt'],
+   list_post_delivery_returns:['orders.post_delivery_return_receipt'],
+   read_post_delivery_return:['orders.post_delivery_return_receipt'],
+   record_post_delivery_receipt:['orders.post_delivery_return_receipt'],
   };
   if(!Object.hasOwn(permissions,operation)||!body||typeof body!=='object'||Array.isArray(body)||body.branchId!==b.businessId)sec.fail('INVALID_ORDER_ACTION',400);
   const mode=permissions[operation].includes('orders.cancel_after_acceptance')?'FINANCIAL_COD_ASSIGNMENTS_MODE':'FINANCIAL_COD_RETURNS_MODE';
-  if(process.env[mode]!=='REQUIRED')sec.fail('COD_RETURNS_DISABLED');
+  const postDelivery=permissions[operation].includes('orders.post_delivery_return_receipt');
+  if(postDelivery?process.env.POST_DELIVERY_GOODS_RETURNS_ENABLED!=='true':process.env[mode]!=='REQUIRED')sec.fail('COD_RETURNS_DISABLED');
   const staff=await employeeAccess(db,event,{b,d},{allowOwner:true});
   if(staff.s.storeOnly!==true||!permissions[operation].some(id=>(staff.permissions??staff.authorization?.permissions)?.includes(id)))sec.fail('PERMISSION_REQUIRED');
   return require('./merchant_handover_proxy').invoke({action:'merchant_device_exception',operation,body,deviceToken:token,
@@ -574,8 +578,8 @@ async function runtime(db,event,input){
   await tx(db,[...common,{ConditionCheck:{TableName:table,Key:key,ConditionExpression:condition,ExpressionAttributeNames:names,ExpressionAttributeValues:{':branch':b.businessId,':status':order.status}}}]);
   return {verified:true,businessId:b.businessId,orderId:input.orderId};
  }
- if(s.storeOnly===true&&['discounts_list','discounts_create','discounts_update','discounts_status','discounts_delete','set_order_reception','manager_pos_settings','manager_kitchen_screens'].includes(input.action))sec.fail('PERMISSION_REQUIRED');
- if(['discounts_list','discounts_create','discounts_update','discounts_status','discounts_delete'].includes(input.action))return require('./branch_device_discounts').execute(db,{b,d,s,m,authorization,common},input);
+ if(s.storeOnly===true&&['discounts_list','discounts_create','discounts_update','discounts_extend','discounts_increase_budget','discounts_publish_revision','discounts_status','discounts_delete','set_order_reception','manager_pos_settings','manager_kitchen_screens'].includes(input.action))sec.fail('PERMISSION_REQUIRED');
+ if(['discounts_list','discounts_create','discounts_update','discounts_extend','discounts_increase_budget','discounts_publish_revision','discounts_status','discounts_delete'].includes(input.action))return require('./branch_device_discounts').execute(db,{b,d,s,m,authorization,common},input);
  if(['read_order_reception','set_order_reception','pause_orders'].includes(input.action))return require('../shared/order-reception').execute(db,b,{subjectId:s.subjectId,ownerId:b.ownerId,name:m.displayName,role:m.role},common,input,(permissions??authorization?.permissions)?.includes('branch.status.write')===true);
  if(['read_status','set_status'].includes(input.action))return require('./branch_device_status').execute(db,{b,d,s,m,authorization,permissions,common},input);
  if(['manager_pos_settings','manager_kitchen_screens'].includes(input.action)){
@@ -653,12 +657,13 @@ async function managerSettings(db,{b,s,m,authorization,common},input){
   }
   if(process.env.KITCHEN_DISPLAY_ENABLED!=='true')sec.fail('KITCHEN_NOT_ENABLED',503);
   const {action,...settings}=input;
-  const binding={businessId:b.businessId,ownerId:b.ownerId,businessName:b.businessName||b.name,guards:common};
-  const kitchen=require('../../kitchen-display/pairing').createService({db,ownerAccess:async(_,id)=>{
+  const binding={businessId:b.businessId,ownerId:b.ownerId,businessName:b.businessName||b.name,branchName:b.branchName,guards:common};
+  const kitchen=require('../../kitchen-display/pairing').createService({db,delegated:true,ownerAccess:async(_,id)=>{
    if(id!==b.businessId)sec.fail('BRANCH_SCOPE_REQUIRED');
    return binding;
   }});
   const {operation,...details}=settings;
+  if(operation==='revoke')sec.fail('OWNER_REQUIRED',403);
   await tx(db,common);
   const result=await kitchen.management({sub:s.subjectId},{...details,businessId:b.businessId,action:operation});
   if(operation==='list')await tx(db,common);

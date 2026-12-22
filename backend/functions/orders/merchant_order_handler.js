@@ -10,7 +10,7 @@ const { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand, QueryComm
 const { SNSClient, PublishCommand, CreatePlatformEndpointCommand } = require('@aws-sdk/client-sns');
 const { ApiGatewayManagementApiClient, PostToConnectionCommand } = require('@aws-sdk/client-apigatewaymanagementapi');
 
-const { parseAnalyticsPeriod, readMerchantAnalytics } = require('./merchant-analytics.cjs');
+const { parseAnalyticsPeriod, offerAnalyticsDay, readMerchantAnalytics, readMerchantOfferAnalytics } = require('./merchant-analytics.cjs');
 const { sendMerchantOrderPush } = require('./central_push_service');
 const { triggerDriverAssignment } = require('./central-platform-integration');
 const { forwardAcceptedOrder } = require('./pos_forwarding_service');
@@ -159,6 +159,28 @@ exports.handler = async (event) => {
                 const period = parseAnalyticsPeriod(event.queryStringParameters);
                 if (!period) return createResponse(400, { success: false, code: 'INVALID_ANALYTICS_PERIOD' });
                 try {
+                    const offerId = event.queryStringParameters.offerId;
+                    if (offerId !== undefined) {
+                        if (!actor.administrationGuards || actor.ownerId !== actor.sub) {
+                            return createResponse(403, { success: false, code: 'OWNER_REQUIRED' });
+                        }
+                        if (!/^[\w-]{1,150}$/.test(offerId)) {
+                            return createResponse(400, { success: false, code: 'INVALID_OFFER_ID' });
+                        }
+                        const { orderDay } = event.queryStringParameters;
+                        const includeOrders = orderDay !== undefined;
+                        const offerPeriod = includeOrders ? offerAnalyticsDay(orderDay, period) : period;
+                        if (!offerPeriod) {
+                            return createResponse(400, { success: false, code: 'INVALID_OFFER_ANALYTICS_DAY' });
+                        }
+                        const offerAnalytics = await readMerchantOfferAnalytics({
+                            query: input => lifecycleRawDb.send(new QueryCommand(input)),
+                            get: input => lifecycleRawDb.send(new GetCommand(input)),
+                            ordersTable: ORDERS_TABLE, businessId: actor.businessId,
+                            period: offerPeriod, offerId, includeOrders,
+                        });
+                        return createResponse(200, { success: true, offerAnalytics });
+                    }
                     const analytics = await readMerchantAnalytics({
                         query: input => lifecycleRawDb.send(new QueryCommand(input)),
                         ordersTable: ORDERS_TABLE,
@@ -169,6 +191,9 @@ exports.handler = async (event) => {
                     });
                     return createResponse(200, { success: true, analytics });
                 } catch (error) {
+                    if (error.message === 'OFFER_ANALYTICS_PERIOD_TOO_LARGE') {
+                        return createResponse(422, { success: false, code: error.message });
+                    }
                     console.error('Merchant analytics failed', { name: error.name });
                     return createResponse(503, { success: false, code: 'ANALYTICS_UNAVAILABLE' });
                 }
@@ -510,6 +535,50 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
             });
         }
 
+        // Authorized personal owner monitoring only. Keep a failed projection
+        // from hiding the order or showing a guessed financial outcome.
+        const returnsByOrder = new Map();
+        const holds = process.env.POST_DELIVERY_RETURNS_HOLDS_TABLE;
+        if (ownerMonitoring && actor.businessId === businessId && holds &&
+            (process.env.STAGE ?? process.env.ENVIRONMENT) === 'staging' &&
+            process.env.POST_DELIVERY_GOODS_RETURNS_ENABLED === 'true') {
+            const orderIds = [...new Set(limitedOrders.filter(order =>
+                order && ['delivered', 'completed'].includes(order.status) &&
+                resolveBusinessId(order) === businessId &&
+                typeof order.orderId === 'string' && order.orderId
+            ).map(order => order.orderId))];
+            for (let index = 0; index < orderIds.length; index += 50) {
+                const ids = orderIds.slice(index, index + 50);
+                try {
+                    const result = await lifecycleRawDb.send(new BatchGetCommand({
+                        RequestItems: {[holds]: {
+                            ConsistentRead: true,
+                            Keys: ids.flatMap(orderId => [
+                                {orderId, sk: 'POST_DELIVERY_GOODS_RETURN'},
+                                {orderId, sk: 'POST_DELIVERY_UNIT_REFUNDS'},
+                            ]),
+                            ProjectionExpression: 'orderId,branchId,kind,#s,refunds',
+                            ExpressionAttributeNames: {'#s': 'status'},
+                        }},
+                    }));
+                    const rows = (result.Responses?.[holds] ?? []).filter(row =>
+                        row.branchId === businessId && ids.includes(row.orderId));
+                    for (const plan of rows.filter(row => row.kind === 'POST_DELIVERY_GOODS_RETURN')) {
+                        const reserve = rows.find(row => row.orderId === plan.orderId &&
+                            row.kind === 'POST_DELIVERY_UNIT_REFUNDS');
+                        returnsByOrder.set(plan.orderId, {
+                            status: plan.status,
+                            cashRefundRecorded: reserve?.refunds?.some(entry =>
+                                entry.channel === 'CASH' && entry.status === 'PAID' &&
+                                entry.journal?.journalId && entry.journal?.digest) === true,
+                        });
+                    }
+                } catch (error) {
+                    console.warn('Post-delivery return summary unavailable:', error?.name);
+                }
+            }
+        }
+
         // Transform orders for display - Use only total field for pricing and status field for order status
         const transformedOrders = await Promise.all(limitedOrders.filter(Boolean).map(async order => {
             const photo = await photoFor(order);
@@ -571,6 +640,8 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
             
             return {
                 exceptionPolicyVersion:order.exceptionPolicy?.version||null, exceptionCancellation:order.exceptionCancellation||null, driverSearchUnavailable:order.financialSearch?.status==='no_driver_available'&&order.dispatchStatus==='no_driver_available', merchantHandover:order.merchantHandover||null, financialAssignment: financialOrderAssignment(order),
+                ...(returnsByOrder.has(order.orderId)
+                    ? { postDeliveryReturn: returnsByOrder.get(order.orderId) } : {}),
                 id: order.orderId, // alias for frontend models expecting `id`
                 orderId: order.orderId,
                 orderNumber: orderNumber,

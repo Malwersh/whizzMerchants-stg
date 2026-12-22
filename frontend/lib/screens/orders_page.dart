@@ -1,3 +1,6 @@
+import '../core/design_system/merchant_management_theme.dart';
+import '../widgets/branch_employee_status_control.dart';
+import '../widgets/store_order_colors.dart';
 import 'staff_grant_editor.dart' show staffRoleLabel;
 import '../widgets/store_order_queue.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -13,6 +16,7 @@ import '../services/merchant_order_tabs.dart';
 import '../services/merchant_order_alerts.dart';
 import '../widgets/preparation_time_sheet.dart';
 import 'order_return_screen.dart';
+import 'post_delivery_receipt_panel.dart';
 import 'order_cancellation_screen.dart';
 import '../services/branch_employee_access.dart';
 import '../services/branch_device_service.dart';
@@ -32,6 +36,7 @@ import '../services/order_cache_service.dart';
 import '../services/push_notifications_service.dart';
 import '../screens/auth/auth_screen.dart';
 import '../widgets/order_card.dart';
+import '../widgets/merchant_handover_button.dart';
 import '../widgets/cancel_reason_bottom_sheet.dart';
 import '../providers/session_provider.dart';
 import '../core/design_system/design_system.dart';
@@ -64,6 +69,13 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   List<Order> _orders = [];
   List<Order> _archiveOrders = [];
   static const _allArchived = 'archive';
+  static const _postDeliveryReturns = 'post-delivery-returns';
+  static const _postDeliveryPermission = 'orders.post_delivery_return_receipt';
+  Set<String> _pendingReceiptOrders = {};
+  bool _morePendingReceipts = false;
+  String? _pendingReceiptCursor;
+  int _receiptListRequest = 0;
+  DateTime? _lastReceiptListRequest;
   Map<String, int> _archiveNextOffsets = {};
   int _archiveRequest = 0;
   bool _archiveLoading = false;
@@ -71,6 +83,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
 
   bool get _archiveSelected =>
       _selectedFilter == _allArchived ||
+      _selectedFilter == _postDeliveryReturns ||
       merchantArchiveFilters.contains(_selectedFilter);
 
   bool get _focused => widget.focusOrderId != null;
@@ -507,10 +520,19 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     super.didUpdateWidget(oldWidget);
     final current = widget.employeeAccess;
     final previous = oldWidget.employeeAccess;
-    if (_archiveSelected &&
-        (current?.session != previous?.session ||
-            current?.businessId != previous?.businessId ||
-            widget.businessId != oldWidget.businessId)) {
+    final contextChanged = current?.session != previous?.session ||
+        current?.businessId != previous?.businessId ||
+        widget.businessId != oldWidget.businessId ||
+        current?.hasStorePermission(_postDeliveryPermission) !=
+            previous?.hasStorePermission(_postDeliveryPermission);
+    if (contextChanged) {
+      _receiptListRequest++;
+      _lastReceiptListRequest = null;
+      _pendingReceiptOrders = {};
+      _morePendingReceipts = false;
+      _pendingReceiptCursor = null;
+    }
+    if (_archiveSelected && contextChanged) {
       _archiveRequest++;
       _selectedFilter = 'pending';
       _archiveOrders = [];
@@ -519,9 +541,57 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       _archiveFailed = false;
     }
     if (current != null &&
-        current.ordersRefreshRevision !=
-            oldWidget.employeeAccess?.ordersRefreshRevision) {
+        (contextChanged ||
+            current.ordersRefreshRevision != previous?.ordersRefreshRevision)) {
       unawaited(_loadEmployeeOrders(queueIfBusy: true));
+    }
+  }
+
+  bool _canReceivePostDelivery(BranchEmployeeAccess access) =>
+      access.hasStorePermission(_postDeliveryPermission);
+
+  Future<void> _refreshPendingReceipts({bool force = false, bool append = false}) async {
+    final access = widget.employeeAccess;
+    if (access == null || !_canReceivePostDelivery(access)) return;
+    final after = append ? _pendingReceiptCursor : null;
+    if (append && after == null) return;
+    if (!force && _selectedFilter == _postDeliveryReturns) return;
+    final now = DateTime.now();
+    if (!force &&
+        _lastReceiptListRequest != null &&
+        now.difference(_lastReceiptListRequest!) <
+            const Duration(seconds: 15)) {
+      return;
+    }
+    _lastReceiptListRequest = now;
+    final request = ++_receiptListRequest;
+    try {
+      final response = await access.exceptionService().postDelivery(
+            branchId: access.businessId,
+            after: after,
+          );
+      final current = widget.employeeAccess;
+      if (!mounted ||
+          request != _receiptListRequest ||
+          current?.session != access.session ||
+          current?.businessId != access.businessId ||
+          !_canReceivePostDelivery(current!)) {
+        return;
+      }
+      setState(() {
+        _pendingReceiptOrders = {
+          if (append) ..._pendingReceiptOrders,
+          for (final item in response['items'] as List)
+            if (item is Map &&
+                item['branchId'] == access.businessId &&
+                item['targetOrderId'] is String)
+              item['targetOrderId'] as String,
+        };
+        _pendingReceiptCursor = response['after'] as String?;
+        _morePendingReceipts = _pendingReceiptCursor != null;
+      });
+    } catch (_) {
+      if (force) rethrow;
     }
   }
 
@@ -536,6 +606,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     }
     _employeeLoading = true;
     final employee = widget.employeeAccess!;
+    unawaited(_refreshPendingReceipts());
     bool currentSession() =>
         mounted &&
         widget.employeeAccess?.session == employee.session &&
@@ -817,7 +888,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   }
 
   Future<void> _handleOrderUpdate(String orderId, OrderStatus newStatus,
-      {OrderStatus? expectedStatus}) async {
+      {OrderStatus? expectedStatus, Order? quickOrder}) async {
     final operating = widget.employeeAccess;
     bool sameOperator() {
       final current = widget.employeeAccess;
@@ -833,13 +904,23 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         ref.read(sessionProvider).businessId;
     if (newStatus == OrderStatus.confirmed) {
       if (branchId == null) return;
-      preparationMinutes = await choosePreparationMinutes(context, branchId);
+      preparationMinutes = await choosePreparationMinutes(context, branchId,
+          storeOrders: operating?.storeOnly == true,
+          orderNumber: quickOrder?.queueOrderNumber,
+          summary: quickOrder == null
+              ? null
+              : StoreOrderActionSummary(quickOrder, showTotal: true));
       if (preparationMinutes == null || !mounted) return;
     }
     bool stateStillCurrent() =>
         expectedStatus == null ||
         _orders.any((o) => o.id == orderId && o.status == expectedStatus);
-    if (!sameOperator() || !stateStillCurrent()) return;
+    if (!sameOperator()) return;
+    if (quickOrder != null && !_canApplyQuickStatus(quickOrder, newStatus)) {
+      _quickActionChanged();
+      return;
+    }
+    if (!stateStillCurrent()) return;
     if (operating != null) {
       try {
         String? reason;
@@ -852,7 +933,14 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         if (!sameOperator()) return;
         if (preparationMinutes != null)
           await rememberPreparationMinutes(branchId!, preparationMinutes);
-        if (sameOperator()) await _loadEmployeeOrders();
+        if (sameOperator()) await _loadEmployeeOrders(queueIfBusy: true);
+        if (quickOrder != null && sameOperator()) {
+          final status = _getStatusDisplayNameForNotification(newStatus);
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(
+                'تم تحديث الطلب #${quickOrder.queueOrderNumber} إلى $status'),
+          ));
+        }
       } catch (e) {
         if (sameOperator()) await _loadEmployeeOrders();
         if (sameOperator())
@@ -1322,10 +1410,12 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   /// Check if an order should appear in a specific filter tab
   /// ✅ الطلب يبقى في تبويب "جاهز" حتى يتم تسليمه (delivered)
   bool _shouldShowInFilter(Order order, String filterValue) =>
-      filterValue == _allArchived
-          ? merchantArchiveFilters
-              .any((status) => merchantOrderMatchesFilter(order.status, status))
-          : merchantOrderMatchesFilter(order.status, filterValue);
+      switch (filterValue) {
+        _postDeliveryReturns => _pendingReceiptOrders.contains(order.id),
+        _allArchived => merchantArchiveFilters
+            .any((status) => merchantOrderMatchesFilter(order.status, status)),
+        _ => merchantOrderMatchesFilter(order.status, filterValue),
+      };
 
   OrderStatus? _getStatusFromString(String value) {
     switch (value.toLowerCase()) {
@@ -1449,6 +1539,10 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
   ) =>
       _readFocusedOrder(branch, id, load, () => mounted);
 
+  bool get _showArchiveMore => _archiveSelected &&
+      (_archiveNextOffsets.isNotEmpty ||
+       (_selectedFilter == _postDeliveryReturns && _morePendingReceipts));
+
   Future<void> _loadArchive(String filter, {bool append = false}) async {
     final request = ++_archiveRequest;
     final employee = widget.employeeAccess;
@@ -1482,6 +1576,44 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     }
 
     try {
+      if (filter == _postDeliveryReturns) {
+        if (employee == null || !_canReceivePostDelivery(employee)) return;
+        if (!append || !_archiveNextOffsets.containsKey('delivered')) {
+          await _refreshPendingReceipts(force: true, append: append);
+        }
+        if (!isCurrent()) return;
+        final results = append
+            ? {for (final order in _archiveOrders) order.id: order}
+            : <String, Order>{};
+        int? offset = append ? _archiveNextOffsets['delivered'] : null;
+        for (var pageNumber = 0;
+            pageNumber < 10 &&
+                !_pendingReceiptOrders.every(results.containsKey);
+            pageNumber++) {
+          final page =
+              await employee.orderPage(status: 'delivered', offset: offset);
+          if (!isCurrent()) return;
+          for (final order in page.orders) {
+            if (_pendingReceiptOrders.contains(order.id)) {
+              results[order.id] = order;
+            }
+          }
+          if (page.nextOffset == null || page.nextOffset! <= (offset ?? 0)) {
+            offset = null;
+            break;
+          }
+          offset = page.nextOffset;
+        }
+        setState(() {
+          _archiveOrders = results.values.toList();
+          _archiveNextOffsets = {
+            if (offset != null &&
+                !_pendingReceiptOrders.every(results.containsKey))
+              'delivered': offset,
+          };
+        });
+        return;
+      }
       final pages = await Future.wait(offsets.entries.map((entry) async {
         final page = employee != null
             ? await employee.orderPage(status: entry.key, offset: entry.value)
@@ -1889,6 +2021,8 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
         'cancelled': loc.cancelled,
         'returned': loc.orderReturned,
         'expired': loc.expired,
+        if (_canReceivePostDelivery(access))
+          _postDeliveryReturns: 'مرتجعات بانتظار الاستلام',
       };
       return SafeArea(
         child: StoreOrderQueue(
@@ -1896,8 +2030,16 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
           orders: filteredOrders,
           branchName: (access.profile['business']?['name'] ??
               access.profile['business']?['businessName']) as String?,
+          branchPhotoUrl: (access.profile['business']?['businessPhotoUrl'] ??
+              access.profile['business']?['business_photo_url']) as String?,
           operatorName: access.profile['staff']?['displayName'] as String?,
           operatorRole: staffRoleLabel(access.profile['staff']?['role']),
+          receptionControl: access.storeOnly
+              ? BranchEmployeeStatusControl(access: access, compact: true)
+              : null,
+          readyOrders: _orders
+              .where((order) => _shouldShowInFilter(order, 'ready'))
+              .toList(),
           tab: _selectedFilter,
           tabs: {
             for (final (label, filter) in [
@@ -1916,34 +2058,74 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
             setState(() => _selectedFilter = filter);
             unawaited(_loadEmployeeOrders());
           },
-          archive: TextButton.icon(
-            icon: const Icon(Icons.inventory_2_outlined, size: 16),
-            label: Text(loc.archive),
-            style: TextButton.styleFrom(
-              backgroundColor: _archiveSelected
-                  ? WhizzColors.secondary
-                  : const Color(0xffedf2f9),
-              foregroundColor:
-                  _archiveSelected ? Colors.white : WhizzColors.secondary,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
-            ),
-            onPressed: () {
+          archive: Builder(builder: (context) {
+            final compact = MediaQuery.sizeOf(context).width < 365 ||
+                MediaQuery.textScalerOf(context).scale(13) > 17;
+            void openArchive() {
               FocusScope.of(context).unfocus();
               if (_selectedFilter != _allArchived) {
                 unawaited(_loadArchive(_allArchived));
               }
-            },
-          ),
+            }
+
+            const icon = Icon(Icons.inventory_2_outlined, size: 19);
+            final foreground =
+                _archiveSelected ? Colors.white : StoreOrderColors.navy;
+            final background =
+                _archiveSelected ? StoreOrderColors.navy : Colors.white;
+            final shape = RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(13),
+              side: const BorderSide(color: StoreOrderColors.border),
+            );
+            if (compact) {
+              return IconButton(
+                tooltip: loc.archive,
+                icon: icon,
+                style: IconButton.styleFrom(
+                    foregroundColor: foreground,
+                    backgroundColor: background,
+                    minimumSize: const Size(44, 46),
+                    shape: shape),
+                onPressed: openArchive,
+              );
+            }
+            return TextButton.icon(
+              onPressed: openArchive,
+              style: TextButton.styleFrom(
+                  foregroundColor: foreground,
+                  backgroundColor: background,
+                  minimumSize: const Size(44, 46),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  shape: shape),
+              icon: icon,
+              label: Text(loc.archive,
+                  style: const TextStyle(fontWeight: FontWeight.w700)),
+            );
+          }),
+          pendingReturns: _canReceivePostDelivery(access) &&
+                  _pendingReceiptOrders.isNotEmpty &&
+                  _selectedFilter != _postDeliveryReturns
+              ? Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.assignment_return_outlined),
+                    label: Text(
+                        'مرتجعات بانتظار الاستلام (${_pendingReceiptOrders.length}${_morePendingReceipts ? '+' : ''})'),
+                    onPressed: () => _loadArchive(_postDeliveryReturns),
+                  ),
+                )
+              : null,
           archiveFilters: _archiveSelected ? archiveFilters : null,
           selectArchiveFilter: (filter) {
             if (_selectedFilter != filter) unawaited(_loadArchive(filter));
           },
           onRefresh: _refreshOrders,
+          quickAction: access.storeOnly ? _queueQuickAction : null,
+          preparationStatus:
+              _cashierTracksPreparation ? _cashierPreparationStatus : null,
           loading: _archiveSelected ? _archiveLoading : _isLoading,
           failed: _archiveSelected && _archiveFailed,
-          loadMore: _archiveSelected && _archiveNextOffsets.isNotEmpty
+          loadMore: _showArchiveMore
               ? TextButton(
                   onPressed: _archiveLoading
                       ? null
@@ -1955,11 +2137,23 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                           : 'تحميل طلبات أقدم'),
                 )
               : null,
-          detail: (order, actionsOnly) => _buildOrderCard(
-            order,
-            queueDetail: true,
-            actionsOnly: actionsOnly,
-          ),
+          detail: (order, actionsOnly) {
+            if (!actionsOnly &&
+                _selectedFilter == _postDeliveryReturns &&
+                _canReceivePostDelivery(access)) {
+              return PostDeliveryReceiptPanel(
+                key: ValueKey((order.id, access.session)),
+                orderId: order.id,
+                branchId: access.businessId,
+                service: access.exceptionService(),
+              );
+            }
+            return _buildOrderCard(
+              order,
+              queueDetail: true,
+              actionsOnly: actionsOnly,
+            );
+          },
         ),
       );
     }
@@ -2144,7 +2338,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
                               child: _buildListLayout(filteredOrders),
                             ),
             ),
-            if (_archiveSelected && _archiveNextOffsets.isNotEmpty)
+            if (_showArchiveMore)
               TextButton(
                 onPressed: _archiveLoading
                     ? null
@@ -2186,23 +2380,25 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
     );
   }
 
+  static const _prePickupCancellationStatuses = {
+    OrderStatus.pending,
+    OrderStatus.confirmed,
+    OrderStatus.preparing,
+    OrderStatus.ready,
+    OrderStatus.readyForPickup,
+    OrderStatus.reassigning,
+    OrderStatus.assigned,
+    OrderStatus.headingToStore,
+    OrderStatus.arrivedAtStore,
+  };
+
   VoidCallback? _merchantCancellationAction(Order order) {
     final access = widget.employeeAccess;
     if ((access != null &&
             (!access.hasStorePermission('orders.cancel_after_acceptance') ||
                 order.status == OrderStatus.pending)) ||
         order.exceptionPolicyVersion == null ||
-        ![
-          OrderStatus.pending,
-          OrderStatus.confirmed,
-          OrderStatus.preparing,
-          OrderStatus.ready,
-          OrderStatus.readyForPickup,
-          OrderStatus.reassigning,
-          OrderStatus.assigned,
-          OrderStatus.headingToStore,
-          OrderStatus.arrivedAtStore
-        ].contains(order.status)) return null;
+        !_prePickupCancellationStatuses.contains(order.status)) return null;
     return () async {
       await Navigator.of(context).push(MaterialPageRoute(
           builder: (_) => MerchantCancellationScreen(
@@ -2265,18 +2461,211 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
 
   final _queueActionsInProgress = <(String?, String)>{};
 
-  Future<void> _updateFromQueue(Order order, OrderStatus next) async {
-    final operation = (widget.employeeAccess?.session, order.id);
+  bool get _cashierTracksPreparation {
+    final access = widget.employeeAccess;
+    return access?.hasStorePermission('orders.accept') == true &&
+        access?.canUpdate(OrderStatus.preparing) == false;
+  }
+
+  String? _cashierPreparationStatus(Order order) {
+    if (!_cashierTracksPreparation) return null;
+    return switch (order.status) {
+      OrderStatus.confirmed => 'بانتظار بدء التحضير',
+      OrderStatus.preparing => 'قيد التحضير',
+      OrderStatus.ready || OrderStatus.readyForPickup => 'جاهز للاستلام',
+      _ => null,
+    };
+  }
+
+  OrderStatus? _quickStatus(Order order) {
+    if (order.exceptionCancellation?['state'] == 'REQUESTED') return null;
+    final target = switch (order.status) {
+      OrderStatus.pending when !order.shouldAutoReject() =>
+        OrderStatus.confirmed,
+      OrderStatus.confirmed => OrderStatus.preparing,
+      OrderStatus.preparing => OrderStatus.readyForPickup,
+      _ => null,
+    };
+    return target != null && widget.employeeAccess?.canUpdate(target) == true
+        ? target
+        : null;
+  }
+
+  Order? _currentQuickOrder(Order order) => _orders
+      .where((latest) =>
+          latest.id == order.id &&
+          latest.businessId == order.businessId &&
+          latest.status == order.status &&
+          latest.updatedAt == order.updatedAt &&
+          latest.merchantAcceptanceDeadlineAt ==
+              order.merchantAcceptanceDeadlineAt &&
+          latest.driverId == order.driverId &&
+          latest.pickedUpAt == order.pickedUpAt &&
+          latest.financialAssignment?['offerId'] ==
+              order.financialAssignment?['offerId'] &&
+          latest.financialAssignment?['attempt'] ==
+              order.financialAssignment?['attempt'] &&
+          latest.merchantHandover?['state'] ==
+              order.merchantHandover?['state'] &&
+          latest.exceptionCancellation?['state'] ==
+              order.exceptionCancellation?['state'] &&
+          _shouldShowInFilter(latest, _selectedFilter))
+      .firstOrNull;
+
+  bool _canApplyQuickStatus(Order order, OrderStatus next) {
+    final latest = _currentQuickOrder(order);
+    return latest != null && _quickStatus(latest) == next;
+  }
+
+  void _quickActionChanged() {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content:
+          Text('تغيّرت حالة الطلب أو جلسة العمل. راجع القائمة قبل المحاولة.'),
+    ));
+  }
+
+  Widget? _queueQuickAction(Order order) {
+    final access = widget.employeeAccess;
+    if (access == null ||
+        !access.storeOnly ||
+        !access.canOrders ||
+        access.businessId != order.businessId) return null;
+    final enabled =
+        !_queueActionsInProgress.contains((access.session, order.id));
+    if (_quickStatus(order) case final target?) {
+      return StoreOrderQuickButton(
+        key: ValueKey('queue-action-${order.id}'),
+        order: order,
+        target: target,
+        onPressed:
+            enabled ? () => _updateFromQueue(order, target, quick: true) : null,
+      );
+    }
+    if (order.status == OrderStatus.arrivedAtStore &&
+        order.exceptionCancellation?['state'] != 'REQUESTED' &&
+        access.canHandover &&
+        MerchantHandoverButton.canRecord(order)) {
+      return MerchantHandoverButton(
+        key: ValueKey((
+          'queue-handover',
+          order.id,
+          order.financialAssignment?['attempt']
+        )),
+        order: order,
+        compact: true,
+        enabled: enabled,
+        confirmationSummary: StoreOrderActionSummary(order),
+        onRecorded: () {
+          if (_sameQueueOperator(access)) {
+            unawaited(_loadEmployeeOrders(queueIfBusy: true));
+          }
+        },
+        submit: (_, requestId) async {
+          if (!_sameQueueOperator(access)) {
+            throw StateError('تغيّرت جلسة العمل قبل تسجيل التسليم.');
+          }
+          final current = _currentQuickOrder(order);
+          if (current == null || !MerchantHandoverButton.canRecord(current)) {
+            throw StateError('تغيّر الطلب قبل تسجيل التسليم.');
+          }
+          final operation = (access.session, order.id);
+          if (!_queueActionsInProgress.add(operation)) {
+            throw StateError('يوجد إجراء قيد التنفيذ لهذا الطلب.');
+          }
+          setState(() {});
+          try {
+            await access.confirmHandover(current, requestId);
+          } finally {
+            _queueActionsInProgress.remove(operation);
+            if (mounted) setState(() {});
+          }
+        },
+      );
+    }
+    return null;
+  }
+
+  bool _sameQueueOperator(BranchEmployeeAccess? access) {
+    final current = widget.employeeAccess;
+    return mounted &&
+        current?.businessId == access?.businessId &&
+        current?.session == access?.session &&
+        current?.token == access?.token;
+  }
+
+  Future<bool> _reviewQuickOrder(Order order, OrderStatus next) async {
+    final includesHiddenDetails = order.items.length > 2 ||
+        order.notes?.trim().isNotEmpty == true ||
+        order.items.any((item) =>
+            item.name.length > 24 ||
+            item.notes?.trim().isNotEmpty == true ||
+            item.modifiers.isNotEmpty);
+    if (!includesHiddenDetails) return true;
+    final label = next == OrderStatus.preparing ? 'ابدأ التحضير' : 'الطلب جاهز';
+    return await showModalBottomSheet<bool>(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          showDragHandle: true,
+          builder: (context) => SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text('مراجعة الطلب #${order.queueOrderNumber}',
+                      style: Theme.of(context).textTheme.titleLarge),
+                  const SizedBox(height: 12),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: StoreOrderActionSummary(order),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: next == OrderStatus.preparing
+                          ? StoreOrderColors.prepare
+                          : StoreOrderColors.ready,
+                    ),
+                    onPressed: () => Navigator.pop(context, true),
+                    child: Text('$label #${order.queueOrderNumber}'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ) ??
+        false;
+  }
+
+  Future<void> _updateFromQueue(Order order, OrderStatus next,
+      {bool quick = false}) async {
+    final access = widget.employeeAccess;
+    final operation = (access?.session, order.id);
     final expected = order.status;
     if (!_orders.any((latest) =>
             latest.id == order.id &&
             latest.status == expected &&
             _shouldShowInFilter(latest, _selectedFilter)) ||
         !_queueActionsInProgress.add(operation)) return;
+    setState(() {});
     try {
-      await _handleOrderUpdate(order.id, next, expectedStatus: expected);
+      if (quick) {
+        if (next != OrderStatus.confirmed &&
+            !await _reviewQuickOrder(order, next)) return;
+        if (!mounted) return;
+        if (!_sameQueueOperator(access) || !_canApplyQuickStatus(order, next)) {
+          _quickActionChanged();
+          return;
+        }
+      }
+      await _handleOrderUpdate(order.id, next,
+          expectedStatus: expected, quickOrder: quick ? order : null);
     } finally {
       _queueActionsInProgress.remove(operation);
+      if (mounted) setState(() {});
     }
   }
 
@@ -2284,14 +2673,32 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
       {bool queueDetail = false, bool actionsOnly = false}) {
     final action = _returnAction(order);
     final access = widget.employeeAccess;
+    String? cancellationUnavailableReason;
+    if (!actionsOnly &&
+        access != null &&
+        access.storeOnly &&
+        !access.isAdministration &&
+        action == null &&
+        _prePickupCancellationStatuses.contains(order.status) &&
+        order.status != OrderStatus.pending &&
+        order.pickedUpAt == null &&
+        order.merchantHandover?['state'] != 'HANDED_TO_DRIVER' &&
+        order.financialAssignment?['returnId'] == null) {
+      cancellationUnavailableReason =
+          access.hasStorePermission('orders.cancel_after_acceptance')
+              ? 'الإلغاء غير متاح لهذا الطلب حاليًا.'
+              : 'يتطلب صلاحية إلغاء الطلب بعد القبول.';
+    }
     return OrderCard(
       key: ValueKey(order.id),
       order: order,
       queueDetail: queueDetail,
+      statusLabel: queueDetail ? _cashierPreparationStatus(order) : null,
       actionsOnly: actionsOnly,
       onHandoverRecorded: () =>
           _loadOrders(order.businessId, preserveNewOrders: true),
       onAction: action,
+      cancellationUnavailableReason: cancellationUnavailableReason,
       actionLabel: action == null
           ? null
           : order.exceptionCancellation?['state'] == 'REQUESTED'
@@ -2310,7 +2717,7 @@ class _OrdersPageState extends ConsumerState<OrdersPage> {
               order.status != OrderStatus.pending &&
               order.status != OrderStatus.expired
           ? OrderPrintEntry(
-              inOrderOptions: queueDetail,
+              queueDetail: queueDetail,
               order: order,
               verifyAccess: () => access.verifyPrintAccess(order),
               centralAccess: centralPrintPreview ? access : null)

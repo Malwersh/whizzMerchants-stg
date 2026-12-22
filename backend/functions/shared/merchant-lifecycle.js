@@ -26,7 +26,7 @@ async function liveMerchantIdentity(cognito,token){
  const crypto=require('node:crypto');if(!crypto.verify('RSA-SHA256',Buffer.from(parts[0]+'.'+parts[1]),crypto.createPublicKey({key,format:'jwk'}),Buffer.from(parts[2],'base64url')))throw Error('UNAUTHORIZED');
  const user=await cognito.send(new AdminGetUserCommand({UserPoolId:'us-east-1_gtCR3ndzT',Username:claims.sub}));if(!user.Enabled)throw Error('UNAUTHORIZED');return {user,claims};
 }
-function merchantLifecycleClient(raw){
+function merchantLifecycleClient(raw,{endingCampaignId}={}){
  return {send:async command=>{
   const name=command.constructor.name;
   if(!['PutCommand','UpdateCommand','DeleteCommand','TransactWriteCommand'].includes(name))return raw.send(command);
@@ -60,7 +60,7 @@ function merchantLifecycleClient(raw){
   let menuDraftWrite;
   if(menuChanges&&!items.some(x=>x.Update?.Key?.sk==='MENU_DRAFT#META')){menuDraftWrite=require('./menu-draft-version').menuDraftVersion(actor.businessId);items.push(menuDraftWrite);}
   const sharingGuards=[];
-  for(let i=0;i<items.length;i++)if((items[i].Put||items[i].Update||items[i].Delete)?.TableName===discountsTable){if(actor.deviceGuards)throw Error('DEVICE_WRITE_SCOPE_INVALID');items[i]=await require('./campaign-version').ownerOperation(raw,items[i],actor.businessId,{GetCommand,expectedRevision:actor.campaignBaseRevision,lockGuards:sharingGuards,discountsTable});}
+  for(let i=0;i<items.length;i++)if((items[i].Put||items[i].Update||items[i].Delete)?.TableName===discountsTable){if(actor.deviceGuards)throw Error('DEVICE_WRITE_SCOPE_INVALID');items[i]=await require('./campaign-version').ownerOperation(raw,items[i],actor.businessId,{GetCommand,expectedRevision:actor.campaignBaseRevision,lockGuards:sharingGuards,discountsTable,endingCampaignId});}
   items.push(...sharingGuards);
   for(const item of items){
    // Only this server-created version update may accompany a device menu mutation.

@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:whizz_merchants/providers/branch_device_provider.dart';
 import 'package:whizz_merchants/screens/owner_approved_pairing.dart';
+import 'package:whizz_merchants/screens/kitchen_screens_screen.dart';
 import 'package:whizz_merchants/services/person_onboarding_service.dart';
 
 class PairingFixture extends PersonOnboardingService {
@@ -138,7 +139,96 @@ class PairingCameraFixture extends MobileScannerPlatform {
   }
 }
 
+class KitchenPairingFixture extends PersonOnboardingService {
+  final requests = <Map<String, dynamic>>[];
+
+  @override
+  Future<Map<String, dynamic>> call(String path,
+      {Map<String, dynamic>? body, bool authenticated = true}) async {
+    expect(path, 'kitchen-screens');
+    expect(authenticated, true);
+    requests.add(body!);
+    return switch (body['action']) {
+      'list' => {'businessName': 'فرع المناذرة', 'screens': []},
+      'review' => {'businessName': 'فرع المناذرة', 'expiresAt': 9999999999},
+      'approve' => {
+          'screen': {'name': body['name']}
+        },
+      _ => throw StateError('Unexpected KDS request'),
+    };
+  }
+}
+
 void main() {
+  testWidgets('kitchen QR is reviewed once and requires owner confirmation',
+      (tester) async {
+    final previous = MobileScannerPlatform.instance;
+    final camera = PairingCameraFixture();
+    final service = KitchenPairingFixture();
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() async {
+      MobileScannerPlatform.instance = previous;
+      await camera.frames.close();
+      await camera.torch.close();
+    });
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(
+      home: KitchenScreensScreen(businessId: 'branch', service: service),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ربط شاشة مطبخ'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('مسح رمز QR'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 380));
+    await tester.pump();
+    final reference = 'wizz-kds-v1:s:${'b' * 43}';
+    final capture = BarcodeCapture(barcodes: [Barcode(rawValue: reference)]);
+    camera.frames.add(capture);
+    camera.frames.add(capture);
+    await tester.pump();
+    expect(find.text('تمت قراءة الرمز بنجاح'), findsOneWidget);
+    expect(service.requests.map((body) => body['action']), ['list', 'review']);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(find.text('فرع المناذرة'), findsOneWidget);
+    expect(find.text('عرض فقط'), findsOneWidget);
+    await tester.tap(find.text('مطبخ تفاعلي'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('تأكيد ربط الشاشة بالفرع'));
+    await tester.pumpAndSettle();
+    expect(service.requests.map((body) => body['action']),
+        ['list', 'review', 'approve', 'list']);
+    expect(service.requests[2]['qrReference'], reference);
+    expect(service.requests[2]['mode'], 'interactive');
+    expect(service.requests[2]['businessId'], 'branch');
+    expect(camera.disposals, greaterThan(0));
+  });
+
+  testWidgets('kitchen manual review normalizes Arabic and Persian digits',
+      (tester) async {
+    final service = KitchenPairingFixture();
+    await tester.pumpWidget(MaterialApp(
+      home: KitchenScreensScreen(businessId: 'branch', service: service),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ربط شاشة مطبخ'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('إدخال الرمز يدويًا'));
+    await tester.pumpAndSettle();
+    final review = find.widgetWithText(FilledButton, 'مراجعة طلب الربط');
+    expect(tester.widget<FilledButton>(review).onPressed, isNull);
+    await tester.enterText(find.byType(TextField), '٠۷۰٠١2٣۴');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(review).onPressed, isNotNull);
+    await tester.tap(review);
+    await tester.pumpAndSettle();
+    expect(service.requests[1]['pairingCode'], '07001234');
+    expect(service.requests.map((body) => body['action']), ['list', 'review']);
+    expect(find.text('تأكيد ربط الشاشة بالفرع'), findsOneWidget);
+  });
+
   for (final (size, direction) in [
     (const Size(390, 844), TextDirection.rtl),
     (const Size(1024, 768), TextDirection.ltr),

@@ -3,14 +3,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:whizz_merchants/l10n/app_localizations.dart';
+import 'package:whizz_merchants/screens/merchant_cancellation_screen.dart';
 import 'package:whizz_merchants/screens/orders_page.dart';
 import 'package:whizz_merchants/services/branch_device_service.dart';
 import 'package:whizz_merchants/services/branch_employee_access.dart';
+import 'package:whizz_merchants/widgets/order_card.dart';
 
 class _BranchApi extends BranchDeviceService {
   String status = 'pending';
   final actions = <String>[];
   bool delivered = false;
+  bool hasCancellationPolicy = false;
 
   @override
   Future<Map<String, dynamic>> operation(String token, String path,
@@ -24,6 +27,7 @@ class _BranchApi extends BranchDeviceService {
             'orderId': 'order1',
             'businessId': 'branch',
             'status': status,
+            if (hasCancellationPolicy) 'exceptionPolicyVersion': 'v1',
             'createdAt': DateTime.now().toUtc().toIso8601String(),
             if (status == 'arrived_at_store') ...{
               'driverId': 'driver1',
@@ -64,7 +68,10 @@ class _BranchApi extends BranchDeviceService {
 
 void main() {
   Future<void> open(WidgetTester t, _BranchApi api,
-      {required bool grant}) async {
+      {required bool grant,
+      bool canCancel = false,
+      bool focused = true,
+      String role = 'BRANCH_MANAGER'}) async {
     SharedPreferences.setMockInitialValues({});
     final access = BranchEmployeeAccess(
       api: api,
@@ -76,6 +83,7 @@ void main() {
       profile: {
         'capabilities': {'readOrders': true},
         'staff': {
+          'role': role,
           'permissionSchema': 2,
           'permissions': [
             'orders.read',
@@ -83,6 +91,7 @@ void main() {
             'orders.prepare',
             'orders.ready',
             if (grant) 'orders.handover',
+            if (canCancel) 'orders.cancel_after_acceptance',
           ],
         },
       },
@@ -95,7 +104,7 @@ void main() {
       home: Scaffold(
           body: OrdersPage(
               businessId: 'branch',
-              focusOrderId: 'order1',
+              focusOrderId: focused ? 'order1' : null,
               employeeAccess: access)),
     )));
     await t.pumpAndSettle();
@@ -121,6 +130,7 @@ void main() {
     }
     expect(api.actions, ['confirm', 'status', 'status', 'handover']);
     expect(find.text('✓ أكّد المطعم تسليم الطلب للسائق'), findsOneWidget);
+    expect(find.byTooltip('خيارات الطلب'), findsNothing);
   });
 
   testWidgets('Store Mode denies handover UI for a read-only order grant',
@@ -128,6 +138,45 @@ void main() {
     final api = _BranchApi()..status = 'arrived_at_store';
     await open(t, api, grant: false);
     expect(find.text('تم تسليم الطلب للسائق'), findsNothing);
+    expect(api.actions, isEmpty);
+  });
+
+  for (final role in ['BRANCH_MANAGER', 'RECEPTION']) {
+    testWidgets('$role can see the cancellation option without executing it',
+        (t) async {
+      final api = _BranchApi()..status = 'confirmed';
+      final focused = role == 'RECEPTION';
+      await open(t, api, grant: false, role: role, focused: focused);
+      if (!focused) {
+        await t.tap(find.text('مؤكد'));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey('order1')));
+        await t.pumpAndSettle();
+      }
+      await t.tap(find.byTooltip('خيارات الطلب'));
+      await t.pumpAndSettle();
+      final option = find.widgetWithText(
+          PopupMenuItem<bool>, OrderCard.cancelBeforePickupLabel);
+      expect(t.widget<PopupMenuItem<bool>>(option).enabled, isFalse);
+      expect(find.text('يتطلب صلاحية إلغاء الطلب بعد القبول.'), findsOneWidget);
+      await t.tap(option);
+      await t.pumpAndSettle();
+      expect(find.byType(MerchantCancellationScreen), findsNothing);
+      expect(api.actions, isEmpty);
+    });
+  }
+
+  testWidgets('an authorized operator opens the current cancellation flow',
+      (t) async {
+    final api = _BranchApi()
+      ..status = 'confirmed'
+      ..hasCancellationPolicy = true;
+    await open(t, api, grant: false, canCancel: true);
+    await t.tap(find.byTooltip('خيارات الطلب'));
+    await t.pumpAndSettle();
+    await t.tap(find.text(OrderCard.cancelBeforePickupLabel));
+    await t.pumpAndSettle();
+    expect(find.byType(MerchantCancellationScreen), findsOneWidget);
     expect(api.actions, isEmpty);
   });
 }

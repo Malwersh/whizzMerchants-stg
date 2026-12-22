@@ -1,3 +1,4 @@
+import 'store_order_colors.dart';
 import 'package:intl/intl.dart' show DateFormat;
 import '../utils/product_numbers.dart';
 import 'merchant_handover_button.dart';
@@ -20,6 +21,8 @@ class OrderCard extends ConsumerWidget {
   final VoidCallback? onAction;
   final VoidCallback? onHandoverRecorded;
   final String? actionLabel;
+  final String? statusLabel;
+  final String? cancellationUnavailableReason;
   final Widget? printEntry;
   final bool Function(OrderStatus)? canUpdateStatus;
   final Future<void> Function(Order, String)? submitHandover;
@@ -34,6 +37,8 @@ class OrderCard extends ConsumerWidget {
     this.onAction,
     this.onHandoverRecorded,
     this.actionLabel,
+    this.statusLabel,
+    this.cancellationUnavailableReason,
     this.printEntry,
     this.canUpdateStatus,
     this.submitHandover,
@@ -50,9 +55,11 @@ class OrderCard extends ConsumerWidget {
         ? '$prefix…${orderNumber.substring(suffixStart)}'
         : orderNumber;
     final isCancellationAction = actionLabel == cancelBeforePickupLabel;
-    final showCancellationMenu = isCancellationAction &&
+    final canCancel = isCancellationAction &&
         onAction != null &&
         order.status != OrderStatus.pending;
+    final showCancellationMenu =
+        canCancel || cancellationUnavailableReason != null;
     final actionTextStyle = TypographySystem.labelLarge.copyWith(
       fontSize: 17,
       fontFamily: queueDetail
@@ -117,25 +124,39 @@ class OrderCard extends ConsumerWidget {
                         ),
                       ),
                       onSelected: (_) => onAction?.call(),
-                      itemBuilder: (_) => const [
+                      itemBuilder: (_) => [
                         PopupMenuItem(
                           value: true,
+                          enabled: canCancel,
                           child: Row(
                             children: [
                               Icon(Icons.cancel_outlined,
-                                  color: WhizzColors.error),
-                              SizedBox(width: 8),
+                                  color: canCancel ? WhizzColors.error : null),
+                              const SizedBox(width: 8),
                               Flexible(
-                                child: Text(cancelBeforePickupLabel,
-                                    style: TextStyle(color: WhizzColors.error)),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(cancelBeforePickupLabel,
+                                        style: canCancel
+                                            ? const TextStyle(
+                                                color: WhizzColors.error)
+                                            : null),
+                                    if (cancellationUnavailableReason
+                                        case final reason?)
+                                      Text(reason,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall),
+                                  ],
+                                ),
                               ),
                             ],
                           ),
                         ),
                       ],
                     ),
-                  if (queueDetail && printEntry != null)
-                    Flexible(child: printEntry!),
                   Expanded(
                       flex: 2,
                       child: Row(
@@ -196,7 +217,7 @@ class OrderCard extends ConsumerWidget {
                         borderRadius: BorderRadius.circular(GoldenRatio.xl),
                       ),
                       child: Text(
-                        _getStatusText(context, order.status),
+                        statusLabel ?? _getStatusText(context, order.status),
                         textAlign: TextAlign.center,
                         style: TypographySystem.labelMedium.copyWith(
                           fontSize: 15,
@@ -467,7 +488,7 @@ class OrderCard extends ConsumerWidget {
                 ),
               ],
 
-              if (printEntry != null && !queueDetail) printEntry!,
+              if (printEntry != null) printEntry!,
               if (!isCancellationAction &&
                   actionLabel != null &&
                   onAction != null)
@@ -776,8 +797,14 @@ class OrderCard extends ConsumerWidget {
                     onPressed: () =>
                         onOrderUpdated(order.id, OrderStatus.cancelled),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: WhizzColors.error,
-                      side: BorderSide(color: WhizzColors.error),
+                      foregroundColor: queueDetail
+                          ? StoreOrderColors.reject
+                          : WhizzColors.error,
+                      backgroundColor: queueDetail ? Colors.white : null,
+                      side: BorderSide(
+                          color: queueDetail
+                              ? StoreOrderColors.reject
+                              : WhizzColors.error),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(GoldenRatio.md),
                       ),
@@ -786,7 +813,9 @@ class OrderCard extends ConsumerWidget {
                     child: Text(
                       'رفض',
                       style: actionTextStyle.copyWith(
-                        color: WhizzColors.error,
+                        color: queueDetail
+                            ? StoreOrderColors.reject
+                            : WhizzColors.error,
                       ),
                     ),
                   ),
@@ -801,7 +830,9 @@ class OrderCard extends ConsumerWidget {
                         ? null
                         : () => onOrderUpdated(order.id, OrderStatus.confirmed),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: WhizzColors.primary,
+                      backgroundColor: queueDetail
+                          ? StoreOrderColors.accept
+                          : WhizzColors.primary,
                       foregroundColor: WhizzColors.secondary,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(GoldenRatio.md),
@@ -826,7 +857,9 @@ class OrderCard extends ConsumerWidget {
             child: ElevatedButton(
               onPressed: () => onOrderUpdated(order.id, OrderStatus.preparing),
               style: ElevatedButton.styleFrom(
-                backgroundColor: WhizzColors.secondary,
+                backgroundColor: queueDetail
+                    ? StoreOrderColors.prepare
+                    : WhizzColors.secondary,
                 foregroundColor: WhizzColors.onPrimary,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(GoldenRatio.md),
@@ -862,7 +895,8 @@ class OrderCard extends ConsumerWidget {
               onPressed: () =>
                   onOrderUpdated(order.id, OrderStatus.readyForPickup),
               style: ElevatedButton.styleFrom(
-                backgroundColor: WhizzColors.success,
+                backgroundColor:
+                    queueDetail ? StoreOrderColors.ready : WhizzColors.success,
                 foregroundColor: WhizzColors.onPrimary,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(GoldenRatio.md),

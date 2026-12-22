@@ -18,6 +18,8 @@ class _LayoutSession extends SessionNotifier {
   }
 }
 
+void _switchMode() {}
+
 void main() {
   testWidgets('dashboard keeps the branch and order page across window sizes',
       (tester) async {
@@ -41,13 +43,13 @@ void main() {
         locale: Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        home: BusinessDashboard(),
+        home: BusinessDashboard(onSwitchMode: _switchMode),
       ),
     ));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    final orderView = find.byType(
-        merchantDualModePreview ? MerchantOrderMonitor : OrdersPage);
+    final orderView = find
+        .byType(merchantDualModePreview ? MerchantOrderMonitor : OrdersPage);
     if (merchantDualModePreview) {
       expect(find.byType(OrdersPage), findsNothing);
     }
@@ -58,22 +60,61 @@ void main() {
     );
     expect(legacyReturnMenu, findsNothing);
 
+    void expectVisibleActions() {
+      final header = find.byType(TopAppBar);
+      for (final icon in [
+        Icons.notifications_none_rounded,
+        Icons.account_balance_wallet_outlined,
+        Icons.tune_rounded,
+        Icons.support_agent_outlined,
+        Icons.settings_outlined,
+        Icons.storefront_outlined,
+        Icons.swap_horiz,
+      ]) {
+        expect(find.descendant(of: header, matching: find.widgetWithIcon(IconButton, icon)).hitTestable(),
+            findsOneWidget);
+      }
+      expect(find.descendant(of: header, matching: find.byIcon(Icons.more_horiz_rounded)),
+          findsNothing);
+    }
+
     for (final (size, usesRail) in [
       (const Size(852, 393), false),
-      (const Size(820, 1180), false),
+      (const Size(820, 1180), merchantDualModePreview),
       (const Size(1180, 820), true),
       (const Size(1440, 900), true),
     ]) {
       tester.view.physicalSize = size;
       await tester.pump();
-      expect(find.text('فرع الاختبار'), findsOneWidget);
+      expect(
+          find.descendant(
+              of: find.byType(TopAppBar), matching: find.text('فرع الاختبار')),
+          findsOneWidget);
+      if (merchantDualModePreview) {
+        expectVisibleActions();
+        expect(
+            find.descendant(of: orderView, matching: find.text('مراقبة الطلبات')),
+            findsOneWidget);
+      }
       expect(legacyReturnMenu, findsNothing);
       expect(find.byType(NavigationRail),
           usesRail ? findsOneWidget : findsNothing);
-      expect(find.byType(BottomNavigationBar),
+      expect(find.byType(merchantDualModePreview ? NavigationBar : BottomNavigationBar),
           usesRail ? findsNothing : findsOneWidget);
       expect(tester.state(orderView), same(orderPage));
       expect(tester.takeException(), isNull);
+    }
+    if (merchantDualModePreview) {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      for (final size in [const Size(320, 640), const Size(1180, 820)]) {
+        tester.view.physicalSize = size;
+        await tester.pump();
+        expectVisibleActions();
+        expect(find.text('مراقبة الطلبات'), findsOneWidget);
+        expect(tester.state(orderView), same(orderPage));
+        expect(tester.takeException(), isNull);
+      }
     }
     await tester.pumpWidget(const SizedBox());
   });

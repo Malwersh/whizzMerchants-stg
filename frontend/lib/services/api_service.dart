@@ -255,6 +255,190 @@ class ApiService {
     }
   }
 
+  Future<Map<String, dynamic>> previewOwnerOffer({
+    required String businessId,
+    required Map<String, dynamic> terms,
+    required List<Map<String, dynamic>> items,
+  }) async {
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
+    final response = await http.post(
+      Uri.parse('$_discountsBaseUrl/discounts/validate-discount')
+          .replace(queryParameters: {'businessId': businessId}),
+      headers: {...headers, 'Content-Type': 'application/json'},
+      body: jsonEncode({'previewTerms': terms, 'items': items}),
+    ).timeout(const Duration(seconds: 15));
+    await _checkDiscountSession(token);
+    final result = jsonDecode(response.body) as Map<String, dynamic>;
+    if (response.statusCode == 200 && result['previewOnly'] == true) {
+      return result;
+    }
+    throw StateError(switch (result['message']) {
+      'INVALID_GOODS_SELECTION' => 'راجع خيارات الأصناف والكميات.',
+      'GOODS_UNAVAILABLE' => 'بعض الأصناف أو الخيارات غير متاحة في كتالوج الفرع.',
+      'GOODS_PRICING_UNSUPPORTED' => 'تسعير هذه التشكيلة غير مدعوم للمعاينة.',
+      'OFFER_NOT_STARTED' => 'لم تبدأ فترة العرض بعد.',
+      'OFFER_EXPIRED' => 'انتهت فترة العرض.',
+      'OFFER_OUTSIDE_WEEKLY_SCHEDULE' => 'الوقت الحالي خارج نافذة العرض الأسبوعية.',
+      'OFFER_NO_SAVINGS' => 'السلة لا تحتوي على كمية مؤهلة للعرض.',
+      'OFFER_MEAL_BUNDLE_UNAVAILABLE' => 'راجع مكونات الوجبة في المنيو المنشور وسعرها وفق مضاعفات الخصم المعتمدة.',
+      'INVALID_MEAL_BUNDLE_TERMS' => 'راجع مكونات الوجبة وسعرها.',
+      'INVALID_GIFT_TERMS' => 'راجع صنف الهدية والحد الأدنى.',
+      'GIFT_PUBLISHED_MENU_REQUIRED' => 'أعد المعاينة بعد نشر منيو الفرع أو تحديثه.',
+      'GIFT_PRODUCT_UNAVAILABLE' => 'صنف الهدية غير متاح بهذه التشكيلة في المنيو المنشور.',
+      'GIFT_STOCK_UNAVAILABLE' => 'يتطلب صنف الهدية مخزونًا متاحًا بعد احتساب الكمية المدفوعة.',
+
+      'OFFER_PREVIEW_TERMS_NOT_MET' => 'السلة لا تستوفي شروط الخصم المدخلة.',
+      _ => 'تعذرت معاينة الخصم. أعد المحاولة.',
+    });
+  }
+
+  Future<Map<String, dynamic>?> ownerOfferDrafts(
+    String businessId, {
+    Map<String, dynamic>? change,
+  }) async {
+    if (AppConfig.isProduction) return null;
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
+    final uri = Uri.parse('$_discountsBaseUrl/discounts').replace(
+      queryParameters: {'businessId': businessId, 'view': 'drafts'},
+    );
+    final response = await (change == null
+        ? http.get(uri, headers: headers)
+        : http.post(uri,
+            headers: {...headers, 'Content-Type': 'application/json'},
+            body: jsonEncode(change))).timeout(const Duration(seconds: 8));
+    await _checkDiscountSession(token);
+    if (response.statusCode == 404 && change == null) return null;
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    if (response.statusCode == 200 && data['success'] == true) {
+      return change == null && data['drafts'] is! List ? null : data;
+    }
+    if (response.statusCode == 409 && data['conflict'] == true) return data;
+    throw StateError('تعذر الاتصال بخدمة مسودات العروض.');
+  }
+
+  Future<Map<String, dynamic>> _multiBranchCampaignRequest(
+    String businessId, [
+    Map<String, dynamic>? request,
+    String? menuBranchId,
+  ]) async {
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
+    final url = Uri.parse('$_discountsBaseUrl/discounts').replace(
+      queryParameters: {
+        'businessId': businessId,
+        'view': 'campaigns',
+        if (menuBranchId != null) 'menuBranchId': menuBranchId,
+      },
+    );
+    final response = await (request == null
+        ? http.get(url, headers: headers)
+        : http.post(url,
+            headers: {...headers, 'Content-Type': 'application/json'},
+            body: jsonEncode(request)))
+        .timeout(const Duration(seconds: 15));
+    await _checkDiscountSession(token);
+    if (response.statusCode >= 500) {
+      throw Exception('تعذّر الاتصال بخدمة الحملات.');
+    }
+    final result = jsonDecode(response.body) as Map<String, dynamic>;
+    if (response.statusCode < 300 && result['success'] == true) return result;
+    throw StateError((result['code'] ?? result['message'] ?? 'CAMPAIGN_UNAVAILABLE').toString());
+  }
+
+  Future<List<Map<String, dynamic>>> listMultiBranchCampaigns(
+    String businessId,
+  ) async {
+    final result = await _multiBranchCampaignRequest(businessId);
+    return List<Map<String, dynamic>>.from(result['campaigns'] as List);
+  }
+
+  Future<List<Map<String, dynamic>>> listCampaignPublishedItems(
+    String businessId,
+    String menuBranchId,
+  ) async {
+    final result = await _multiBranchCampaignRequest(businessId, null, menuBranchId);
+    return List<Map<String, dynamic>>.from(result['items'] as List);
+  }
+
+  Future<Map<String, dynamic>> previewFundedCampaignBranch({
+    required String businessId,
+    required String campaignId,
+    required String branchId,
+    required List<Map<String, dynamic>> items,
+  }) async {
+    try {
+      return await _multiBranchCampaignRequest(businessId, {
+        'action': 'PREVIEW_FUNDED_BRANCH',
+        'id': campaignId,
+        'branchId': branchId,
+        'items': items,
+      });
+    } on StateError catch (error) {
+      throw StateError(switch (error.message) {
+        'FUNDING_APPROVAL_REQUIRED' || 'FUNDING_NOT_EFFECTIVE' ||
+        'FUNDING_EXPIRED' => 'لا توجد اتفاقية تمويل سارية لهذه المعاينة.',
+        'OFFER_OUTSIDE_WEEKLY_SCHEDULE' =>
+          'الوقت الحالي خارج نافذة العرض الأسبوعية.',
+        _ => 'تعذّرت معاينة الحصص. تحقق من شروط العرض والمنيو المنشور.',
+      });
+    }
+  }
+
+  Future<Map<String, dynamic>> readCampaignBudgetMovements({
+    required String businessId,
+    required String campaignId,
+    required String branchId,
+    required String from,
+    required String to,
+    String? cursor,
+  }) =>
+      _multiBranchCampaignRequest(businessId, {
+        'action': 'READ_BUDGET_MOVEMENTS',
+        'id': campaignId,
+        'branchId': branchId,
+        'from': from,
+        'to': to,
+        if (cursor != null) 'cursor': cursor,
+      });
+
+  Future<void> writeMultiBranchCampaign(
+    String businessId,
+    Map<String, dynamic> request,
+  ) async {
+    await _multiBranchCampaignRequest(businessId, request);
+  }
+
+  Future<Map<String, dynamic>> readSingleOfferBudgetMovements({
+    required String businessId,
+    required String offerId,
+    required String source,
+    required String from,
+    required String to,
+    String? cursor,
+  }) async {
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
+    final url = Uri.parse('$_discountsBaseUrl/discounts').replace(
+      queryParameters: {
+        'businessId': businessId,
+        'view': 'budget-movements',
+        'id': offerId,
+        'source': source,
+        'from': from,
+        'to': to,
+        if (cursor != null) 'cursor': cursor,
+      },
+    );
+    final response =
+        await http.get(url, headers: headers).timeout(const Duration(seconds: 15));
+    await _checkDiscountSession(token);
+    final result = jsonDecode(response.body) as Map<String, dynamic>;
+    if (response.statusCode == 200 && result['success'] == true) return result;
+    throw StateError((result['code'] ?? 'CAMPAIGN_UNAVAILABLE').toString());
+  }
+
   Future<List<Map<String, dynamic>>> getDiscounts(
       {required String businessId}) async {
     // ✅ Use automatic token retrieval

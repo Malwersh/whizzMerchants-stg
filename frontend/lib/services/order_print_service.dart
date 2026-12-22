@@ -114,7 +114,7 @@ class OrderPrintService {
         if (businessName.trim().isNotEmpty) businessName.trim(),
         '────────────────────────',
         for (final item in order.items) ...[
-          '${arabicDigits(item.quantity.toString())} × ${item.name.replaceAll('\t', ' ')}\t${money(item.totalPrice)}',
+          '${arabicDigits(item.quantity.toString())} × ${item.fulfillmentName.replaceAll('\t', ' ')}\t${money(item.totalPrice)}',
           for (final modifier in item.modifiers)
             if (item.optionChargesMinor[modifier] case final charge?
                 when charge > 0)
@@ -167,7 +167,7 @@ class OrderPrintService {
         'وقت الجاهزية المتوقع: ${baghdadTime(ready)}',
       '────────────────────────',
       for (final item in order.items) ...[
-        '${arabicDigits(item.quantity.toString())} × ${item.name}',
+        '${arabicDigits(item.quantity.toString())} × ${item.fulfillmentName}',
         ...item.modifiers.map((m) => '  + $m'),
         if (item.notes?.trim().isNotEmpty == true) 'تحضير: ${item.notes}',
       ],

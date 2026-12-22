@@ -31,7 +31,8 @@ class EmployeeApi extends BranchDeviceService {
 }
 
 void main() {
-  test('production routes device orders to the isolated order service', () async {
+  test('production routes device orders to the isolated order service',
+      () async {
     final requests = <http.Request>[];
     final api = BranchDeviceService(client: MockClient((request) async {
       requests.add(request);
@@ -52,7 +53,8 @@ void main() {
     expect(requests.last.headers['authorization'], 'Bearer paired-device');
   }, skip: !AppConfig.isProduction);
 
-  test('production registers branch push with paired credentials only', () async {
+  test('production registers branch push with paired credentials only',
+      () async {
     late http.Request sent;
     final api = BranchDeviceService(client: MockClient((request) async {
       sent = request;
@@ -72,6 +74,59 @@ void main() {
     expect(sent.headers['x-staff-session'], isNull);
     expect(sent.body, contains('"businessId":"branch"'));
   }, skip: !AppConfig.isProduction);
+
+  test('order list retries a version conflict with the same scoped GET',
+      () async {
+    final requests = <http.Request>[];
+    final access = BranchEmployeeAccess(
+      api: BranchDeviceService(client: MockClient((request) async {
+        requests.add(request);
+        return requests.length == 1
+            ? http.Response('{"code":"VERSION_OR_STATE_CONFLICT"}', 409)
+            : http.Response('{"orders":[],"nextOffset":20}', 200);
+      })),
+      token: 'paired-device',
+      session: 'staff',
+      businessId: 'branch',
+      profile: {},
+      lock: () async {},
+    );
+
+    expect((await access.orderPage(status: 'delivered', offset: 10)).nextOffset,
+        20);
+    expect(requests, hasLength(2));
+    expect(requests.map((request) => request.method), everyElement('GET'));
+    expect(requests.last.url, requests.first.url);
+    expect(requests.last.url.queryParameters,
+        {'status': 'delivered', 'offset': '10'});
+    expect(requests.last.headers['x-staff-session'], 'staff');
+    expect(requests.last.headers['authorization'], 'Bearer paired-device');
+  });
+
+  test('a revoked operator session still fails the order list', () async {
+    var requests = 0;
+    final access = BranchEmployeeAccess(
+      api: BranchDeviceService(client: MockClient((_) async {
+        requests++;
+        return requests == 1
+            ? http.Response('{"code":"VERSION_OR_STATE_CONFLICT"}', 409)
+            : http.Response('{"code":"SESSION_REVOKED"}', 401);
+      })),
+      token: 'paired-device',
+      session: 'staff',
+      businessId: 'branch',
+      profile: {},
+      lock: () async {},
+    );
+
+    await expectLater(
+      access.orders(),
+      throwsA(isA<BranchDeviceException>()
+          .having((error) => error.code, 'code', 'SESSION_REVOKED')),
+    );
+    expect(requests, 2);
+  });
+
   test('original orders adapter uses only device and individual staff session',
       () async {
     final api = EmployeeApi();

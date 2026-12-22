@@ -35,6 +35,58 @@ async function route({db,sub,identity,phone,activationWrites=[]},event,input){
  };
  const bget=async id=>{if(typeof id!=='string'||!id||id.length>150)throw fail('INVALID_BUSINESS_ID');const b=await get(db,BUSINESSES,{businessId:id});if(!b||b.deletionRequestId||!b.ownerId||b.ownerId!==b.cognitoUserId)throw fail('BUSINESS_UNAVAILABLE',404);if(await get(db,D,{pk:'BUSINESS_LIFECYCLE#MERCHANT#'+id,sk:'META'}))throw fail('BUSINESS_UNAVAILABLE',409);return b;};
  const owned=async id=>{const b=await bget(id);if(b.ownerId!==sub)throw fail('OWNER_REQUIRED',403);return b;};
+ const delegationActions=['set-offer-spending-delegation','revoke-offer-spending-delegation'];
+ const delegationRead=event.httpMethod==='GET'&&event.queryStringParameters?.view==='offer-spending-delegation';
+ if(delegationRead||event.httpMethod==='POST'&&delegationActions.includes(input.action)){
+  if((process.env.ENVIRONMENT||process.env.PLATFORM_ENVIRONMENT)==='production')throw fail('OFFER_SPENDING_DELEGATION_UNAVAILABLE',403);
+  const request=delegationRead?event.queryStringParameters:input;
+  const allowed=delegationRead?['view','businessId','subjectId']:['action','businessId','subjectId','baseVersion','settings'];
+  if(Object.keys(request).some(key=>!allowed.includes(key))||typeof request.subjectId!=='string'||
+     !/^[a-z0-9_-]{1,150}$/i.test(request.subjectId)||request.subjectId===sub)throw fail('INVALID_STAFF_REQUEST');
+  requireVerifiedPhone();
+  const b=await owned(request.businessId);
+  const delegation=require('../shared/offer-spending-delegation');
+  const key=delegation.keyFor(sub,request.subjectId),current=await delegation.get(db,key);
+  const guards=[account(sub),branch(b.businessId),guard(b)];
+  if(delegationRead){
+   await tx(db,guards);
+   return {delegation:current?.branchIds.includes(b.businessId)?delegation.view(current):null};
+  }
+  if(current?.version!==request.baseVersion&&!(current===undefined&&request.baseVersion===0))
+   throw fail('VERSION_OR_STATE_CONFLICT',409);
+  const now=Date.now(),updatedAt=new Date(now).toISOString();
+  let next;
+  if(request.action==='revoke-offer-spending-delegation'){
+   if(!current?.branchIds.includes(b.businessId))throw fail('INVALID_STAFF_REQUEST');
+   next={...current,status:'REVOKED'};
+  }else{
+   if(!request.settings||typeof request.settings!=='object'||Array.isArray(request.settings)||
+      Object.keys(request.settings).some(key=>!['branchIds','actions','startsAt','endsAt','perOrderIqd','perCampaignIqd','totalIqd'].includes(key)))
+    throw fail('INVALID_STAFF_REQUEST');
+   const settings=delegation.settings(request.settings,now);
+   if(!settings.branchIds.includes(b.businessId)||(current?.committedIqd||0)>settings.totalIqd)
+    throw fail('INVALID_OFFER_SPENDING_DELEGATION');
+   guards.push(account(request.subjectId));
+   for(const id of settings.branchIds){
+    const target=await owned(id),memberKey={pk:'BRANCH#'+id,sk:'MEMBER#'+request.subjectId};
+    const member=await get(db,TABLE,memberKey);
+    if(!delegation.isManager(member)||member.ownerId!==sub||member.subjectId!==request.subjectId||
+       member.businessId!==id||member.status!=='ACTIVE'||!Number.isSafeInteger(member.version))
+     throw fail('PERMISSION_REQUIRED',403);
+    if(id!==b.businessId)guards.push(branch(id),guard(target));
+    guards.push({ConditionCheck:{TableName:TABLE,Key:memberKey,
+     ConditionExpression:'#v=:v AND #status=:active AND #role=:role AND ownerId=:owner AND subjectId=:subject AND businessId=:branch',
+     ExpressionAttributeNames:{'#v':'version','#status':'status','#role':'role'},
+     ExpressionAttributeValues:{':v':member.version,':active':'ACTIVE',':role':member.role,':owner':sub,':subject':request.subjectId,':branch':id}}});
+   }
+   next={...key,...settings,ownerId:sub,subjectId:request.subjectId,status:'ACTIVE',committedIqd:current?.committedIqd||0};
+  }
+  next={...next,version:(current?.version||0)+1,updatedAt};
+  await tx(db,[...guards,delegation.put(next,current),put({pk:'BRANCH#'+b.businessId,
+   sk:'OFFER_SPEND_AUDIT#'+sub+'#'+request.subjectId+'#'+next.version,ownerId:sub,subjectId:request.subjectId,
+   status:next.status,settings:delegation.view(next),createdAt:updatedAt})]);
+  return {delegation:delegation.view(next)};
+ }
  if(event.httpMethod==='GET'){
   const q=event.queryStringParameters||{};
   if(q.view==='invitations'){
@@ -158,7 +210,7 @@ async function route({db,sub,identity,phone,activationWrites=[]},event,input){
   const access=await require('../shared/merchant-administration').membership(db,sub,input.businessId);
   if(!access.manager)throw fail('PERMISSION_REQUIRED',403);
   const operation=input.operation;
-  if(['discounts_list','discounts_create','discounts_update','discounts_status','discounts_delete'].includes(operation.action))
+  if(['discounts_list','discounts_create','discounts_update','discounts_extend','discounts_increase_budget','discounts_publish_revision','discounts_status','discounts_delete'].includes(operation.action))
    return require('./branch_device_discounts').execute(db,access,operation);
   if(['manager_pos_settings','manager_kitchen_screens'].includes(operation.action))
    return require('./branch_devices').managerSettings(db,{...access,m:access.authorization.membership},operation);
@@ -238,7 +290,7 @@ async function route({db,sub,identity,phone,activationWrites=[]},event,input){
    const at=Math.floor(Date.parse(now)/1000);
    const policy=input.grant!==undefined?await policyAccess.read(db):null;
    if(i.permissionSchema===2&&!policy)throw fail('EXPLICIT_STAFF_GRANT_REQUIRED');
-   const pick=policy?policyAccess.selection(input.grant,policy,b.businessId):selection(input);
+   const pick=policy?policyAccess.selection(input.grant,policy,b.businessId,i):selection(input);
    const savedName=displayName??i.displayName;
    if(i.status==='PENDING'&&i.version===input.baseVersion+1&&
       i.lastOwnerAction===input.action&&i.displayName===savedName&&i.role===pick.role&&
@@ -291,7 +343,7 @@ async function route({db,sub,identity,phone,activationWrites=[]},event,input){
  if(m.version!==input.baseVersion||m.status!=='ACTIVE')throw fail('VERSION_OR_STATE_CONFLICT',409);
  if(input.action==='update'&&m.permissionSchema===2&&input.grant===undefined)throw fail('EXPLICIT_STAFF_GRANT_REQUIRED');
  const policy=input.action==='update'&&input.grant!==undefined?await policyAccess.read(db):null;
- const next={...m,...(input.action==='update'?(policy?policyAccess.selection(input.grant,policy,b.businessId):selection(input)):{status:'REVOKED'}),...(displayName?{displayName}:{}),version:m.version+1,updatedAt:now};
+ const next={...m,...(input.action==='update'?(policy?policyAccess.selection(input.grant,policy,b.businessId,m):selection(input)):{status:'REVOKED'}),...(displayName?{displayName}:{}),version:m.version+1,updatedAt:now};
  await tx(db,[...fences,...(policy?[policyAccess.fence(policy)]:[]),...(owner&&target!==sub?[account(target)]:[]),put(next,m.version),put({...audit('MEMBER#'+target+'#'+next.version,input.action.toUpperCase(),target),
   entityId:m.membershipId??b.businessId+'#'+target,before:{role:m.role,...grantView(m),status:m.status},
   after:{role:next.role,...grantView(next),status:next.status}})]);return {membership:memberView(next)};

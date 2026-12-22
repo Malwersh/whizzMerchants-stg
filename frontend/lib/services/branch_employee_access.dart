@@ -168,9 +168,18 @@ class BranchEmployeeAccess {
       if (status != null) 'status': status,
       if (offset != null) 'offset': '$offset',
     });
-    final r = await api.operation(token,
+    Future<Map<String, dynamic>> fetchPage() => api.operation(token,
         route.hasQuery && route.query.isEmpty ? route.path : route.toString(),
         session: session);
+    Map<String, dynamic> r;
+    try {
+      r = await fetchPage();
+    } on BranchDeviceException catch (error) {
+      if (error.code != 'VERSION_OR_STATE_CONFLICT') rethrow;
+      // Renewing the operator session can change its version while this read
+      // is being authorized. Retry the same read with fresh server checks.
+      r = await fetchPage();
+    }
     final orders = (r['orders'] as List? ?? [])
         .where((v) => v['businessId'] == null || v['businessId'] == businessId)
         .map((v) => Order.fromJson(
