@@ -138,6 +138,8 @@ class OrderService {
           {String? status}) async =>
       (await getMerchantOrdersPage(businessId, status: status)).orders;
 
+  static const activeMonitorOverview = 'monitor-active';
+
   Future<({List<Order> orders, int? nextOffset})> getMerchantOrdersPage(
     String? businessId, {
     String? status,
@@ -151,8 +153,9 @@ class OrderService {
 
     AppLogger.api('status filter: $status');
 
+    final activeOverview = administration && status == activeMonitorOverview;
     int attempt = 0;
-    const maxAttempts = 2; // initial + 1 retry for transient 5xx
+    final maxAttempts = activeOverview ? 1 : 2;
     while (true) {
       attempt++;
       try {
@@ -175,7 +178,10 @@ class OrderService {
             'administration': 'true',
             'businessId': businessId,
           },
-          if (status != null && status.isNotEmpty) 'status': status,
+          if (activeOverview)
+            'view': activeMonitorOverview
+          else if (status != null && status.isNotEmpty)
+            'status': status,
           if (offset != null) 'offset': '$offset',
         });
 
@@ -183,13 +189,16 @@ class OrderService {
 
         AppLogger.debug('📡 DEBUG: Making HTTP GET request...');
 
-        final response = await http.get(
+        final request = http.get(
           uri,
           headers: {
             'Content-Type': 'application/json',
             'Authorization': 'Bearer $token',
           },
         );
+        final response = await (activeOverview
+            ? request.timeout(const Duration(seconds: 15))
+            : request);
 
         // Authorization / auth-related status checks
         if (response.statusCode == 401 || response.statusCode == 403) {
@@ -252,6 +261,19 @@ class OrderService {
               ordersJson.map((json) => Order.fromJson(json)).toList();
           AppLogger.success('Successfully converted ${orders.length} orders');
 
+          if (activeOverview && data['view'] != activeMonitorOverview) {
+            // During rollout, an older server ignores the view parameter.
+            final reassigning = await getMerchantOrdersPage(
+              businessId,
+              status: 'reassigning',
+              reportFailure: true,
+              administration: true,
+            ).timeout(const Duration(seconds: 10));
+            return (
+              orders: [...orders, ...reassigning.orders],
+              nextOffset: data['nextOffset'] as int?
+            );
+          }
           return (orders: orders, nextOffset: data['nextOffset'] as int?);
         } else if (response.statusCode >= 500 && response.statusCode <= 599) {
           AppLogger.error(

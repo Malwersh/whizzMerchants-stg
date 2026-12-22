@@ -1,3 +1,4 @@
+import '../order_reception_settings_page.dart';
 import '../../core/design_system/merchant_management_theme.dart';
 import '../../services/auth_navigation.dart';
 import '../../providers/auth_provider_riverpod.dart';
@@ -314,10 +315,6 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
 
   Widget _buildDashboardBody(
       Business business, int tab, BranchEmployeeAccess? access) {
-    if (tab == 0 && access == null && merchantDualModePreview) {
-      return MerchantOrderMonitor(
-          businessId: business.id, branchName: business.name);
-    }
     switch (tab) {
       case 0:
         return OrdersPage(
@@ -326,7 +323,8 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
             employeeAccess: access);
       case 1:
         return ProductsManagementScreen(
-            business: business, employeeAccess: access,
+            business: business,
+            employeeAccess: access,
             managementDesign: access == null && merchantDualModePreview);
       case 2:
         return Localizations.override(
@@ -357,6 +355,37 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
             businessId: business.id,
             employeeAccess: access);
     }
+  }
+
+  Widget _buildManagementBody(Business business, int tab) {
+    final subject = ref.watch(
+      authProviderRiverpod.select((auth) => auth.currentUser?['sub']),
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Offstage(
+          offstage: tab != 0,
+          child: ExcludeFocus(
+            excluding: tab != 0,
+            child: MerchantOrderMonitor(
+              key: ValueKey((business.id, subject)),
+              businessId: business.id,
+              branchName: business.name,
+              visible: tab == 0,
+              receptionAvailable: _appState.statusKnown ? _isOnline : null,
+              onReceptionSettings: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      OrderReceptionSettingsPage(businessId: business.id),
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (tab != 0) _buildDashboardBody(business, tab, null),
+      ],
+    );
   }
 
   Widget _buildBranchLayout(Business business, {BranchEmployeeAccess? access}) {
@@ -392,10 +421,16 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
         (1, Icons.inventory_2_outlined, Icons.inventory_2, products),
       if (access == null ||
           (!access.storeOnly && capabilities['readDiscounts'] == true))
-        (2, Icons.local_offer_outlined, Icons.local_offer,
-            managementDesign
-                ? (Localizations.localeOf(context).languageCode == 'ar' ? 'العروض' : 'Offers')
-                : loc.discounts),
+        (
+          2,
+          Icons.local_offer_outlined,
+          Icons.local_offer,
+          managementDesign
+              ? (Localizations.localeOf(context).languageCode == 'ar'
+                  ? 'العروض'
+                  : 'Offers')
+              : loc.discounts
+        ),
       (3, Icons.settings_outlined, Icons.settings, loc.settings),
     ];
     final selected =
@@ -491,7 +526,8 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
                 ],
               ),
             if (showRail && managementDesign && destinations.length > 1)
-              const VerticalDivider(width: 1, color: MerchantManagementTheme.line),
+              const VerticalDivider(
+                  width: 1, color: MerchantManagementTheme.line),
             Expanded(
               child: Column(children: [
                 if (access == null)
@@ -508,8 +544,10 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
                                 .map((entry) => '${entry.key}=${entry.value}')
                                 .join(',')
                           )),
-                    child: _buildDashboardBody(
-                        business, destinations[index].$1, access),
+                    child: managementDesign
+                        ? _buildManagementBody(business, destinations[index].$1)
+                        : _buildDashboardBody(
+                            business, destinations[index].$1, access),
                   ),
                 ),
               ]),
@@ -525,7 +563,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
                   backgroundColor: Colors.white,
                   elevation: 0,
                   indicatorColor: managementDesign
-                      ? const Color(0xFFEDF4FB)
+                      ? const Color(0xFFFFC629)
                       : StoreOrderColors.accept,
                   surfaceTintColor: Colors.transparent,
                   selectedIndex: index,
