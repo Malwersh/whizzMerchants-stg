@@ -1,3 +1,4 @@
+import 'store_order_colors.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -18,10 +19,16 @@ class StoreOrderQueue extends StatefulWidget {
     required this.archive,
     required this.onRefresh,
     required this.detail,
+    this.quickAction,
+    this.preparationStatus,
     this.archiveFilters,
+    this.pendingReturns,
     this.selectArchiveFilter,
     this.loadMore,
     this.branchName,
+    this.branchPhotoUrl,
+    this.receptionControl,
+    this.readyOrders = const [],
     this.operatorName,
     this.operatorRole,
     this.loading = false,
@@ -33,12 +40,17 @@ class StoreOrderQueue extends StatefulWidget {
   final Map<String, (String, int)> tabs;
   final ValueChanged<String> selectTab;
   final Widget archive;
+  final Widget? pendingReturns;
   final Map<String, String>? archiveFilters;
   final ValueChanged<String>? selectArchiveFilter;
   final Future<void> Function() onRefresh;
   final Widget Function(Order, bool actionsOnly) detail;
+  final Widget? Function(Order)? quickAction;
+  final String? Function(Order)? preparationStatus;
   final Widget? loadMore;
-  final String? branchName, operatorName, operatorRole;
+  final String? branchName, branchPhotoUrl, operatorName, operatorRole;
+  final Widget? receptionControl;
+  final List<Order> readyOrders;
   final bool loading;
   final bool failed;
 
@@ -59,6 +71,7 @@ class _StoreOrderQueueState extends State<StoreOrderQueue> {
   }
 
   bool _showDetail = false;
+  String? _readyShortcut;
   bool get _archived => widget.archiveFilters != null;
   (String, int, List<Order>)? _lastLayout;
 
@@ -98,7 +111,8 @@ class _StoreOrderQueueState extends State<StoreOrderQueue> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.tab != widget.tab) {
       _search.text = _queries[widget.tab] ?? '';
-      _showDetail = false;
+      _showDetail = widget.tab == 'ready' && _readyShortcut != null;
+      _readyShortcut = null;
     }
     final selected = _selection[widget.tab];
     if (selected != null && !widget.orders.any((o) => o.id == selected)) {
@@ -214,8 +228,13 @@ class _StoreOrderQueueState extends State<StoreOrderQueue> {
               1, math.min(targetColumns, (listWidth / (235 * scale)).floor()));
           final short = box.maxHeight < 470;
           final orders = _visible();
-          _preservePosition(
-              orders, columns, 120 + (scale - 1).clamp(0, 3) * 105);
+          final ticketHeight =
+              (_archived || widget.quickAction == null ? 110.0 : 132.0) +
+                  (scale - 1).clamp(0, 3) * 105 +
+                  (orders.any((o) => widget.preparationStatus?.call(o) != null)
+                      ? 18 * scale
+                      : 0);
+          _preservePosition(orders, columns, ticketHeight + 10);
           var selectedIndex =
               orders.indexWhere((o) => o.id == _selection[widget.tab]);
           if (selectedIndex < 0 && _archived && wide && orders.isNotEmpty) {
@@ -223,14 +242,30 @@ class _StoreOrderQueueState extends State<StoreOrderQueue> {
           }
           final order = selectedIndex < 0 ? null : orders[selectedIndex];
           final list = _list(orders, columns,
-              selectedId: wide ? order?.id : null, short: short, scale: scale);
+              selectedId: wide ? order?.id : null,
+              short: short,
+              showSortLabel: _archived || listWidth >= 510,
+              ticketHeight: ticketHeight);
           final details = _details(order, orders, selectedIndex, wide);
+          final mast = _mast(
+              short: short,
+              inline: wide && width >= 990 || (short && wide && scale <= 1.25));
+          final listPage = Column(children: [mast, Expanded(child: list)]);
           return ColoredBox(
-            color: const Color(0xfff1f5fa),
+            color: StoreOrderColors.background,
             child: wide
-                ? Row(children: [
-                    Expanded(child: list),
-                    SizedBox(width: paneWidth, child: details),
+                ? Column(children: [
+                    mast,
+                    Expanded(
+                      child: Row(children: [
+                        Expanded(child: list),
+                        Padding(
+                          padding: const EdgeInsetsDirectional.fromSTEB(
+                              0, 10, 12, 10),
+                          child: SizedBox(width: paneWidth, child: details),
+                        ),
+                      ]),
+                    ),
                   ])
                 : PopScope(
                     canPop: !_showDetail,
@@ -240,7 +275,7 @@ class _StoreOrderQueueState extends State<StoreOrderQueue> {
                     child: IndexedStack(
                       index: _showDetail ? 1 : 0,
                       children: [
-                        list,
+                        listPage,
                         if (_showDetail) details else const SizedBox.expand()
                       ],
                     ),
@@ -251,122 +286,309 @@ class _StoreOrderQueueState extends State<StoreOrderQueue> {
     );
   }
 
+  Widget _mast({required bool short, required bool inline}) {
+    final name = widget.branchName?.trim();
+    final operator = [
+      if (widget.operatorName?.trim() case final value? when value.isNotEmpty)
+        value,
+      if (widget.operatorRole?.trim() case final value? when value.isNotEmpty)
+        value,
+    ].join(' · ');
+    final photo = widget.branchPhotoUrl?.trim();
+    final size = short ? 36.0 : 46.0;
+    final placeholder = CircleAvatar(
+      radius: size / 2,
+      backgroundColor: StoreOrderColors.subtle,
+      foregroundColor: StoreOrderColors.navy,
+      child: const Icon(Icons.storefront_outlined, size: 22),
+    );
+    final identity = Row(
+      children: [
+        if (name != null && name.isNotEmpty) ...[
+          if (photo != null && photo.isNotEmpty)
+            ClipOval(
+              child: Image.network(photo,
+                  width: size,
+                  height: size,
+                  fit: BoxFit.cover,
+                  excludeFromSemantics: true,
+                  errorBuilder: (_, __, ___) => placeholder,
+                  frameBuilder: (_, child, frame, synchronous) =>
+                      frame == null && !synchronous ? placeholder : child),
+            )
+          else
+            placeholder,
+          const SizedBox(width: 10),
+        ],
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (name != null && name.isNotEmpty)
+                Text(name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: StoreOrderColors.navy,
+                        fontSize: short ? 15 : 18,
+                        fontWeight: FontWeight.w800)),
+              if (operator.isNotEmpty)
+                Text(operator,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: StoreOrderColors.muted, fontSize: 13)),
+            ],
+          ),
+        ),
+        if (widget.receptionControl case final control?) ...[
+          const SizedBox(width: 8),
+          control,
+        ],
+      ],
+    );
+
+    final tabs = DecoratedBox(
+      decoration: BoxDecoration(
+        color: StoreOrderColors.subtle,
+        borderRadius: BorderRadius.circular(17),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Row(children: [
+          for (final entry in widget.tabs.entries)
+            Expanded(child: _stageTab(entry, short: short)),
+        ]),
+      ),
+    );
+    final hasIdentity = name?.isNotEmpty == true ||
+        operator.isNotEmpty ||
+        widget.receptionControl != null;
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(bottom: BorderSide(color: StoreOrderColors.border)),
+      ),
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: 12, vertical: short ? 6 : 12),
+        child: inline && hasIdentity
+            ? Row(children: [
+                Expanded(flex: 4, child: identity),
+                const SizedBox(width: 16),
+                Expanded(flex: 6, child: tabs),
+              ])
+            : Column(children: [
+                if (hasIdentity) ...[
+                  identity,
+                  SizedBox(height: short ? 6 : 12)
+                ],
+                tabs,
+              ]),
+      ),
+    );
+  }
+
+  Widget _stageTab(MapEntry<String, (String, int)> entry,
+      {required bool short}) {
+    final icon = switch (entry.key) {
+      'pending' => Icons.schedule_outlined,
+      'confirmed' => Icons.check_circle_outline,
+      'preparing' => Icons.restaurant_outlined,
+      _ => Icons.room_service_outlined,
+    };
+    final selected = widget.tab == entry.key;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 1),
+      child: Semantics(
+        selected: selected,
+        button: true,
+        child: Material(
+          color: selected ? StoreOrderColors.accept : Colors.transparent,
+          borderRadius: BorderRadius.circular(13),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(13),
+            onTap: () {
+              FocusScope.of(context).unfocus();
+              widget.selectTab(entry.key);
+            },
+            child: Padding(
+              padding:
+                  EdgeInsets.symmetric(horizontal: 2, vertical: short ? 4 : 8),
+              child: Column(children: [
+                if (short)
+                  Text(arabicProductDigits('${entry.value.$2}'),
+                      style: const TextStyle(
+                          color: StoreOrderColors.navy,
+                          fontWeight: FontWeight.w800))
+                else
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(icon, size: 16, color: StoreOrderColors.navy),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(arabicProductDigits('${entry.value.$2}'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 20,
+                                height: 1.1,
+                                color: StoreOrderColors.navy,
+                                fontWeight: FontWeight.w800)),
+                      ),
+                    ],
+                  ),
+                const SizedBox(height: 4),
+                Text(entry.value.$1,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 12,
+                        height: 1.2,
+                        color: StoreOrderColors.navy,
+                        fontWeight: FontWeight.w700)),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _empty({required bool short}) {
+    final searching = _search.text.trim().isNotEmpty;
+    final waiting = !searching && !_archived && widget.tab == 'pending';
+    final title = widget.failed
+        ? 'تعذّر تحميل الطلبات'
+        : searching
+            ? 'لا توجد نتائج مطابقة'
+            : waiting
+                ? 'لا توجد طلبات جديدة'
+                : 'لا توجد طلبات في هذا التبويب';
+    final readyCount = widget.readyOrders.length;
+    return Center(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.symmetric(horizontal: 16, vertical: short ? 4 : 12),
+        child: Column(
+          children: [
+            if (waiting && !widget.failed)
+              Stack(
+                alignment: Alignment.center,
+                children: [
+                  Image.asset('assets/images/store-orders-empty.png',
+                      width: short ? 103 : 180, excludeFromSemantics: true),
+                  Positioned(
+                    top: short ? 46 : 81,
+                    left: short ? 28 : 49,
+                    child: Image.asset('assets/images/wizz-wordmark-blue.png',
+                        width: short ? 26 : 45, excludeFromSemantics: true),
+                  ),
+                ],
+              )
+            else
+              Icon(
+                  widget.failed
+                      ? Icons.cloud_off_outlined
+                      : searching
+                          ? Icons.search_off
+                          : Icons.receipt_long_outlined,
+                  size: short ? 24 : 40,
+                  color: StoreOrderColors.muted),
+            const SizedBox(height: 8),
+            Text(title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    color: StoreOrderColors.navy,
+                    fontSize: short ? 16 : 20,
+                    fontWeight: FontWeight.bold)),
+            if (widget.failed)
+              TextButton(
+                  onPressed: widget.onRefresh,
+                  child: const Text('إعادة المحاولة'))
+            else if (waiting) ...[
+              if (!short)
+                const Padding(
+                  padding: EdgeInsets.only(top: 4),
+                  child: Text('ستظهر طلبات الفرع هنا عند وصولها.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: StoreOrderColors.muted)),
+                ),
+              if (readyCount != 0)
+                Padding(
+                  padding: EdgeInsets.only(top: short ? 5 : 16),
+                  child: OutlinedButton(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: StoreOrderColors.subtle,
+                            borderRadius: BorderRadius.all(Radius.circular(10)),
+                          ),
+                          child: Padding(
+                            padding: EdgeInsets.all(8),
+                            child: Icon(Icons.room_service_outlined, size: 20),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Flexible(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(readyCount == 1
+                                  ? 'طلب جاهز للاستلام'
+                                  : 'عرض الطلبات الجاهزة'),
+                              if (readyCount == 1)
+                                Text(
+                                    'عرض الطلب #${widget.readyOrders.single.queueOrderNumber}',
+                                    style: const TextStyle(
+                                        color: StoreOrderColors.muted,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w400)),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        const Icon(Icons.arrow_forward_ios, size: 14),
+                      ],
+                    ),
+                    style: OutlinedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: StoreOrderColors.navy,
+                        side: const BorderSide(color: StoreOrderColors.border),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 11),
+                        textStyle: Theme.of(context).textTheme.labelLarge,
+                        minimumSize: const Size(44, 44),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14))),
+                    onPressed: () {
+                      FocusScope.of(context).unfocus();
+                      if (readyCount == 1) {
+                        _readyShortcut = widget.readyOrders.single.id;
+                        _selection['ready'] = _readyShortcut!;
+                      }
+                      widget.selectTab('ready');
+                    },
+                  ),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _list(
     List<Order> orders,
     int columns, {
     required bool short,
+    required bool showSortLabel,
     required String? selectedId,
-    required double scale,
+    required double ticketHeight,
   }) {
-    final showHeader = _archived ||
-        (!short && (widget.branchName != null || widget.operatorName != null));
     return Column(children: [
-      ColoredBox(
-          color: Colors.white,
-          child: Column(children: [
-            if (showHeader)
-              Padding(
-                padding: const EdgeInsetsDirectional.fromSTEB(14, 8, 14, 0),
-                child: Row(children: [
-                  Expanded(
-                      child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (widget.branchName case final branch? when !short)
-                        Text(branch,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                                color: WhizzColors.secondary)),
-                      if (widget.operatorName case final operator? when !short)
-                        Text(
-                            [
-                              operator,
-                              if (widget.operatorRole?.trim().isNotEmpty ==
-                                  true)
-                                widget.operatorRole!
-                            ].join(' · '),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12)),
-                    ],
-                  )),
-                  if (widget.archiveFilters case final filters?)
-                    PopupMenuButton<String>(
-                      tooltip: 'تصفية الأرشيف',
-                      icon: Icon(widget.tab == filters.keys.first
-                          ? Icons.filter_list
-                          : Icons.filter_list_alt),
-                      color: Colors.white,
-                      initialValue: widget.tab,
-                      onSelected: widget.selectArchiveFilter,
-                      itemBuilder: (_) => [
-                        for (final entry in filters.entries)
-                          PopupMenuItem(
-                              value: entry.key, child: Text(entry.value)),
-                      ],
-                    ),
-                  widget.archive,
-                ]),
-              ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(12, short ? 4 : 10, 12, 10),
-              child: DecoratedBox(
-                  decoration: BoxDecoration(
-                      color: const Color(0xffedf2f8),
-                      borderRadius: BorderRadius.circular(16)),
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        for (final entry in widget.tabs.entries)
-                          Expanded(
-                              child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 2),
-                            child: Semantics(
-                              selected: widget.tab == entry.key,
-                              button: true,
-                              child: Material(
-                                color: widget.tab == entry.key
-                                    ? WhizzColors.primary
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(12),
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(12),
-                                  onTap: () {
-                                    FocusScope.of(context).unfocus();
-                                    widget.selectTab(entry.key);
-                                  },
-                                  child: Padding(
-                                    padding: EdgeInsets.symmetric(
-                                        horizontal: 2, vertical: short ? 4 : 8),
-                                    child: Column(children: [
-                                      Text(
-                                          arabicProductDigits(
-                                              '${entry.value.$2}'),
-                                          style: const TextStyle(
-                                              fontWeight: FontWeight.w800,
-                                              color: WhizzColors.secondary)),
-                                      Text(entry.value.$1,
-                                          textAlign: TextAlign.center,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                              fontSize: 12,
-                                              color: WhizzColors.secondary)),
-                                    ]),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          )),
-                      ],
-                    ),
-                  )),
-            ),
-          ])),
       Padding(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
         child: Row(children: [
@@ -417,22 +639,25 @@ class _StoreOrderQueueState extends State<StoreOrderQueue> {
           PopupMenuButton<String>(
             tooltip: 'ترتيب الطلبات',
             child: Container(
-              constraints: const BoxConstraints(minHeight: 46),
+              constraints: const BoxConstraints(minHeight: 46, minWidth: 44),
+              alignment: Alignment.center,
               padding: const EdgeInsets.symmetric(horizontal: 8),
               decoration: BoxDecoration(
                   color: Colors.white,
                   borderRadius: BorderRadius.circular(13),
                   border: Border.all(color: const Color(0xffd6e0ed))),
               child: Row(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.sort, color: WhizzColors.secondary, size: 16),
-                const SizedBox(width: 5),
-                Text(_sortLabel(_sorts[widget.tab] ?? 'priority'),
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 11,
-                        color: WhizzColors.secondary)),
-                const Icon(Icons.expand_more,
-                    color: WhizzColors.secondary, size: 15),
+                const Icon(Icons.sort, color: StoreOrderColors.navy, size: 19),
+                if (showSortLabel) ...[
+                  const SizedBox(width: 5),
+                  Text(_sortLabel(_sorts[widget.tab] ?? 'priority'),
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 11,
+                          color: StoreOrderColors.navy)),
+                  const Icon(Icons.expand_more,
+                      color: StoreOrderColors.navy, size: 15),
+                ],
               ]),
             ),
             initialValue: _sorts[widget.tab] ?? 'priority',
@@ -450,15 +675,37 @@ class _StoreOrderQueueState extends State<StoreOrderQueue> {
               const PopupMenuItem(value: 'number', child: Text('رقم الطلب')),
             ],
           ),
-          if (!showHeader) widget.archive,
+          const SizedBox(width: 8),
+          widget.archive,
         ]),
       ),
-      if (widget.archiveFilters case final filters?
-          when widget.tab != filters.keys.first)
+      if (widget.pendingReturns case final pending?) pending,
+      if (widget.archiveFilters case final filters?)
         Padding(
-          padding: const EdgeInsets.only(top: 6),
-          child: Text(filters[widget.tab]!,
-              style: const TextStyle(fontSize: 11, color: Color(0xff506885))),
+          padding: const EdgeInsetsDirectional.fromSTEB(14, 2, 8, 0),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Text('أرشيف الطلبات',
+                    style: TextStyle(
+                        color: StoreOrderColors.navy,
+                        fontWeight: FontWeight.bold)),
+              ),
+              PopupMenuButton<String>(
+                tooltip: 'تصفية الأرشيف',
+                icon:
+                    const Icon(Icons.filter_list, color: StoreOrderColors.navy),
+                initialValue: widget.tab,
+                onSelected: widget.selectArchiveFilter,
+                itemBuilder: (_) => [
+                  for (final entry in filters.entries)
+                    PopupMenuItem(value: entry.key, child: Text(entry.value)),
+                ],
+              ),
+              if (widget.tab != filters.keys.first)
+                Flexible(child: Text(filters[widget.tab]!)),
+            ],
+          ),
         ),
       if (_search.text.isNotEmpty && !short)
         const Text('البحث ضمن الطلبات المحمّلة في هذا التبويب',
@@ -467,15 +714,7 @@ class _StoreOrderQueueState extends State<StoreOrderQueue> {
         child: widget.loading && orders.isEmpty
             ? const Center(child: CircularProgressIndicator())
             : orders.isEmpty
-                ? Center(
-                    child: widget.failed
-                        ? TextButton(
-                            onPressed: widget.onRefresh,
-                            child: const Text(
-                                'تعذّر تحميل الطلبات. إعادة المحاولة'))
-                        : Text(_search.text.isEmpty
-                            ? 'لا توجد طلبات في هذا التبويب'
-                            : 'لا توجد نتائج مطابقة'))
+                ? _empty(short: short)
                 : RefreshIndicator(
                     onRefresh: widget.onRefresh,
                     child: NotificationListener<ScrollMetricsNotification>(
@@ -500,7 +739,7 @@ class _StoreOrderQueueState extends State<StoreOrderQueue> {
                             crossAxisCount: columns,
                             crossAxisSpacing: 10,
                             mainAxisSpacing: 10,
-                            mainAxisExtent: 110 + (scale - 1).clamp(0, 3) * 105,
+                            mainAxisExtent: ticketHeight,
                           ),
                           itemCount: orders.length,
                           findChildIndexCallback: (key) {
@@ -514,6 +753,12 @@ class _StoreOrderQueueState extends State<StoreOrderQueue> {
                             selected: selectedId == orders[i].id,
                             archived: _archived,
                             onTap: () => _choose(orders[i]),
+                            preparationStatus: _archived
+                                ? null
+                                : widget.preparationStatus?.call(orders[i]),
+                            quickAction: _archived
+                                ? null
+                                : widget.quickAction?.call(orders[i]),
                           ),
                         ),
                       ),
@@ -530,7 +775,7 @@ class _StoreOrderQueueState extends State<StoreOrderQueue> {
                 valueListenable: _viewport,
                 builder: (_, viewport, __) {
                   final (offset, height) = viewport;
-                  final extent = 120 + (scale - 1).clamp(0, 3) * 105;
+                  final extent = ticketHeight + 10;
                   final first = ((offset - 12) / extent).floor() * columns + 1;
                   final last =
                       ((offset + height - 12) / extent).ceil() * columns;
@@ -642,10 +887,14 @@ class _Ticket extends StatelessWidget {
       required this.order,
       required this.selected,
       required this.archived,
-      required this.onTap});
+      required this.onTap,
+      this.quickAction,
+      this.preparationStatus});
   final Order order;
   final bool selected, archived;
   final VoidCallback onTap;
+  final Widget? quickAction;
+  final String? preparationStatus;
 
   @override
   Widget build(BuildContext context) {
@@ -653,148 +902,320 @@ class _Ticket extends StatelessWidget {
     final items = order.items
         .take(2)
         .map((item) =>
-            '${arabicProductDigits('${item.quantity}')} × ${item.name}')
+            '${arabicProductDigits('${item.quantity}')} × ${item.fulfillmentName}')
         .join('، ');
     final extra = order.items.length - 2;
     final shortNumber = order.queueOrderNumber;
-    final itemNote = order.items
-        .expand((item) => [item.notes])
+    final note = [order.notes, ...order.items.map((item) => item.notes)]
         .whereType<String>()
-        .where((note) => note.trim().isNotEmpty)
-        .firstOrNull;
-    final String? contextLabel = archived
-        ? null
-        : order.exceptionCancellation?['state'] == 'REQUESTED'
-            ? 'طلب إلغاء قيد المراجعة'
-            : order.financialAssignment?['returnId'] != null
-                ? 'مرتجع مرتبط بالطلب'
-                : order.status == OrderStatus.arrivedAtStore
-                    ? 'وصل السائق إلى الفرع'
-                    : order.driverSearchUnavailable
-                        ? 'تعذّر العثور على سائق'
-                        : order.driverReplacementSearch
-                            ? 'جارٍ البحث عن سائق بديل'
-                            : itemNote;
+        .map((value) => value.trim())
+        .firstWhere((value) => value.isNotEmpty, orElse: () => '');
+    final contextLabel = switch (order) {
+      _ when archived => null,
+      _ when order.exceptionCancellation?['state'] == 'REQUESTED' =>
+        'طلب إلغاء قيد المراجعة',
+      _ when order.financialAssignment?['returnId'] != null =>
+        'مرتجع مرتبط بالطلب',
+      _ when order.merchantHandover?['state'] == 'HANDED_TO_DRIVER' =>
+        'سُجّل التسليم',
+      _ when order.status == OrderStatus.arrivedAtStore =>
+        'وصل السائق إلى الفرع',
+      _ when order.driverSearchUnavailable => 'تعذّر العثور على سائق',
+      _ when order.driverReplacementSearch => 'جارٍ البحث عن سائق بديل',
+      _ => note.isEmpty ? null : note,
+    };
     final theme = Theme.of(context).textTheme;
-    return Semantics(
-        selected: selected,
-        button: true,
-        child: Material(
-          color: Colors.white,
-          elevation: selected ? 2 : 1,
-          shadowColor: WhizzColors.secondary.withValues(alpha: .2),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: BorderSide(
-                color: selected
-                    ? const Color(0xff0b4689)
-                    : WhizzColors.borderPrimary,
-                width: selected ? 1.5 : 1),
+    final quantity = switch (pieces) {
+      1 => 'قطعة واحدة',
+      2 => 'قطعتان',
+      _ => '${arabicProductDigits('$pieces')} ${pieces <= 10 ? 'قطع' : 'قطعة'}',
+    };
+    final hint = archived
+        ? formatProductAmount(order.totalAmount)
+        : contextLabel ??
+            (['cash', 'cod'].contains(order.paymentMethod.toLowerCase())
+                ? 'نقدًا عند الاستلام'
+                : formatProductAmount(order.totalAmount));
+    final hintLine = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (!archived) ...[
+          Icon(
+            contextLabel == null
+                ? Icons.payments_outlined
+                : Icons.sticky_note_2_outlined,
+            size: 13,
+            color: const Color(0xff546980),
           ),
-          child: InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(14),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(children: [
-                      Expanded(
-                          child: Text(
-                        '#$shortNumber',
-                        semanticsLabel: '#$shortNumber',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textDirection: TextDirection.ltr,
-                        textAlign: TextAlign.end,
-                        style: theme.titleSmall?.copyWith(
-                            fontSize: 21,
-                            fontWeight: FontWeight.w800,
-                            color: WhizzColors.secondary),
-                      )),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Align(
+          const SizedBox(width: 4),
+        ],
+        Flexible(
+          child: Text(hint,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11, color: Color(0xff546980))),
+        ),
+      ],
+    );
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(14),
+      side: BorderSide(
+        color: selected ? const Color(0xff0b4689) : WhizzColors.borderPrimary,
+        width: selected ? 1.5 : 1,
+      ),
+    );
+    return Material(
+      color: Colors.white,
+      elevation: selected ? 2 : 1,
+      shadowColor: WhizzColors.secondary.withValues(alpha: .2),
+      shape: shape,
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          Expanded(
+            child: Semantics(
+              selected: selected,
+              button: true,
+              child: InkWell(
+                onTap: onTap,
+                child: Padding(
+                  padding: EdgeInsetsDirectional.fromSTEB(
+                      14, 10, 14, quickAction == null ? 10 : 0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      Row(children: [
+                        Expanded(
+                          child: Row(children: [
+                            Flexible(
+                              flex: 2,
+                              child: Text(
+                                '#$shortNumber',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textDirection: TextDirection.ltr,
+                                textAlign: TextAlign.end,
+                                style: theme.titleSmall?.copyWith(
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.w800,
+                                  color: WhizzColors.secondary,
+                                ),
+                              ),
+                            ),
+                            if (quickAction != null) ...[
+                              const SizedBox(width: 6),
+                              Flexible(
+                                flex: 2,
+                                child: Text(quantity,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        fontSize: 11,
+                                        color: Color(0xff506885))),
+                              ),
+                              Icon(
+                                  Directionality.of(context) ==
+                                          TextDirection.rtl
+                                      ? Icons.chevron_left
+                                      : Icons.chevron_right,
+                                  size: 15,
+                                  color: const Color(0xff546980),
+                                  textDirection: TextDirection.ltr),
+                            ],
+                          ]),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Align(
                             alignment: AlignmentDirectional.centerEnd,
                             child: archived
                                 ? _ArchiveStatus(order.status)
-                                : _TicketTime(order: order)),
-                      ),
-                    ]),
-                    const Spacer(),
-                    Text(
+                                : _TicketTime(order: order),
+                          ),
+                        ),
+                      ]),
+                      if (preparationStatus case final label?)
+                        Text(label,
+                            style: const TextStyle(
+                                fontSize: 12, color: Color(0xff506885))),
+                      Text(
                         extra > 0
                             ? '$items +${arabicProductDigits('$extra')}'
                             : items,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.bodyMedium
-                            ?.copyWith(fontWeight: FontWeight.w700)),
-                    const Spacer(),
-                    Row(children: [
-                      Text(
-                          switch (pieces) {
-                            1 => 'قطعة واحدة',
-                            2 => 'قطعتان',
-                            _ =>
-                              '${arabicProductDigits('$pieces')} ${pieces <= 10 ? 'قطع' : 'قطعة'}',
-                          },
-                          style: const TextStyle(
-                              fontSize: 11, color: Color(0xff506885))),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Align(
-                          alignment: AlignmentDirectional.centerEnd,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: contextLabel == null
-                                  ? Colors.transparent
-                                  : const Color(0xfffff5d9),
-                              borderRadius: BorderRadius.circular(7),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 5, vertical: 2),
-                              child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (!archived)
-                                      Icon(
-                                          contextLabel == null
-                                              ? Icons.payments_outlined
-                                              : Icons.sticky_note_2_outlined,
-                                          size: 13,
-                                          color: const Color(0xff546980)),
-                                    if (!archived) const SizedBox(width: 4),
-                                    Flexible(
-                                        child: Text(
-                                            archived
-                                                ? formatProductAmount(
-                                                    order.totalAmount)
-                                                : contextLabel ??
-                                                    (['cash', 'cod'].contains(
-                                                            order.paymentMethod
-                                                                .toLowerCase())
-                                                        ? 'نقدًا عند الاستلام'
-                                                        : formatProductAmount(
-                                                            order.totalAmount)),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                                fontSize: 11,
-                                                color: Color(0xff546980)))),
-                                  ]),
-                            ),
-                          ),
-                        ),
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
-                    ]),
-                  ]),
+                      if (quickAction == null)
+                        Row(children: [
+                          Text(quantity,
+                              style: const TextStyle(
+                                  fontSize: 11, color: Color(0xff506885))),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Align(
+                                alignment: AlignmentDirectional.centerEnd,
+                                child: hintLine),
+                          ),
+                        ]),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ),
-        ));
+          if (quickAction case final action?)
+            Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(14, 2, 12, 8),
+              child: Row(children: [
+                Expanded(child: hintLine),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: action,
+                  ),
+                ),
+              ]),
+            ),
+        ],
+      ),
+    );
   }
+}
+
+class StoreOrderQuickButton extends StatefulWidget {
+  const StoreOrderQuickButton({
+    super.key,
+    required this.order,
+    required this.target,
+    required this.onPressed,
+  });
+
+  final Order order;
+  final OrderStatus target;
+  final VoidCallback? onPressed;
+
+  @override
+  State<StoreOrderQuickButton> createState() => _StoreOrderQuickButtonState();
+}
+
+class _StoreOrderQuickButtonState extends State<StoreOrderQuickButton> {
+  Timer? _expiry;
+  DateTime? get _deadline => widget.target == OrderStatus.confirmed
+      ? widget.order.merchantAcceptanceDeadlineAt ??
+          widget.order.createdAt.add(const Duration(minutes: 5))
+      : null;
+
+  @override
+  void initState() {
+    super.initState();
+    _watchDeadline();
+  }
+
+  @override
+  void didUpdateWidget(covariant StoreOrderQuickButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _watchDeadline();
+  }
+
+  void _watchDeadline() {
+    _expiry?.cancel();
+    final remaining = _deadline?.difference(DateTime.now());
+    if (remaining != null && remaining > Duration.zero) {
+      _expiry = Timer(remaining, () {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _expiry?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final expired = widget.target == OrderStatus.confirmed &&
+        widget.order.shouldAutoReject();
+    if (expired) return const SizedBox.shrink();
+    final (label, icon, background, foreground) = switch (widget.target) {
+      OrderStatus.confirmed => (
+          'قبول',
+          Icons.check,
+          StoreOrderColors.accept,
+          StoreOrderColors.navy,
+        ),
+      OrderStatus.preparing => (
+          'ابدأ التحضير',
+          Icons.restaurant_outlined,
+          StoreOrderColors.prepare,
+          Colors.white,
+        ),
+      _ => ('الطلب جاهز', Icons.check, StoreOrderColors.ready, Colors.white),
+    };
+    final description = '$label للطلب #${widget.order.queueOrderNumber}';
+    return Tooltip(
+      message: description,
+      excludeFromSemantics: true,
+      child: FilledButton.icon(
+        onPressed: widget.onPressed,
+        style: FilledButton.styleFrom(
+          backgroundColor: background,
+          foregroundColor: foreground,
+          minimumSize: const Size(112, 44),
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+        icon: Icon(icon, size: 16),
+        label: Text(label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            semanticsLabel: description,
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+      ),
+    );
+  }
+}
+
+class StoreOrderActionSummary extends StatelessWidget {
+  const StoreOrderActionSummary(this.order,
+      {super.key, this.showTotal = false});
+
+  final Order order;
+  final bool showTotal;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final item in order.items)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('${item.quantity} × ${item.fulfillmentName}',
+                      style: const TextStyle(fontWeight: FontWeight.w700)),
+                  for (final modifier in item.modifiers) Text(modifier),
+                  if (item.notes?.trim().isNotEmpty == true) Text(item.notes!),
+                ],
+              ),
+            ),
+          if (order.notes?.trim().isNotEmpty == true)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text('ملاحظات الطلب\n${order.notes}'),
+            ),
+          if (showTotal)
+            Text('إجمالي الزبون  ${formatProductAmount(order.totalAmount)}',
+                style: const TextStyle(fontWeight: FontWeight.w700)),
+        ],
+      );
 }
 
 class _ArchiveStatus extends StatelessWidget {

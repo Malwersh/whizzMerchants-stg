@@ -13,6 +13,36 @@ class OrderReturnsService {
       {http.Client? client, Future<String?> Function()? token, this.deviceCall})
       : client = client ?? http.Client(),
         token = token ?? TokenRefreshService.getValidUserAccessToken;
+  Future<Map<String, dynamic>> postDelivery({
+    required String branchId,
+    String? orderId,
+    String? after,
+    Map<String, dynamic>? receipt,
+  }) async {
+    final invoke = deviceCall;
+    if (invoke == null ||
+        (receipt != null && orderId == null) ||
+        (after != null && orderId != null)) {
+      throw StateError('PERMISSION_REQUIRED');
+    }
+    final operation = orderId == null
+        ? 'list_post_delivery_returns'
+        : receipt == null
+            ? 'read_post_delivery_return'
+            : 'record_post_delivery_receipt';
+    final result = await invoke(operation, {
+      ...?receipt,
+      'branchId': branchId,
+      if (orderId != null) 'orderId': orderId,
+      if (after != null) 'after': after,
+    });
+    if (result['success'] != true ||
+        (orderId != null && result['orderId'] != orderId)) {
+      throw StateError('POST_DELIVERY_RETURN_UNAVAILABLE');
+    }
+    return result;
+  }
+
   Future<Map<String, dynamic>> call(Map<String, dynamic> selectors,
       {Map<String, dynamic>? receipt, bool cancel = false}) async {
     if (deviceCall != null) {

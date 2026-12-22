@@ -454,7 +454,7 @@ class KitchenDispatchService {
       add(tp('─' * 40, 18 * scale, align: TextAlign.center), 4);
 
       for (final item in order.items) {
-        add(tp('${item.quantity} ×  ${item.name}', 32 * scale, bold: true), 2);
+        add(tp('${item.quantity} ×  ${item.fulfillmentName}', 32 * scale, bold: true), 2);
         if (item.notes != null && item.notes!.trim().isNotEmpty) {
           add(tp('   ↳ ${item.notes}', 24 * scale), 4);
         }

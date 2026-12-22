@@ -1,6 +1,55 @@
 <!doctype html>
-<html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>ويز · شاشة المطبخ</title><link rel="stylesheet" href="kitchen.css"></head>
-<body><header><div><strong>شاشة المطبخ</strong><span id="branch"></span></div><div class="tools"><span id="connection" role="status">جارٍ الاتصال</span><button id="refresh" hidden>تحديث الطلبات</button><button id="unlink" hidden>فصل الشاشة</button></div></header>
-<main><section id="pairing" class="pairing"><div class="mark">Wizz</div><h1>اربط شاشة المطبخ</h1><p>من تطبيق المطعم، افتح «شاشات المطبخ» وأدخل الرمز:</p><div id="code" aria-live="polite" dir="ltr">—</div><p id="pair-status">جارٍ تجهيز رمز آمن…</p><button id="new-code" hidden>إنشاء رمز جديد</button></section>
-<section id="board" class="board" hidden aria-label="طلبات المطبخ"></section><p id="message" class="message" role="alert" hidden></p></main>
-<script src="config.js"></script><script src="kitchen.js"></script></body></html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>وزز · شاشة المطبخ</title>
+  <link rel="stylesheet" href="kitchen.css">
+</head>
+<body>
+  <header class="top-bar">
+    <div id="identity" class="identity" hidden>
+      <div class="name-line">
+        <h1 id="screen-name">شاشة المطبخ</h1>
+        <span id="connection" class="connection" role="status">(<i aria-hidden="true"></i><span id="connection-label">دون اتصال</span>)</span>
+      </div>
+      <div class="branch-line"><span id="branch"></span><span id="mode" hidden></span></div>
+    </div>
+    <img id="logo" class="logo" src="wizz-white.webp" alt="وزز">
+    <time id="clock" class="clock" dir="ltr" title="توقيت بغداد"></time>
+    <div id="tools" class="tools" hidden>
+      <button type="button" id="sound" title="تشغيل تنبيه الطلبات" aria-label="تشغيل تنبيه الطلبات" aria-pressed="false"></button>
+      <button type="button" id="refresh" title="تحديث الطلبات" aria-label="تحديث الطلبات"></button>
+      <button type="button" id="fullscreen" title="ملء الشاشة" aria-label="ملء الشاشة"></button>
+    </div>
+  </header>
+  <main>
+    <p id="message" class="message" role="status" hidden></p>
+    <section id="pairing" class="pairing" aria-labelledby="pair-title">
+      <div class="pair-content">
+        <div id="pair-icon" class="pair-icon"></div>
+        <h1 id="pair-title">اربط شاشة المطبخ</h1>
+        <p id="pair-help">في تاجر وزز، اختر الفرع وافتح <strong>شاشات المطبخ</strong>.<br>اضغط <strong>ربط شاشة مطبخ</strong> وامسح الرمز بهاتف المالك.</p>
+        <div id="pair-details" hidden>
+          <div id="qr" class="qr"></div>
+          <p id="either">أو أدخل الرمز يدويًا</p>
+          <div id="code" class="code" dir="ltr"></div>
+          <p class="remaining">ينتهي خلال <b id="remaining" dir="ltr"></b></p>
+        </div>
+        <p id="pair-status" role="status">جارٍ تجهيز رمز آمن…</p>
+        <button type="button" id="new-code" class="primary" hidden>إنشاء رمز جديد</button>
+      </div>
+    </section>
+    <nav id="tabs" class="tabs" aria-label="حالة الطلب" hidden></nav>
+    <section id="board" class="board" aria-label="تذاكر المطبخ" hidden></section>
+  </main>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <header class="detail-header"><div><span id="detail-screen"></span><h2 id="detail-title">تفاصيل الطلب</h2></div><button type="button" id="close-detail" aria-label="إغلاق التفاصيل"></button></header>
+    <div id="detail-content"></div>
+  </dialog>
+  <script src="config.js"></script>
+  <script src="qr-code.js"></script>
+  <script src="kitchen.js"></script>
+</body>
+</html>

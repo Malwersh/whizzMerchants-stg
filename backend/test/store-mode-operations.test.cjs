@@ -102,3 +102,25 @@ test('a second device converges on server state after acceptance while locked re
  await assert.rejects(second.orders(db,order),{status:409});
  assert.deepEqual(await read(foreign,'other'),[]);
 });
+
+test('the cashier and kitchen sessions can read but only execute their own pair',async()=>{
+ const receive=['orders.accept','orders.reject'],prepare=['orders.prepare','orders.ready'];
+ for(const [path,body,status,target] of [
+  ['confirm',{},'pending','confirmed'],
+  ['reject',{reason:'fixture'},'pending','rejected'],
+  ['status',{status:'preparing'},'confirmed','preparing'],
+  ['status',{status:'ready'},'preparing','ready'],
+ ]){
+  const event=operation('/branch-device/merchant/order/o/'+path,body);
+  for(const grants of [receive,prepare,[...receive,...prepare],[]]){
+   const f=fixture(['branch.read','orders.read',...grants],{status});
+   const reader=await f.orders(f.db,{httpMethod:'GET',path:'/branch-device/merchant/orders/b',headers});
+   assert.equal(reader.sub,'staff');
+   if(grants.some(id=>(path==='status'?prepare:receive).includes(id))){
+    assert.equal((await f.orders(f.db,event)).deviceOrder.targetStatus,target);
+   }else{
+    await assert.rejects(f.orders(f.db,event),{status:403,message:'PERMISSION_REQUIRED'});
+   }
+  }
+ }
+});

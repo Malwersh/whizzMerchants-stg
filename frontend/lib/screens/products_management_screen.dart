@@ -1,3 +1,4 @@
+import '../core/design_system/merchant_management_theme.dart';
 import '../services/branch_employee_access.dart';
 import 'package:uuid/uuid.dart';
 import '../utils/product_numbers.dart';
@@ -23,9 +24,13 @@ class ProductsManagementScreen extends ConsumerStatefulWidget {
   final Business business;
 
   final BranchEmployeeAccess? employeeAccess;
+  final bool managementDesign;
 
   const ProductsManagementScreen(
-      {super.key, required this.business, this.employeeAccess});
+      {super.key,
+      required this.business,
+      this.employeeAccess,
+      this.managementDesign = false});
 
   @override
   ConsumerState<ProductsManagementScreen> createState() =>
@@ -103,7 +108,9 @@ class _ProductsManagementScreenState
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: WhizzColors.backgroundPrimary,
+      backgroundColor: widget.managementDesign
+          ? MerchantManagementTheme.background
+          : WhizzColors.backgroundPrimary,
       body: SafeArea(
         child: Column(
           children: [
@@ -360,6 +367,64 @@ class _ProductsManagementScreenState
 
   Widget _buildSearchSection() {
     final loc = AppLocalizations.of(context)!;
+    if (widget.managementDesign) {
+      final theme = Theme.of(context);
+      final gutter = MerchantManagementTheme.of(context).gutter;
+      final search = TextField(
+        controller: _searchController,
+        textInputAction: TextInputAction.search,
+        onChanged: (value) =>
+            setState(() => _searchQuery = value.trim().toLowerCase()),
+        decoration: InputDecoration(
+          hintText: loc.searchProducts,
+          prefixIcon: const Icon(Icons.search_rounded),
+          suffixIcon: _searchController.text.isEmpty
+              ? null
+              : IconButton(
+                  tooltip:
+                      MaterialLocalizations.of(context).deleteButtonTooltip,
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() => _searchQuery = '');
+                  },
+                  icon: const Icon(Icons.close_rounded),
+                ),
+        ),
+      );
+      final tools = OutlinedButton.icon(
+        onPressed: _showManagementTools,
+        icon: const Icon(Icons.tune_rounded),
+        label: const Text('إدارة القائمة'),
+      );
+      return Padding(
+        padding: EdgeInsets.fromLTRB(gutter, 16, gutter, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              Localizations.localeOf(context).languageCode == 'ar'
+                  ? 'المنتجات'
+                  : loc.products,
+              style: theme.textTheme.headlineSmall,
+            ),
+            const SizedBox(height: 12),
+            LayoutBuilder(builder: (context, limits) {
+              final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+              return limits.maxWidth < 350 * scale
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [search, const SizedBox(height: 8), tools])
+                  : Row(children: [
+                      Expanded(child: search),
+                      const SizedBox(width: 12),
+                      tools
+                    ]);
+            }),
+          ],
+        ),
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       child: Row(
@@ -689,13 +754,15 @@ class _ProductsManagementScreenState
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 360),
               child: FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(50),
-                  backgroundColor: WhizzColors.primary,
-                  foregroundColor: WhizzColors.secondary,
-                  textStyle: TypographySystem.titleSmall
-                      .copyWith(fontWeight: FontWeight.w700),
-                ),
+                style: widget.managementDesign
+                    ? null
+                    : FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(50),
+                        backgroundColor: WhizzColors.primary,
+                        foregroundColor: WhizzColors.secondary,
+                        textStyle: TypographySystem.titleSmall
+                            .copyWith(fontWeight: FontWeight.w700),
+                      ),
                 onPressed: () => _openProductEditor(),
                 icon: const Icon(Icons.add_rounded),
                 label: const Text('إضافة منتج'),

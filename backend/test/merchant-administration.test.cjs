@@ -104,6 +104,10 @@ test('KDS list is branch scoped, projects public fields and fences the result', 
   assert.equal(result.screens[0].secretHash, undefined);
   assert.equal(result.screens[0].pairKey, undefined);
   assert.equal(transactions, 2);
+  await assert.rejects(managerSettings(db, access, {
+    ...input, operation: 'revoke', screenId: 'screen', baseVersion: 1,
+  }), { message: 'OWNER_REQUIRED', status: 403 });
+  assert.equal(transactions, 2);
   transactions = 0;
   revoke = true;
   await assert.rejects(managerSettings(db, access, input), { status: 409 });

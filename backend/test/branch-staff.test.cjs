@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-function fixture(mode='LEGACY'){const data=new Map(),calls=[];const classes={};for(const n of ['GetCommand','QueryCommand','TransactWriteCommand'])classes[n]=class{constructor(input){this.name=n;this.input=input;}};const module={exports:{}};vm.runInNewContext(fs.readFileSync(__dirname+'/../functions/auth/branch_staff.js','utf8'),{module,Date,Buffer,require:n=>n==='./staff_activity_query'?require('../functions/auth/staff_activity_query'):n==='./staff_policy_access'?require('./staff-policy-fixture.cjs')(classes,mode):n.startsWith('node:')?require(n):classes});const key=(t,k)=>t+'|'+JSON.stringify(k);const save=(t,i)=>data.set(key(t,i.pk?{pk:i.pk,sk:i.sk}:{businessId:i.businessId}),structuredClone(i));
+function fixture(mode='LEGACY'){const data=new Map(),calls=[];const classes={};for(const n of ['GetCommand','QueryCommand','TransactWriteCommand'])classes[n]=class{constructor(input){this.name=n;this.input=input;}};const module={exports:{}};vm.runInNewContext(fs.readFileSync(__dirname+'/../functions/auth/branch_staff.js','utf8'),{module,Date,Buffer,process:{env:{ENVIRONMENT:'staging'}},require:n=>n==='../shared/offer-spending-delegation'?require('../functions/shared/offer-spending-delegation'):n==='./staff_activity_query'?require('../functions/auth/staff_activity_query'):n==='./staff_policy_access'?require('./staff-policy-fixture.cjs')(classes,mode):n.startsWith('node:')?require(n):classes});const key=(t,k)=>t+'|'+JSON.stringify(k);const save=(t,i)=>data.set(key(t,i.pk?{pk:i.pk,sk:i.sk}:{businessId:i.businessId}),structuredClone(i));
  save('WhizzMerchants_Businesses',{businessId:'b',ownerId:'owner',cognitoUserId:'owner',status:'approved',businessName:'Branch'});save('staging-MerchantPlatform',{pk:'PERSON#employee',sk:'PROFILE',name:'Employee',subjectId:'employee',version:1});
- const db={send:async c=>{calls.push(c);const x=c.input;if(c.name==='GetCommand')return {Item:data.get(key(x.TableName,x.Key))};if(c.name==='QueryCommand')return {Items:[...data.entries()].filter(([k,v])=>k.startsWith(x.TableName+'|')&&v.pk===x.ExpressionAttributeValues[':p']&&v.sk.startsWith(x.ExpressionAttributeValues[':s']||'')).map(([,v])=>v)};
+ const db={send:async c=>{calls.push(c);const x=c.input;if((c.name||c.constructor.name)==='GetCommand')return {Item:data.get(key(x.TableName,x.Key))};if(c.name==='QueryCommand')return {Items:[...data.entries()].filter(([k,v])=>k.startsWith(x.TableName+'|')&&v.pk===x.ExpressionAttributeValues[':p']&&v.sk.startsWith(x.ExpressionAttributeValues[':s']||'')).map(([,v])=>v)};
  for(const op of x.TransactItems){if(op.Put){const prev=data.get(key(op.Put.TableName,{pk:op.Put.Item.pk,sk:op.Put.Item.sk}));if(op.Put.ConditionExpression==='attribute_not_exists(pk)'?!!prev:op.Put.ExpressionAttributeValues&&'#v' in (op.Put.ExpressionAttributeNames||{})?prev?.version!==op.Put.ExpressionAttributeValues[':v']:false)throw Object.assign(Error(),{name:'TransactionCanceledException'});}if(op.ConditionCheck){const v=data.get(key(op.ConditionCheck.TableName,op.ConditionCheck.Key));if(op.ConditionCheck.TableName==='staging-AccountDeletion'&&v)throw Object.assign(Error(),{name:'TransactionCanceledException'});}}
  for(const op of x.TransactItems){if(op.Put)save(op.Put.TableName,op.Put.Item);if(op.Delete)data.delete(key(op.Delete.TableName,op.Delete.Key));}return {};}};
  const run=(sub,input,view,verified=true)=>module.exports.route({db,sub,identity:{user:{UserAttributes:[{Name:'sub',Value:sub},{Name:'phone_number_verified',Value:String(verified)},{Name:'phone_number',Value:sub==='owner'?'+9647800000000':sub==='employee'?'+9647811111111':'+9647822222222'}]}},phone:x=>x},{httpMethod:view?'GET':'POST',queryStringParameters:view},input||{});
@@ -291,4 +291,53 @@ test('finance staff can accept on a verified personal session without a device o
  assert.equal(result.membership.role,'FINANCE');
  assert.equal(result.membership.status,'ACTIVE');
  assert.ok(![...f.data.values()].some(row=>row.sk?.startsWith('PIN#')));
+});
+
+test('role-only clients preserve a restricted invitation and membership on same-role edits',async()=>{
+ const f=fixture();
+ const policy=centralPolicy();
+ policy.roles.push({...policy.roles[0],id:'another_role'});
+ f.save('staging-PlatformStaff',policy);
+ const selectedPermissions=['branch.read','orders.accept','orders.read','orders.reject'];
+ const invite=explicitInvite();
+ await f.run('owner',{...invite,grant:{...invite.grant,selectedPermissions}});
+ const pending={action:'update_invitation',businessId:'b',requestId:id,baseVersion:1,
+  displayName:'كاشير الفرع',grant:invite.grant};
+ await f.run('owner',pending);
+ const acceptance={action:'accept',businessId:'b',requestId:id,baseVersion:2};
+ await assert.rejects(f.run('employee',{...acceptance,baseVersion:1}),/INVITATION_EXPIRED_OR_CHANGED|VERSION_OR_STATE_CONFLICT/);
+ const {membership}=await f.run('employee',acceptance);
+ assert.deepEqual(Array.from(membership.grant.permissions),selectedPermissions);
+ const update={action:'update',businessId:'b',subjectId:'employee',baseVersion:1};
+ await assert.rejects(f.run('owner',{...update,role:'MANAGER'}),/EXPLICIT_STAFF_GRANT_REQUIRED/);
+ await assert.rejects(f.run('owner',{...update,grant:{...invite.grant,roleId:'another_role'}}),/EXPLICIT_STAFF_GRANT_REQUIRED/);
+ const result=await f.run('owner',{...update,displayName:'اسم جديد',grant:invite.grant});
+ assert.deepEqual(Array.from(result.membership.grant.permissions),selectedPermissions);
+ await assert.rejects(f.run('owner',{...update,grant:invite.grant}),/VERSION_OR_STATE_CONFLICT/);
+});
+
+test('verified owner can give and revoke one bounded mandate for eligible managers across owned branches',async()=>{
+ const f=fixture();
+ const t='staging-MerchantPlatform',business='WhizzMerchants_Businesses';
+ for(const branch of ['b','b2']){
+  f.save(business,{businessId:branch,ownerId:'owner',cognitoUserId:'owner',status:'approved'});
+  f.save(t,{pk:'BRANCH#'+branch,sk:'MEMBER#employee',businessId:branch,ownerId:'owner',
+   subjectId:'employee',role:'MANAGER',status:'ACTIVE',version:1});
+ }
+ f.save(business,{businessId:'outside',ownerId:'other',cognitoUserId:'other',status:'approved'});
+ const input={action:'set-offer-spending-delegation',businessId:'b',subjectId:'employee',baseVersion:0,
+  settings:{branchIds:['b','b2'],actions:['PUBLISH','RESUME'],startsAt:'2020-01-01T00:00:00Z',
+   endsAt:'2099-01-01T00:00:00Z',perOrderIqd:3000,perCampaignIqd:50000,totalIqd:100000}};
+ const query={view:'offer-spending-delegation',businessId:'b2',subjectId:'employee'};
+ await assert.rejects(f.run('other',input),/OWNER_REQUIRED/);
+ await assert.rejects(f.run('owner',input,null,false),/PHONE_UNAVAILABLE/);
+ await assert.rejects(f.run('owner',{...input,settings:{...input.settings,branchIds:['b','outside']}}),/OWNER_REQUIRED/);
+ const {delegation}=await f.run('owner',input);
+ assert.equal(delegation.remainingIqd,100000);
+ assert.equal(delegation.version,1);
+ assert.ok(f.calls.at(-1).input.TransactItems.some(op=>op.ConditionCheck?.Key.pk==='BRANCH#b2'&&op.ConditionCheck.Key.sk==='MEMBER#employee'));
+ assert.equal((await f.run('owner',null,query)).delegation.status,'ACTIVE');
+ await assert.rejects(f.run('owner',input),/VERSION_OR_STATE_CONFLICT/);
+ await f.run('owner',{action:'revoke-offer-spending-delegation',businessId:'b2',subjectId:'employee',baseVersion:1});
+ assert.equal((await f.run('owner',null,query)).delegation.status,'REVOKED');
 });

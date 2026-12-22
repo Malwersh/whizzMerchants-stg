@@ -17,7 +17,7 @@ async function publicRoute(db,event){
  if(input.action==='status'&&Object.keys(input).length===1){
   const token=(event.headers?.Authorization||event.headers?.authorization||'').replace(/^Bearer /,'');
   const result=await api.authenticate(token,{allowPending:true});
-  return {status:result.status,...(result.status==='ACTIVE'?{businessId:result.businessId,businessName:result.businessName,screen:result.screen}:{expiresAt:result.expiresAt})};
+  return {status:result.status,...(result.status==='ACTIVE'?{businessId:result.businessId,businessName:result.businessName,branchName:result.branchName,screen:result.screen}:{expiresAt:result.expiresAt})};
  }
  throw Object.assign(Error('INVALID_KITCHEN_REQUEST'),{status:400});
 }

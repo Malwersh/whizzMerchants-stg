@@ -794,8 +794,10 @@ class _MerchantPayoutsState extends State<_UnlockedMerchantPayoutsScreen> {
                           autoRefresh: widget.autoRefreshAccount,
                           refreshRevision: _accountRevision,
                           onOpenStatements: () => setState(() => _section = 1)),
-                      if (!_employee)
+                      if (!_employee || _api is BranchSettlementService &&
+                          (_api as BranchSettlementService).isPersonal)
                         MerchantSettlementCorrections(
+                            readOnly: _employee,
                             businessId: widget.businessId,
                             service: _api,
                             onPayoutRequested: () {

@@ -47,3 +47,29 @@ test('Phase 09 grants are explicit with distinct role ceilings',()=>{
   }
  }
 });
+
+test('the four order grants allow exactly four complete independent pair selections',()=>{
+ const access=policyAccess({},'CENTRAL');
+ const {rolePresets,REGISTRY}=require('../merchant-platform/staff-capabilities');
+ const policy={version:3,enabledPermissions:REGISTRY.filter(c=>c.implemented).map(c=>c.id),roles:rolePresets()};
+ const order=['orders.accept','orders.reject','orders.prepare','orders.ready'];
+ const read=['branch.read','orders.read'];
+ const request={roleId:'OPERATIONAL_EMPLOYEE',expectedPolicyVersion:3};
+ const passed=[];
+ for(let mask=0;mask<16;mask++){
+  const selectedPermissions=[...read,...order.filter((_,i)=>mask&(1<<i))];
+  if([0,3,12,15].includes(mask)){
+   const snapshot=access.selection({...request,selectedPermissions},policy,'b');
+   assert.deepEqual(Array.from(snapshot.grant.permissions),selectedPermissions.sort());
+   assert.equal(access.canOperate(snapshot,{permissions:Array.from(snapshot.grant.permissions)}),true);
+   assert.equal(snapshot.grant.permissions.includes('orders.handover'),false);
+   passed.push(mask);
+  }else{
+   assert.throws(()=>access.selection({...request,selectedPermissions},policy,'b'),/ROLE_ORDER_BUNDLE_REQUIRED/);
+  }
+ }
+ assert.deepEqual(passed,[0,3,12,15]);
+ for(const grants of [order.slice(0,2),order.slice(2),['orders.handover']]){
+  assert.throws(()=>access.selection({...request,selectedPermissions:['branch.read',...grants]},policy,'b'),/DEPENDENCY/);
+ }
+});

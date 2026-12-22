@@ -18,7 +18,7 @@ exports.socket=async event=>{
  if(route==='$connect')return {statusCode:200};
  const r=realtime();if(route==='$disconnect'){await r.closed(id);return {statusCode:200};}
  try{if((event.body||'').length>2048)return {statusCode:400};await r.authenticate(id,JSON.parse(event.body||'{}'));return {statusCode:200};}
- catch(e){if([401,403].includes(e.status)){await r.closed(id);const api=new ApiGatewayManagementApiClient({endpoint:process.env.KITCHEN_WEBSOCKET_ENDPOINT});try{await api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(JSON.stringify({type:'SESSION_REVOKED'}))}));await api.send(new DeleteConnectionCommand({ConnectionId:id}));}catch(gone){if(gone.$metadata?.httpStatusCode!==410)throw gone;}}return {statusCode:e.status||503};}
+ catch(e){if([401,403].includes(e.status)){await r.closed(id);const api=new ApiGatewayManagementApiClient({endpoint:process.env.KITCHEN_WEBSOCKET_ENDPOINT});try{await api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(JSON.stringify({type:e.message==='KITCHEN_SESSION_EXPIRED'?'SESSION_EXPIRED':'SESSION_REVOKED'}))}));await api.send(new DeleteConnectionCommand({ConnectionId:id}));}catch(gone){if(gone.$metadata?.httpStatusCode!==410)throw gone;}}return {statusCode:e.status||503};}
 };
 exports.stream=async event=>{
  if((process.env.KITCHEN_STREAM_ENABLED??process.env.KITCHEN_DISPLAY_ENABLED)!=='true')return {batchItemFailures:[]};

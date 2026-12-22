@@ -45,21 +45,31 @@ class _StaffGrantEditorState extends State<StaffGrantEditor> {
   late String displayName = widget.initialDisplayName ?? '';
   Set<String> checked = {};
   static const orderActions = {
-    'orders.accept',
-    'orders.reject',
-    'orders.prepare',
-    'orders.ready',
+    'orders.accept': {'orders.accept', 'orders.reject'},
+    'orders.prepare': {'orders.prepare', 'orders.ready'},
+  };
+  static const orderLabels = {
+    'orders.accept': 'استقبال الطلبات، القبول والرفض',
+    'orders.prepare': 'تجهيز الطلبات، بدء التحضير وإعلان الجاهزية',
+  };
+  static const orderDescriptions = {
+    'orders.accept': 'يتيح قبول الطلبات الجديدة ورفضها.',
+    'orders.prepare': 'يتيح بدء التحضير وإعلان أن الطلب جاهز للاستلام.',
   };
   static const labels = {
     'orders.handover': 'تأكيد تسليم الطلب للسائق',
     'orders.cancel_after_acceptance': 'إلغاء الطلب بعد القبول',
     'orders.return_readiness': 'مراجعة المرتجع وإبداء الجاهزية',
-    'orders.return_receipt': 'تأكيد استلام المرتجع',
+    'orders.return_receipt': 'تأكيد استلام المرتجع قبل التوصيل',
+    'orders.post_delivery_return_receipt': 'تأكيد استلام المرتجع بعد التوصيل',
     'print.settings.write': 'إدارة إعدادات الطباعة',
     'branch.read': 'عرض الفرع',
     'branch.status.write': 'تغيير حالة استقبال الطلبات',
     'orders.read': 'عرض الطلبات',
-    'orders.accept': 'إدارة الطلبات (القبول والرفض والتحضير والجاهزية)',
+    'orders.accept': 'قبول الطلبات',
+    'orders.reject': 'رفض الطلبات',
+    'orders.prepare': 'بدء تحضير الطلبات',
+    'orders.ready': 'إعلان جاهزية الطلبات',
     'menu.read': 'عرض المنتجات',
     'menu.create': 'إضافة المنتجات',
     'menu.edit': 'تعديل المنتجات',
@@ -112,22 +122,53 @@ class _StaffGrantEditorState extends State<StaffGrantEditor> {
     'orders.cancel_after_acceptance': ['BRANCH_MANAGER'],
     'orders.return_readiness': ['BRANCH_MANAGER'],
     'orders.return_receipt': ['BRANCH_MANAGER', 'OPERATIONAL_EMPLOYEE'],
+    'orders.post_delivery_return_receipt': ['BRANCH_MANAGER', 'OPERATIONAL_EMPLOYEE'],
   };
-  Set<String> permissions(Map<String, dynamic>? role) => {
-        ...List<String>.from(role?['permissions'] ?? []),
-        for (final grant in explicitGrants.entries)
-          if (grant.value.contains(role?['id']) &&
-              (widget.policy['enabledPermissions'] as List? ?? [])
-                  .contains(grant.key) &&
-              capabilities[grant.key]?['implemented'] == true)
-            grant.key,
-      };
+  bool available(String id) =>
+      (widget.policy['enabledPermissions'] as List? ?? []).contains(id) &&
+      capabilities[id]?['implemented'] == true &&
+      capabilities[id]?['delegable'] == true;
 
   List<String> dependencies(String id) =>
       List<String>.from(capabilities[id]?['requires'] ?? []);
 
+  bool completeOrderPairs(Set<String> grants) => orderActions.values
+      .every((pair) => !pair.any(grants.contains) || grants.containsAll(pair));
+
+  void removeUnavailable(Set<String> grants) {
+    var previousCount = -1;
+    while (previousCount != grants.length) {
+      previousCount = grants.length;
+      grants.removeWhere((id) => !grants.containsAll(dependencies(id)));
+      for (final pair in orderActions.values) {
+        if (!grants.containsAll(pair)) grants.removeAll(pair);
+      }
+    }
+  }
+
+  Set<String> permissions(Map<String, dynamic>? role) {
+    final allowed = {
+      for (final id in List<String>.from(role?['permissions'] ?? []))
+        if (!explicitGrants.containsKey(id) && available(id)) id,
+      for (final grant in explicitGrants.entries)
+        if (grant.value.contains(role?['id']) && available(grant.key))
+          grant.key,
+    };
+    removeUnavailable(allowed);
+    return allowed;
+  }
+
+  Set<String> defaults(Map<String, dynamic>? role) =>
+      permissions(role)..removeAll(explicitGrants.keys);
+
+  bool validSelection(Set<String> grants, Map<String, dynamic>? role) =>
+      grants.contains('branch.read') &&
+      permissions(role).containsAll(grants) &&
+      completeOrderPairs(grants) &&
+      grants.every((id) => grants.containsAll(dependencies(id)));
+
   void toggle(String id, bool enabled) {
-    final group = id == 'orders.accept' ? orderActions : {id};
+    final group = orderActions[id] ?? {id};
     setState(() {
       if (enabled) {
         final available = permissions(selected);
@@ -140,12 +181,7 @@ class _StaffGrantEditorState extends State<StaffGrantEditor> {
         group.forEach(add);
       } else {
         checked.removeAll(group);
-        while (true) {
-          final count = checked.length;
-          checked.removeWhere((permission) =>
-              !dependencies(permission).every(checked.contains));
-          if (checked.length == count) break;
-        }
+        removeUnavailable(checked);
       }
     });
   }
@@ -155,15 +191,13 @@ class _StaffGrantEditorState extends State<StaffGrantEditor> {
           .where((r) => r['enabled'] == true)
           .toList();
   bool ready(Map<String, dynamic> role) {
-    final permissions = this.permissions(role);
-    final completeOrders = !orderActions.any(permissions.contains) ||
-        orderActions.every(permissions.contains);
-    return completeOrders &&
-        permissions.contains('branch.read') &&
-        permissions.every((id) =>
-            (widget.policy['enabledPermissions'] as List? ?? []).contains(id) &&
-            capabilities[id]?['implemented'] == true &&
-            capabilities[id]?['delegable'] == true);
+    if (widget.allowPermissionSelection) {
+      return permissions(role).contains('branch.read');
+    }
+    final template = Set<String>.from(role['permissions'] ?? []);
+    return defaults(role).containsAll(template) &&
+        template.contains('branch.read') &&
+        completeOrderPairs(template);
   }
 
   Map<String, dynamic>? get selected {
@@ -178,21 +212,29 @@ class _StaffGrantEditorState extends State<StaffGrantEditor> {
     super.initState();
     final id = widget.initialGrant?['roleId'];
     if (roles.any((r) => r['id'] == id)) roleId = id as String;
-    checked = permissions(selected)..removeAll(explicitGrants.keys);
     final saved = widget.initialGrant?['permissions'];
-    if (saved is List) checked = permissions(selected)..retainAll(saved);
+    checked = saved is List && widget.allowPermissionSelection
+        ? saved.whereType<String>().toSet()
+        : defaults(selected);
   }
 
   @override
   Widget build(BuildContext context) {
     final role = selected;
     final description = role?['description']?.toString().trim();
-    final visible = permissions(role).where((id) =>
-        (!orderActions.contains(id) || id == 'orders.accept') &&
-        ((labels[id] ?? id).toLowerCase().contains(query) ||
-            id.contains(query) ||
-            (id == 'orders.accept' &&
-                orderActions.any((action) => action.contains(query)))));
+    final allowed = permissions(role);
+    final visible = allowed.where((id) {
+      final pair = orderActions[id];
+      if (pair == null && orderActions.values.any((p) => p.contains(id))) {
+        return false;
+      }
+      return (pair ?? {id}).any((id) =>
+              (labels[id] ?? id).toLowerCase().contains(query) ||
+              id.toLowerCase().contains(query)) ||
+          (orderLabels[id]?.contains(query) ?? false) ||
+          (orderDescriptions[id]?.contains(query) ?? false);
+    }).toList();
+    final selectionValid = validSelection(checked, role);
     final groups = <String, List<String>>{};
     for (final id in visible) {
       final group =
@@ -204,6 +246,7 @@ class _StaffGrantEditorState extends State<StaffGrantEditor> {
       child: Material(
         color: Colors.transparent,
         child: AuthSurface(
+          fontFamily: 'Tajawal',
           child: Directionality(
             textDirection: TextDirection.rtl,
             child: SafeArea(
@@ -254,9 +297,18 @@ class _StaffGrantEditorState extends State<StaffGrantEditor> {
                                       ))
                                   .toList(),
                               onChanged: (value) => setState(() {
+                                if (roleId == value) return;
+                                final savedExplicit = checked
+                                    .where(explicitGrants.containsKey)
+                                    .toSet();
                                 roleId = value;
-                                checked = permissions(selected)
-                                  ..removeAll(explicitGrants.keys);
+                                final available = permissions(selected);
+                                checked = defaults(selected);
+                                for (final id
+                                    in savedExplicit.intersection(available)) {
+                                  checked.add(id);
+                                  checked.addAll(dependencies(id));
+                                }
                               }),
                             ),
                           if (role != null) ...[
@@ -292,7 +344,17 @@ class _StaffGrantEditorState extends State<StaffGrantEditor> {
                                   () => query = value.trim().toLowerCase()),
                             ),
                             const SizedBox(height: 8),
-                            Text('الصلاحيات المحددة: ${checked.length}'),
+                            Text(
+                                'الصلاحيات المحددة: ${checked.intersection(allowed).length}'),
+                            if (!selectionValid)
+                              TextButton(
+                                onPressed: () => setState(() {
+                                  checked.retainAll(allowed);
+                                  removeUnavailable(checked);
+                                }),
+                                child:
+                                    const Text('إزالة المنح التي لم تعد متاحة'),
+                              ),
                             if (visible.isEmpty)
                               const Text('لا توجد صلاحيات مطابقة.'),
                             for (final group in groups.entries) ...[
@@ -303,11 +365,15 @@ class _StaffGrantEditorState extends State<StaffGrantEditor> {
                               for (final id in group.value)
                                 CheckboxListTile(
                                   contentPadding: EdgeInsets.zero,
-                                  title: Text(labels[id] ?? id),
+                                  title:
+                                      Text(orderLabels[id] ?? labels[id] ?? id),
                                   subtitle: id == 'branch.read'
                                       ? const Text('مطلوبة للوصول إلى الفرع')
-                                      : null,
-                                  value: checked.contains(id),
+                                      : orderDescriptions[id] == null
+                                          ? null
+                                          : Text(orderDescriptions[id]!),
+                                  value: checked
+                                      .containsAll(orderActions[id] ?? {id}),
                                   onChanged: id == 'branch.read'
                                       ? null
                                       : (value) => toggle(id, value == true),
@@ -331,8 +397,7 @@ class _StaffGrantEditorState extends State<StaffGrantEditor> {
                             !ready(role) ||
                             (widget.initialDisplayName != null &&
                                 displayName.trim().isEmpty) ||
-                            (widget.allowPermissionSelection &&
-                                !checked.contains('branch.read'))
+                            (widget.allowPermissionSelection && !selectionValid)
                         ? null
                         : () => Navigator.pop(context, <String, dynamic>{
                               'roleId': roleId,

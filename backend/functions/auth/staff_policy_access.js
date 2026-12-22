@@ -9,22 +9,38 @@ async function read(db){
  return row;
 }
 function fence(policy){return {ConditionCheck:{TableName:TABLE,Key:KEY,ConditionExpression:'#v=:v',ExpressionAttributeNames:{'#v':'version'},ExpressionAttributeValues:{':v':policy.version}}};}
-function selection(input,policy,businessId){
+const orderPairs=[
+ ['orders.accept','orders.reject'],
+ ['orders.prepare','orders.ready'],
+];
+const explicit={
+ 'orders.handover':['BRANCH_MANAGER','OPERATIONAL_EMPLOYEE'],
+ 'orders.cancel_after_acceptance':['BRANCH_MANAGER'],
+ 'orders.return_readiness':['BRANCH_MANAGER'],
+ 'orders.return_receipt':['BRANCH_MANAGER','OPERATIONAL_EMPLOYEE'],
+ 'orders.post_delivery_return_receipt':['BRANCH_MANAGER','OPERATIONAL_EMPLOYEE'],
+};
+function selection(input,policy,businessId,previous){
  if(!input||Object.keys(input).some(k=>!['roleId','expectedPolicyVersion','selectedPermissions'].includes(k)))fail('INVALID_STAFF_GRANT',400);
+ if(previous?.permissionSchema===2&&input.selectedPermissions===undefined){
+  const saved=previous.grant;
+  if(!Array.isArray(saved?.permissions))fail('INVALID_STAFF_GRANT',400);
+  if(input.roleId===saved.roleId){
+   input={...input,selectedPermissions:saved.permissions};
+  }else{
+   const previousRole=policy.roles.find(role=>role.id===saved.roleId);
+   if(!previousRole||previousRole.permissions.some(id=>!saved.permissions.includes(id))||
+      saved.permissions.some(id=>Object.hasOwn(explicit,id)))fail('EXPLICIT_STAFF_GRANT_REQUIRED',409);
+  }
+ }
  let grant;try{grant=contract.snapshotGrant({policy,registry:REGISTRY,...input,branchIds:[businessId]});}catch(e){fail(e.code||'INVALID_STAFF_GRANT',e.code==='POLICY_VERSION_CONFLICT'?409:400);}
  const role=policy.roles.find(r=>r.id===grant.roleId);
- const explicit={
-  'orders.handover':['BRANCH_MANAGER','OPERATIONAL_EMPLOYEE'],
-  'orders.cancel_after_acceptance':['BRANCH_MANAGER'],
-  'orders.return_readiness':['BRANCH_MANAGER'],
-  'orders.return_receipt':['BRANCH_MANAGER','OPERATIONAL_EMPLOYEE'],
- };
- if(grant.permissions.some(id=>explicit[id]
+ if(grant.permissions.some(id=>Object.hasOwn(explicit,id)
   ? !input.selectedPermissions?.includes(id)||!explicit[id].includes(role.id)
   : !role.permissions.includes(id)))fail('PERMISSION_OUTSIDE_ROLE',400);
  if(!grant.permissions.includes('branch.read'))fail('BRANCH_READ_REQUIRED',400);
- const actions=['orders.accept','orders.reject','orders.prepare','orders.ready'];
- if(actions.some(id=>grant.permissions.includes(id))&&!actions.every(id=>grant.permissions.includes(id)))fail('ROLE_ORDER_BUNDLE_REQUIRED',400);
+ if(orderPairs.some(([first,second])=>grant.permissions.includes(first)!==grant.permissions.includes(second)))
+  fail('ROLE_ORDER_BUNDLE_REQUIRED',400);
  return {permissionSchema:2,role:grant.roleId,extraPermissions:[],grant};
 }
 const centralMode=()=>{const mode=process.env.MERCHANT_STAFF_PERMISSION_MODE||'LEGACY';if(!['LEGACY','CENTRAL'].includes(mode))fail('STAFF_PERMISSION_MODE_INVALID',503);return mode==='CENTRAL';};

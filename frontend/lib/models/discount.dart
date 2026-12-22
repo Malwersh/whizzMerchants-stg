@@ -33,6 +33,15 @@ class Discount {
   final String calculationMode;
   final bool sharingLocked;
   final bool sharingCanActivate;
+  final bool requiresSharedFunding;
+  final Map<String, dynamic>? buyGet;
+  final Map<String, dynamic>? gift;
+  final Map<String, dynamic>? mealBundle;
+  final Map<String, dynamic>? unitDiscount;
+  final int? selfBudgetIqd;
+  final String? fundingState;
+  final Map<String, dynamic>? campaignBranch;
+  final Map<String, dynamic>? fundingBudget;
   final String name;
   final String title; // Alias for name for backward compatibility
   final String description;
@@ -47,6 +56,10 @@ class Discount {
   final double? minimumOrderAmount;
   final int? maxUsage;
   final int? perCustomerLimit;
+  final bool? firstOrderAtOrganization;
+  final String? merchantAudience;
+  final List<String>? targetRegionIds;
+  final List<String>? excludedRegionIds;
   final num? maxDiscountAmount;
   final int currentUsage;
   final List<String> applicableItemIds;
@@ -58,7 +71,10 @@ class Discount {
   final String businessId;
   final DateTime createdAt;
   final DateTime updatedAt;
+  final DateTime? recordedCreation;
+  final DateTime? recordedUpdate;
   final String? imageUrl;
+  final List<Map<String, dynamic>>? weeklySchedule;
 
   Discount({
     required this.id,
@@ -66,6 +82,15 @@ class Discount {
     this.calculationMode = 'order',
     this.sharingLocked = false,
     this.sharingCanActivate = false,
+    this.requiresSharedFunding = false,
+    this.buyGet,
+    this.gift,
+    this.mealBundle,
+    this.unitDiscount,
+    this.selfBudgetIqd,
+    this.fundingState,
+    this.campaignBranch,
+    this.fundingBudget,
     required this.name,
     String? title,
     required this.description,
@@ -80,6 +105,10 @@ class Discount {
     this.minimumOrderAmount,
     this.maxUsage,
     this.perCustomerLimit,
+    this.firstOrderAtOrganization,
+    this.merchantAudience,
+    this.targetRegionIds,
+    this.excludedRegionIds,
     this.maxDiscountAmount,
     this.currentUsage = 0,
     this.applicableItemIds = const [],
@@ -90,7 +119,10 @@ class Discount {
     required this.businessId,
     required this.createdAt,
     required this.updatedAt,
+    this.recordedCreation,
+    this.recordedUpdate,
     this.imageUrl,
+    this.weeklySchedule,
   })  : title = title ?? name,
         validFrom = validFrom ?? startDate,
         validTo = validTo ?? endDate,
@@ -98,9 +130,23 @@ class Discount {
 
   factory Discount.fromJson(Map<String, dynamic> json) {
     return Discount(
+      targetRegionIds: (json['targetRegionIds'] as List?)?.whereType<String>().toList(),
+      excludedRegionIds: (json['excludedRegionIds'] as List?)?.whereType<String>().toList(),
+      merchantAudience: json['merchantAudience'] as String?,
+      firstOrderAtOrganization: json['firstOrderScope'] == 'organization' ? json['firstOrderOnly'] == true : null,
+      weeklySchedule: (json['weeklySchedule'] as List?)?.map((row) => Map<String, dynamic>.from(row as Map)).toList(),
       revision: json['revision'] as String?,
       sharingLocked: json['sharingLocked'] == true,
       sharingCanActivate: json['sharingCanActivate'] == true,
+      requiresSharedFunding: json['requiresSharedFunding'] == true,
+      buyGet: (json['buyGet'] as Map?)?.cast<String, dynamic>(),
+      gift: (json['gift'] as Map?)?.cast<String, dynamic>(),
+      mealBundle: (json['mealBundle'] as Map?)?.cast<String, dynamic>(),
+      unitDiscount: (json['unitDiscount'] as Map?)?.cast<String, dynamic>(),
+      selfBudgetIqd: json['selfBudgetIqd'] as int?,
+      fundingState: json['fundingState'] as String?,
+      campaignBranch: json['campaignBranch'] as Map<String, dynamic>?,
+      fundingBudget: json['fundingBudget'] as Map<String, dynamic>?,
       id: json['discountId'] ?? json['id'] ?? json['discount_id'] ?? '',
       name: json['title'] ?? json['name'] ?? '',
       description: json['description'] ?? '',
@@ -153,6 +199,10 @@ class Discount {
       createdAt:
           DateTime.tryParse(json['createdAt'] ?? json['created_at'] ?? '') ??
               DateTime.now(),
+      recordedCreation:
+          DateTime.tryParse(json['createdAt'] ?? json['created_at'] ?? ''),
+      recordedUpdate:
+          DateTime.tryParse(json['updatedAt'] ?? json['updated_at'] ?? ''),
       updatedAt:
           DateTime.tryParse(json['updatedAt'] ?? json['updated_at'] ?? '') ??
               DateTime.now(),
@@ -206,6 +256,7 @@ class Discount {
       case 'scheduled':
         return DiscountStatus.scheduled;
       case 'expired':
+      case 'ended':
         return DiscountStatus.expired;
       case 'inactive':
       case 'paused':
@@ -246,6 +297,7 @@ class Discount {
       'title': title, // Add title field that backend expects
       'description': description,
       'calculationMode': calculationMode,
+      if (unitDiscount != null) 'unitDiscount': unitDiscount,
       'type': type.name,
       'value': value,
       'applicability': applicability.name,
@@ -258,6 +310,10 @@ class Discount {
       'usageLimit': maxUsage,
       'maxUsage': maxUsage,
       'perCustomerLimit': perCustomerLimit,
+      if (targetRegionIds != null) 'targetRegionIds': targetRegionIds,
+      if (excludedRegionIds != null) 'excludedRegionIds': excludedRegionIds,
+      if (merchantAudience != null) 'merchantAudience': merchantAudience,
+      if (firstOrderAtOrganization != null) 'firstOrderAtOrganization': firstOrderAtOrganization,
       'maxDiscountAmount': maxDiscountAmount,
       'currentUsage': currentUsage,
       'applicableItemIds': applicableItemIds,
@@ -270,6 +326,7 @@ class Discount {
       'createdAt': _wireDate(createdAt),
       'updatedAt': _wireDate(updatedAt),
       if (imageUrl != null) 'imageUrl': imageUrl,
+      if (weeklySchedule != null) 'weeklySchedule': weeklySchedule,
     };
   }
 
@@ -332,6 +389,15 @@ class Discount {
       calculationMode: calculationMode,
       sharingLocked: sharingLocked,
       sharingCanActivate: sharingCanActivate,
+      requiresSharedFunding: requiresSharedFunding,
+      buyGet: buyGet,
+      gift: gift,
+      mealBundle: mealBundle,
+      unitDiscount: unitDiscount,
+      selfBudgetIqd: selfBudgetIqd,
+      fundingState: fundingState,
+      fundingBudget: fundingBudget,
+      campaignBranch: campaignBranch,
       name: name ?? this.name,
       description: description ?? this.description,
       type: type ?? this.type,
@@ -353,7 +419,14 @@ class Discount {
       businessId: businessId ?? this.businessId,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      recordedCreation: recordedCreation,
+      recordedUpdate: recordedUpdate,
       imageUrl: imageUrl ?? this.imageUrl,
+      weeklySchedule: weeklySchedule,
+      firstOrderAtOrganization: firstOrderAtOrganization,
+      merchantAudience: merchantAudience,
+      targetRegionIds: targetRegionIds,
+      excludedRegionIds: excludedRegionIds,
     );
   }
 

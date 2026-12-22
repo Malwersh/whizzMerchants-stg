@@ -7,12 +7,14 @@ import 'auth/auth_surface.dart';
 class StaffProductActivityScreen extends StatefulWidget {
   final String businessId;
   final String? subjectId;
+  final String? offerId;
   final PersonOnboardingService? service;
   final Future<DateTimeRange?> Function(BuildContext)? periodPicker;
   const StaffProductActivityScreen(
       {super.key,
       required this.businessId,
       this.subjectId,
+      this.offerId,
       this.service,
       this.periodPicker});
   @override
@@ -109,6 +111,7 @@ class _ActivityState extends State<StaffProductActivityScreen> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.businessId != widget.businessId ||
         oldWidget.subjectId != widget.subjectId ||
+        oldWidget.offerId != widget.offerId ||
         oldWidget.service != widget.service) {
       generation++;
       selection = 'all';
@@ -138,7 +141,7 @@ class _ActivityState extends State<StaffProductActivityScreen> {
         'businessId': widget.businessId,
         if (widget.subjectId != null) 'subjectId': widget.subjectId!,
         if (selection != 'all') 'action': selection,
-        if (reference != null) 'reference': reference!,
+        if (widget.offerId ?? reference case final id?) 'reference': id,
         if (period != null) ...{
           'from': day(period!.start),
           'to': day(period!.end)
@@ -149,7 +152,12 @@ class _ActivityState extends State<StaffProductActivityScreen> {
           await (widget.service ?? fallbackApi).call('branch-staff?$query');
       if (!mounted || requestGeneration != generation) return;
       setState(() {
-        events.addAll(List<Map<String, dynamic>>.from(response['items'] ?? []));
+        events.addAll(List<Map<String, dynamic>>.from(response['items'] ?? [])
+            .where((row) =>
+                widget.offerId == null ||
+                (row['entityId'] == widget.offerId &&
+                    row['action']?.toString().startsWith('DISCOUNT_') ==
+                        true)));
         cursor = response['nextCursor'];
         loaded = true;
       });
@@ -343,7 +351,9 @@ class _ActivityState extends State<StaffProductActivityScreen> {
               backgroundColor: const Color(0xFFF2F5F9),
               appBar: AppBar(
                 centerTitle: true,
-                title: const Text('سجل نشاط الموظفين'),
+                title: Text(widget.offerId == null
+                    ? 'سجل نشاط الموظفين'
+                    : 'نشاط الموظفين على العرض'),
               ),
               body: ListView(padding: const EdgeInsets.all(16), children: [
                 BranchTeamPanel(
@@ -362,6 +372,10 @@ class _ActivityState extends State<StaffProductActivityScreen> {
                         isExpanded: true,
                         decoration: branchTeamInput(label: 'نوع العملية'),
                         items: actions.entries
+                            .where((entry) =>
+                                widget.offerId == null ||
+                                entry.key == 'all' ||
+                                entry.key.startsWith('DISCOUNT_'))
                             .map((entry) => DropdownMenuItem(
                                 value: entry.key,
                                 child: Text(entry.value,
@@ -390,32 +404,34 @@ class _ActivityState extends State<StaffProductActivityScreen> {
                                     load(reset: true);
                                   },
                             child: const Text('إلغاء الفترة')),
-                      TextField(
-                        controller: referenceInput,
-                        enabled: !busy,
-                        textDirection: TextDirection.ltr,
-                        maxLength: 150,
-                        decoration: branchTeamInput(
-                          label: 'معرف المنتج أو الفرع أو الطلب',
-                          helper: 'استخدم المعرّف الكامل للبحث',
-                          icon: Icons.search,
-                        ).copyWith(counterText: ''),
-                        onSubmitted: busy ? null : (_) => applyReference(),
-                      ),
+                      if (widget.offerId == null)
+                        TextField(
+                          controller: referenceInput,
+                          enabled: !busy,
+                          textDirection: TextDirection.ltr,
+                          maxLength: 150,
+                          decoration: branchTeamInput(
+                            label: 'معرف المنتج أو الفرع أو الطلب',
+                            helper: 'استخدم المعرّف الكامل للبحث',
+                            icon: Icons.search,
+                          ).copyWith(counterText: ''),
+                          onSubmitted: busy ? null : (_) => applyReference(),
+                        ),
                       const SizedBox(height: 10),
                       Wrap(
                         spacing: 8,
                         runSpacing: 4,
                         alignment: WrapAlignment.spaceBetween,
                         children: [
-                          FilledButton(
-                            onPressed: busy ? null : applyReference,
-                            style: FilledButton.styleFrom(
-                              backgroundColor: WhizzColors.secondary,
-                              foregroundColor: Colors.white,
+                          if (widget.offerId == null)
+                            FilledButton(
+                              onPressed: busy ? null : applyReference,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: WhizzColors.secondary,
+                                foregroundColor: Colors.white,
+                              ),
+                              child: const Text('تطبيق البحث'),
                             ),
-                            child: const Text('تطبيق البحث'),
-                          ),
                           TextButton.icon(
                             onPressed: busy ? null : () => load(reset: true),
                             icon: const Icon(Icons.refresh),

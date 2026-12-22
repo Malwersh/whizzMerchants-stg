@@ -3,6 +3,23 @@ Transform: AWS::Serverless-2016-10-31
 Description: Wizz Merchants API - Complete Backend Stack v3.0
 
 Parameters:
+  BuyGetOffersEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  PrivateOfferCodesEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  MultiBranchCampaignsEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  SelfFundedGoodsCampaignBudgetEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Enable creation of bounded self-funded goods offers in Staging
   UnifiedAuthKitchenDisplayEnabled:
     Type: String
     AllowedValues: ['true', 'false']
@@ -186,6 +203,10 @@ Conditions:
     - !Not [!Equals [!Ref PrintAcceptanceStreamArn, '']]
     - !Not [!Equals [!Ref PrintAcceptanceFailureBucketArn, '']]
   IsFinancialReturnStaging: !Equals [!Ref Stage, staging]
+  IsBuyGetOffersStaging: !And [!Condition IsPrivateOfferCodesStaging, !Equals [!Ref BuyGetOffersEnabled, 'true']]
+  IsPrivateOfferCodesStaging: !And [!Condition IsFinancialReturnStaging, !Equals [!Ref PrivateOfferCodesEnabled, 'true']]
+  IsMultiBranchCampaignsStaging: !And [!Condition IsFinancialReturnStaging, !Equals [!Ref MultiBranchCampaignsEnabled, 'true']]
+  IsOfferBudgetMovementsStaging: !And [!Condition IsFinancialReturnStaging, !Equals [!Ref SelfFundedGoodsCampaignBudgetEnabled, 'true']]
   CreateBusinessPhotosBucket: !Equals [!Ref BusinessPhotosBucketName, ""]
 
 Resources:
@@ -3681,6 +3702,13 @@ Resources:
       FunctionName: !Sub 'order-receiver-regional-${Stage}-discount-management-v1-sam'
       CodeUri: functions/discounts/
       Handler: discount_management_handler.handler
+      Environment:
+        Variables:
+          OFFERS_MULTI_BRANCH_CAMPAIGNS_ENABLED: !If [IsMultiBranchCampaignsStaging, 'true', 'false']
+          OFFERS_BUY_GET_ENABLED: !If [IsBuyGetOffersStaging, 'true', 'false']
+          OFFERS_PRIVATE_CODES_ENABLED: !If [IsPrivateOfferCodesStaging, 'true', 'false']
+          OFFERS_STUDIO_DRAFTS_ENABLED: !If [IsMultiBranchCampaignsStaging, 'true', 'false']
+          OFFERS_GOODS_CAMPAIGN_BUDGET_ENABLED: !If [IsFinancialReturnStaging, !Ref SelfFundedGoodsCampaignBudgetEnabled, 'false']
       Policies:
         - Version: "2012-10-17"
           Statement:
@@ -3697,6 +3725,191 @@ Resources:
                 - !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/WhizzMerchants_Discounts/index/*"
                 - !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/WhizzMerchants_Businesses"
                 - !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/WhizzMerchants_Businesses/index/*"
+            - !If
+              - IsPrivateOfferCodesStaging
+              - Sid: ReadLegacyPlatformOfferCodes
+                Effect: Allow
+                Action: dynamodb:Scan
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/WizzCentral_Platform_Discounts"
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [discountId, code]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsPrivateOfferCodesStaging
+              - Sid: ClaimPrivateOfferCode
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-PlatformStaff"
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["OFFER_CODE#*"]
+              - !Ref 'AWS::NoValue'
+            - Sid: ReadOfferPreviewCatalog
+              Effect: Allow
+              Action: dynamodb:GetItem
+              Resource:
+                - !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/WhizzMerchants_Products"
+                - !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/WhizzMerchants_Categories"
+            - !If
+              - IsFinancialReturnStaging
+              - Sid: ReadAndCreateSelfFundedGoodsCampaignBudget
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem]
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-MerchantPlatform"
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["GOODS_CAMPAIGN_BUDGET#SELF#*"]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsFinancialReturnStaging
+              - Sid: ReadOfferSpendingDelegationBalance
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-MerchantPlatform"
+                Condition:
+                  StringEquals:
+                    dynamodb:Select: SPECIFIC_ATTRIBUTES
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["PERSON#*"]
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, version, ownerId, subjectId, committedIqd]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsFinancialReturnStaging
+              - Sid: ReleaseOfferSpendingDelegation
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-MerchantPlatform"
+                Condition:
+                  StringEquals:
+                    dynamodb:ReturnValues: NONE
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["PERSON#*"]
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, version, ownerId, subjectId, committedIqd]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsMultiBranchCampaignsStaging
+              - Sid: ManageOwnerOfferDrafts
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query]
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-MerchantPlatform"
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["OFFER_STUDIO_DRAFT#*"]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsMultiBranchCampaignsStaging
+              - Sid: ManageCampaignOwnerRecords
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query, dynamodb:ConditionCheckItem]
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-MerchantPlatform"
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["OFFER_CAMPAIGN_OWNER#*"]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsMultiBranchCampaignsStaging
+              - Sid: ReadCampaignOrderUsage
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-WizzOfferJourney"
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["CAMPAIGN#*"]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsMultiBranchCampaignsStaging
+              - Sid: ReadCampaignPublishedMenuItems
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-MerchantPlatform"
+                Condition:
+                  StringEquals:
+                    dynamodb:Select: SPECIFIC_ATTRIBUTES
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["BRANCH#*"]
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, product, version]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsMultiBranchCampaignsStaging
+              - Sid: ReviewCampaignBranchAgreement
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-MerchantPlatform"
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["COMMERCIAL_AGREEMENT#*", "GOODS_CAMPAIGN_BUDGET#SELF#*"]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsMultiBranchCampaignsStaging
+              - Sid: ReviewCampaignFunding
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-PlatformStaff"
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["COMMERCIAL_AGREEMENT#*", "DISCOUNT_FUNDING#*", "GOODS_CAMPAIGN_BUDGET#*"]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsOfferBudgetMovementsStaging
+              - Sid: ReadCampaignBudgetMovements
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-MerchantPlatform"
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["GOODS_CAMPAIGN_BUDGET#SELF#*"]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsOfferBudgetMovementsStaging
+              - Sid: ReadSharedCampaignBudgetMovements
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query]
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-PlatformStaff"
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["GOODS_CAMPAIGN_BUDGET#*"]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsOfferBudgetMovementsStaging
+              - Sid: VerifyOfferMovementLifecycle
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-AccountDeletion"
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["ACCOUNT_LIFECYCLE#MERCHANT#*", "BUSINESS_LIFECYCLE#MERCHANT#*"]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsMultiBranchCampaignsStaging
+              - Sid: CloseCampaignFundingAllocation
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-PlatformStaff"
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["GOODS_CAMPAIGN_BUDGET#*"]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsMultiBranchCampaignsStaging
+              - Sid: VerifyCampaignLifecycle
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/staging-AccountDeletion"
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ["ACCOUNT_LIFECYCLE#MERCHANT#*", "BUSINESS_LIFECYCLE#MERCHANT#*"]
+              - !Ref 'AWS::NoValue'
+            - !If
+              - IsMultiBranchCampaignsStaging
+              - Sid: FenceCampaignBranchOwnership
+                Effect: Allow
+                Action: dynamodb:ConditionCheckItem
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/WhizzMerchants_Businesses"
+              - !Ref 'AWS::NoValue'
             - Sid: ReadAndFenceSharedDiscountApproval
               Effect: Allow
               Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]

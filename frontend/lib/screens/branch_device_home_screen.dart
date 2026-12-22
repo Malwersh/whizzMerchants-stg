@@ -2,7 +2,6 @@ import '../services/merchant_order_alerts.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../services/realtime_order_service.dart';
 import 'owner_approved_pairing.dart';
-import '../core/design_system/design_system.dart';
 import 'package:flutter/gestures.dart';
 import 'package:http/http.dart' show ClientException;
 import 'dashboards/business_dashboard.dart';
@@ -13,6 +12,7 @@ import '../services/audio_notification_service.dart';
 import '../services/app_auth_service.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LengthLimitingTextInputFormatter;
 import '../utils/decimal_digits.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/branch_device_provider.dart';
@@ -23,6 +23,8 @@ import 'branch_device_pin_setup_screen.dart';
 import 'orders_page.dart';
 import 'auth/auth_surface.dart';
 import 'staff_grant_editor.dart' show staffRoleLabel;
+
+part 'branch_device_operator_selection.dart';
 
 class BranchDeviceHomeScreen extends ConsumerStatefulWidget {
   final Map<String, dynamic> device;
@@ -519,8 +521,11 @@ class _DeviceHomeState extends ConsumerState<BranchDeviceHomeScreen>
   Future<void> unlock(Map<String, dynamic> employee,
       {bool owner = false}) async {
     final generation = _sessionGeneration;
-    if (_unlockingGeneration == generation || !foreground || !widget.activeMode)
+    if (_unlockingGeneration == generation ||
+        !foreground ||
+        !widget.activeMode) {
       return;
+    }
     _unlockingGeneration = generation;
     try {
       await _promptAndUnlock(employee, owner: owner);
@@ -533,113 +538,44 @@ class _DeviceHomeState extends ConsumerState<BranchDeviceHomeScreen>
       {required bool owner}) async {
     final generation = _sessionGeneration;
     final deviceToken = token;
-    var pin = '';
-    final entered = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
-      backgroundColor: Colors.white,
-      constraints: const BoxConstraints(maxWidth: 520),
-      builder: (sheetContext) {
-        void submit() => Navigator.pop(sheetContext, pin);
-        return SafeArea(
-          top: false,
-          child: Padding(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
-            ),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(children: [
-                    const CircleAvatar(
-                      backgroundColor: Color(0xFFF0F4FA),
-                      foregroundColor: Color(0xFF062456),
-                      child: Icon(Icons.lock_outline_rounded),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                          'فتح مهام ${employee['displayName'] ?? 'الموظف'}',
-                          style: const TextStyle(
-                              fontFamily: 'Tajawal',
-                              fontSize: 21,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFF062456))),
-                    ),
-                    IconButton(
-                      tooltip: 'رجوع',
-                      onPressed: () => Navigator.pop(sheetContext),
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ]),
-                  const SizedBox(height: 12),
-                  const Text('أدخل رمزك الشخصي المكوّن من ستة أرقام',
-                      style: TextStyle(
-                          fontFamily: 'Tajawal',
-                          fontSize: 15,
-                          color: Color(0xFF536580))),
-                  const SizedBox(height: 12),
-                  TextField(
-                    autofocus: true,
-                    obscureText: true,
-                    enableSuggestions: false,
-                    autocorrect: false,
-                    keyboardType: TextInputType.number,
-                    textInputAction: TextInputAction.done,
-                    textDirection: TextDirection.ltr,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 23, letterSpacing: 9),
-                    inputFormatters: [asciiDecimalInputFormatter],
-                    onChanged: (value) => pin = value,
-                    onSubmitted: (_) => submit(),
-                    decoration: InputDecoration(
-                      labelText: 'PIN الشخصي',
-                      filled: true,
-                      fillColor: const Color(0xFFF0F4FA),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(14),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton(
-                    onPressed: submit,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF062456),
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size.fromHeight(48),
-                      textStyle: const TextStyle(
-                          fontFamily: 'Tajawal',
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700),
-                    ),
-                    child: const Text('فتح المهام'),
-                  ),
-                  if (showAssignments && employee['operatorRef'] is String)
-                    TextButton(
-                      onPressed: () => Navigator.pop(sheetContext, 'recover'),
-                      child: const Text('نسيت PIN',
-                          style:
-                              TextStyle(fontFamily: 'Tajawal', fontSize: 15)),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
+    final canRecover = showAssignments && employee['operatorRef'] is String;
+    final name = _operatorName(employee, 'الموظف');
+    final role = owner ? 'مالك الفرع' : _operatorRole(employee);
+    final wide = MediaQuery.sizeOf(context).width >= 670;
+    final pinEntry = AuthSurface(
+      fontFamily: 'Tajawal',
+      child: _OperatorPinEntry(
+        name: name,
+        role: role,
+        branch: _branchName,
+        canRecover: canRecover,
+        showAvatar: MediaQuery.sizeOf(context).height >= 650,
+      ),
     );
+    final entered = await (wide
+        ? showDialog<String>(
+            context: context,
+            builder: (_) => Dialog(
+              backgroundColor: Colors.white,
+              constraints: const BoxConstraints(maxWidth: 400),
+              child: pinEntry,
+            ),
+          )
+        : showModalBottomSheet<String>(
+            context: context,
+            isScrollControlled: true,
+            useSafeArea: true,
+            showDragHandle: true,
+            backgroundColor: Colors.white,
+            builder: (_) => pinEntry,
+          ));
     if (entered == null ||
         !mounted ||
         !foreground ||
         generation != _sessionGeneration ||
-        !widget.activeMode) return;
+        !widget.activeMode) {
+      return;
+    }
     if (entered == 'recover') {
       await setupPin(
           ownerSetup: owner,
@@ -886,10 +822,21 @@ class _DeviceHomeState extends ConsumerState<BranchDeviceHomeScreen>
     );
   }
 
-  String _operatorSubtitle(Map<String, dynamic> entry, String state) {
-    final role = staffRoleLabel(entry['role']).trim();
-    return role.isEmpty ? state : '$role · $state';
-  }
+  String _operatorName(Map<String, dynamic> entry, String fallback) =>
+      (entry['displayName'] as String?)?.trim().isNotEmpty == true
+          ? (entry['displayName'] as String).trim()
+          : fallback;
+
+  String _operatorRole(Map<String, dynamic> entry) =>
+      staffRoleLabel(entry['role']).trim();
+
+  String get _branchName =>
+      reception?['businessName'] ?? widget.device['businessName'] ?? 'الفرع';
+
+  String? get _branchPhotoUrl => switch (reception?['businessPhotoUrl']) {
+        final String url => url,
+        _ => null,
+      };
 
   String get connectionLabel => revoked
       ? 'يلزم إعادة التفعيل'
@@ -899,344 +846,136 @@ class _DeviceHomeState extends ConsumerState<BranchDeviceHomeScreen>
               ? 'جارٍ التحقق'
               : 'متصل';
 
-  Widget branchSummary(BuildContext context) {
-    final verified = !revoked && !verificationUnavailable && lastSync != null;
-    final statusColor =
-        verified ? const Color(0xFF156647) : const Color(0xFF835614);
-    final photo = reception?['businessPhotoUrl'];
-    final photoUri = photo is String ? Uri.tryParse(photo.trim()) : null;
-    const placeholder =
-        Icon(Icons.storefront_outlined, color: Color(0xFF062456), size: 24);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: const Color(0xFFF0F4FA),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (photoUri != null &&
-                    photoUri.scheme == 'https' &&
-                    photoUri.hasAuthority)
-                  ClipOval(
-                    child: Image.network(photoUri.toString(),
-                        width: 42,
-                        height: 42,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => const SizedBox.square(
-                            dimension: 42, child: Center(child: placeholder))),
-                  )
-                else
-                  placeholder,
-                Flexible(
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Icon(Icons.circle, size: 7, color: statusColor),
-                    const SizedBox(width: 6),
-                    Flexible(
-                        child: Text(connectionLabel,
-                            style: TextStyle(
-                                color: statusColor,
-                                fontWeight: FontWeight.w700))),
-                  ]),
+  List<_OperatorChoice> get _operatorChoices {
+    final enabled = !revoked && !loading && !verificationUnavailable;
+    return [
+      if (reception?['owner'] case final Map<String, dynamic> owner
+          when showAssignments)
+        _OperatorChoice(
+          name: _operatorName(owner, 'مالك الفرع'),
+          role: 'مالك الفرع',
+          state: owner['pinReady'] == true ? null : 'إعداد الرمز مطلوب',
+          onTap: !enabled
+              ? null
+              : owner['pinReady'] == true
+                  ? () => unlock(owner, owner: true)
+                  : () => setupPin(
+                      ownerSetup: true,
+                      recovery: owner['pinConfigured'] == true,
+                      operatorRef:
+                          personalDevice && owner['pinConfigured'] != true
+                              ? null
+                              : owner['operatorRef'] as String?),
+        ),
+      for (final employee
+          in List<Map<String, dynamic>>.from(reception?['staff'] ?? []))
+        _OperatorChoice(
+          name: _operatorName(employee, 'موظف'),
+          role: _operatorRole(employee),
+          state: employee['pinReady'] == true ? null : 'إعداد الرمز مطلوب',
+          onTap: !enabled
+              ? null
+              : employee['pinReady'] == true
+                  ? () => unlock(employee)
+                  : () => setupPin(
+                      operatorRef: employee['operatorRef'] as String?,
+                      recovery:
+                          showAssignments && employee['pinConfigured'] == true),
+        ),
+      if (showAssignments)
+        for (final assignment
+            in List<Map<String, dynamic>>.from(reception?['assignments'] ?? []))
+          _OperatorChoice(
+            name: _operatorName(assignment, 'موظف'),
+            role: _operatorRole(assignment),
+            state: 'بحاجة إلى التفعيل',
+            onTap: enabled ? () => setupPin(assignment: assignment) : null,
+          ),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final access = _employeeAccess;
+    return AuthSurface(
+      fontFamily: access == null ? 'Tajawal' : null,
+      child: Directionality(
+        textDirection: TextDirection.rtl,
+        child: Listener(
+          onPointerDown: (_) => touch(),
+          child: access != null
+              ? BusinessDashboard(
+                  employeeAccess: access,
+                  onSwitchMode: widget.onSwitchToAdministration == null
+                      ? null
+                      : openAdministration,
+                )
+              : _OperatorSelection(
+                  key: ValueKey((
+                    widget.device['businessId'],
+                    widget.device['device']?['deviceId'],
+                  )),
+                  branchName: _branchName,
+                  deviceName: reception?['device']?['name'] ??
+                      widget.device['device']?['name'] ??
+                      'جهاز استقبال الطلبات',
+                  photoUrl: _branchPhotoUrl,
+                  connectionLabel: connectionLabel,
+                  verified:
+                      !revoked && !verificationUnavailable && lastSync != null,
+                  offline: verificationUnavailable,
+                  loading: loading,
+                  teamUnavailable: reception?['teamUnavailable'] == true,
+                  error: error,
+                  operators: _operatorChoices,
+                  orderCount: orderReceptionEnabled
+                      ? orders.where(_isPendingOrder).length
+                      : null,
+                  onRefresh: !revoked
+                      ? refresh
+                      : widget.onApprovalRevoked != null
+                          ? finishRevocation
+                          : null,
+                  onRetryNotifications: orderReceptionEnabled &&
+                          !loading &&
+                          !revoked &&
+                          reception?['pushRegistered'] != true
+                      ? retryNotifications
+                      : null,
+                  onPinSetup: (!showAssignments || personalDevice) &&
+                          !revoked &&
+                          !verificationUnavailable
+                      ? () => setupPin(ownerSetup: personalDevice)
+                      : null,
+                  actions: [
+                    if (widget.onApprovalRevoked != null)
+                      IconButton(
+                        tooltip: 'خيارات جهاز التشغيل',
+                        icon: const Icon(Icons.more_horiz_rounded),
+                        onPressed: _showDeviceOptions,
+                      )
+                    else ...[
+                      if (widget.onOpenAdministration != null)
+                        IconButton(
+                          onPressed: revoked || loading
+                              ? null
+                              : widget.onOpenAdministration,
+                          tooltip: 'الدخول إلى وضع الإدارة',
+                          icon: const Icon(Icons.admin_panel_settings_outlined),
+                        ),
+                      if (!ownerApprovedPairing)
+                        IconButton(
+                          onPressed: forget,
+                          tooltip: 'فصل هذا الجهاز',
+                          icon: const Icon(Icons.link_off),
+                        ),
+                    ],
+                  ],
                 ),
-              ]),
-          const SizedBox(height: 14),
-          Text(
-              reception?['businessName'] ??
-                  widget.device['businessName'] ??
-                  'الفرع',
-              style: const TextStyle(
-                  fontSize: 25,
-                  height: 1.2,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFF062456))),
-          const SizedBox(height: 5),
-          Text(
-              reception?['device']?['name'] ??
-                  widget.device['device']?['name'] ??
-                  'جهاز استقبال الطلبات',
-              style: const TextStyle(fontSize: 15, color: Color(0xFF536580))),
-          if (verified) ...[
-            const SizedBox(height: 12),
-            const Text('الجهاز معتمد',
-                style: TextStyle(color: Color(0xFF536580))),
-          ],
-        ]),
+        ),
       ),
     );
   }
-
-  Widget _operatorRow(
-          IconData icon, String name, String subtitle, VoidCallback? onTap) =>
-      ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-        leading: CircleAvatar(
-          backgroundColor: const Color(0xFFF0F4FA),
-          foregroundColor: const Color(0xFF062456),
-          child: Icon(icon, size: 21),
-        ),
-        title: Text(name,
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-        subtitle:
-            Text(subtitle, style: const TextStyle(color: Color(0xFF536580))),
-        trailing: const Icon(Icons.chevron_right, color: Color(0xFF536580)),
-        onTap: onTap,
-      );
-
-  @override
-  Widget build(BuildContext context) => _build(context, _employeeAccess);
-
-  Widget _build(BuildContext context, BranchEmployeeAccess? access) =>
-      AuthSurface(
-          fontFamily: access == null ? 'Tajawal' : null,
-          child: Directionality(
-              textDirection: TextDirection.rtl,
-              child: Listener(
-                  onPointerDown: (_) => touch(),
-                  child: access != null
-                      ? BusinessDashboard(
-                          employeeAccess: access,
-                          onSwitchMode: widget.onSwitchToAdministration == null
-                              ? null
-                              : openAdministration,
-                        )
-                      : Scaffold(
-                          backgroundColor: Colors.white,
-                          appBar: AppBar(
-                              title: const Text('تشغيل النشاط',
-                                  style: TextStyle(
-                                      fontFamily: 'Tajawal',
-                                      fontWeight: FontWeight.w700)),
-                              leading: personalDevice &&
-                                      widget.onSwitchToAdministration == null &&
-                                      widget.onApprovalRevoked == null
-                                  ? BackButton(
-                                      onPressed: () =>
-                                          Navigator.of(context).pop(),
-                                    )
-                                  : null,
-                              actions: [
-                                if (widget.onApprovalRevoked != null)
-                                  IconButton(
-                                    tooltip: 'خيارات جهاز التشغيل',
-                                    icon: const Icon(Icons.more_horiz_rounded),
-                                    onPressed: _showDeviceOptions,
-                                  )
-                                else ...[
-                                  if (widget.onOpenAdministration != null)
-                                    IconButton(
-                                      onPressed: revoked || loading
-                                          ? null
-                                          : widget.onOpenAdministration,
-                                      tooltip: 'الدخول إلى وضع الإدارة',
-                                      icon: const Icon(
-                                          Icons.admin_panel_settings_outlined),
-                                    ),
-                                  if (!ownerApprovedPairing)
-                                    IconButton(
-                                        onPressed: forget,
-                                        tooltip: 'فصل هذا الجهاز',
-                                        icon: const Icon(Icons.link_off)),
-                                ],
-                              ]),
-                          body: RefreshIndicator(
-                              onRefresh: refresh,
-                              child: ListView(
-                                  padding: const EdgeInsets.all(20),
-                                  children: [
-                                    branchSummary(context),
-                                    if (orderReceptionEnabled &&
-                                        !loading &&
-                                        reception?['pushRegistered'] != true)
-                                      Padding(
-                                        padding: const EdgeInsets.only(top: 10),
-                                        child: Material(
-                                          color: const Color(0xFFFFF7DD),
-                                          borderRadius:
-                                              BorderRadius.circular(14),
-                                          child: ListTile(
-                                            dense: true,
-                                            leading: const Icon(
-                                                Icons
-                                                    .notifications_off_outlined,
-                                                color: Color(0xFF825200)),
-                                            title: const Text(
-                                                'تنبيهات الطلبات غير مربوطة'),
-                                            trailing: TextButton(
-                                              onPressed: revoked
-                                                  ? null
-                                                  : retryNotifications,
-                                              child: const Text('إعادة الربط'),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    if (loading)
-                                      const LinearProgressIndicator(),
-                                    if (error != null)
-                                      Card(
-                                          color: const Color(0xFFFFF0EF),
-                                          child: Padding(
-                                              padding: const EdgeInsets.all(16),
-                                              child: Column(
-                                                crossAxisAlignment:
-                                                    CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(error!,
-                                                      style: const TextStyle(
-                                                          color: Color(
-                                                              0xFF9B1C1C))),
-                                                  if (!revoked ||
-                                                      widget.onApprovalRevoked !=
-                                                          null)
-                                                    TextButton(
-                                                        onPressed: revoked
-                                                            ? finishRevocation
-                                                            : refresh,
-                                                        child: const Text(
-                                                            'إعادة المحاولة')),
-                                                ],
-                                              ))),
-                                    const SizedBox(height: 12),
-                                    if (orderReceptionEnabled)
-                                      ListTile(
-                                        contentPadding:
-                                            const EdgeInsets.symmetric(
-                                                horizontal: 4),
-                                        leading: const Icon(
-                                            Icons.receipt_long_outlined,
-                                            color: Color(0xFF062456)),
-                                        title: Text(
-                                            'طلبات جديدة: ${orders.where(_isPendingOrder).length}',
-                                            style: const TextStyle(
-                                                fontWeight: FontWeight.w700)),
-                                        trailing: IconButton(
-                                          onPressed: refresh,
-                                          tooltip: 'تحديث الاستقبال',
-                                          icon: const Icon(Icons.refresh),
-                                        ),
-                                      ),
-                                    const SizedBox(height: 22),
-                                    ...[
-                                      const Text('من سيبدأ العمل؟',
-                                          style: TextStyle(
-                                              fontSize: 23,
-                                              fontWeight: FontWeight.w700,
-                                              color: Color(0xFF062456))),
-                                      const SizedBox(height: 4),
-                                      const Text('اختر اسمك لفتح جلسة العمل',
-                                          style: TextStyle(
-                                              color: Color(0xFF536580))),
-                                      const SizedBox(height: 12),
-                                      if (reception?['owner']
-                                          case final Map<String, dynamic> owner
-                                          when showAssignments)
-                                        _operatorRow(
-                                          Icons.storefront_outlined,
-                                          owner['displayName'] as String,
-                                          owner['pinReady'] == true
-                                              ? 'مالك الفرع · جاهز لفتح المهام'
-                                              : 'مالك الفرع · إعداد PIN',
-                                          revoked ||
-                                                  loading ||
-                                                  verificationUnavailable
-                                              ? null
-                                              : owner['pinReady'] == true
-                                                  ? () =>
-                                                      unlock(owner, owner: true)
-                                                  : () => setupPin(
-                                                      ownerSetup: true,
-                                                      recovery: owner[
-                                                              'pinConfigured'] ==
-                                                          true,
-                                                      operatorRef: personalDevice &&
-                                                              owner['pinConfigured'] !=
-                                                                  true
-                                                          ? null
-                                                          : owner['operatorRef']
-                                                              as String?),
-                                        ),
-                                      for (final employee
-                                          in List<Map<String, dynamic>>.from(
-                                              reception?['staff'] ?? []))
-                                        _operatorRow(
-                                          Icons.person_outline,
-                                          employee['displayName'] ?? 'موظف',
-                                          _operatorSubtitle(
-                                              employee,
-                                              employee['pinReady'] == true
-                                                  ? 'جاهز لفتح المهام'
-                                                  : 'يلزم إعداد PIN الشخصي'),
-                                          revoked ||
-                                                  loading ||
-                                                  verificationUnavailable
-                                              ? null
-                                              : employee['pinReady'] == true
-                                                  ? () => unlock(employee)
-                                                  : () => setupPin(
-                                                      operatorRef: employee[
-                                                              'operatorRef']
-                                                          as String?,
-                                                      recovery: showAssignments &&
-                                                          employee[
-                                                                  'pinConfigured'] ==
-                                                              true),
-                                        ),
-                                      if (showAssignments)
-                                        for (final assignment
-                                            in List<Map<String, dynamic>>.from(
-                                                reception?['assignments'] ??
-                                                    []))
-                                          _operatorRow(
-                                            Icons.person_add_outlined,
-                                            assignment['displayName'] as String,
-                                            _operatorSubtitle(assignment,
-                                                'بحاجة إلى التفعيل'),
-                                            revoked ||
-                                                    loading ||
-                                                    verificationUnavailable
-                                                ? null
-                                                : () => setupPin(
-                                                    assignment: assignment),
-                                          ),
-                                      if (reception?['teamUnavailable'] == true)
-                                        const Text(
-                                            'تعذّر التحقق من تخويلات الفريق. حدّث القائمة للمحاولة مجددًا.'),
-                                      if (!loading &&
-                                          reception?['teamUnavailable'] !=
-                                              true &&
-                                          error == null &&
-                                          (!showAssignments ||
-                                              reception?['owner'] == null) &&
-                                          (!showAssignments ||
-                                              (reception?['assignments']
-                                                          as List? ??
-                                                      [])
-                                                  .isEmpty) &&
-                                          (reception?['staff'] as List? ?? [])
-                                              .isEmpty)
-                                        const Card(
-                                            child: Padding(
-                                                padding: EdgeInsets.all(20),
-                                                child: Text(
-                                                    'لا يوجد موظف بعضوية فعالة. يدعوه المالك ويقبل الدعوة أولًا.'))),
-                                      const SizedBox(height: 16),
-                                      if (!showAssignments || personalDevice)
-                                        TextButton.icon(
-                                            onPressed: revoked ||
-                                                    verificationUnavailable
-                                                ? null
-                                                : () => setupPin(
-                                                    ownerSetup: personalDevice),
-                                            icon: const Icon(Icons.password),
-                                            label: const Text(
-                                                'مساعدة الدخول وإعداد PIN')),
-                                    ],
-                                  ]))))));
 
   Future<void> setupPin({
     Map<String, dynamic>? assignment,

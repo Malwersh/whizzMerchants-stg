@@ -26,4 +26,13 @@ void main() {
     expect(find.textContaining('merchant pays'), findsNothing);
     expect(find.textContaining('does not create'), findsWidgets);
   });
+
+  testWidgets('compact disclosure keeps the default visible and reveals the agreement details', (tester) async {
+    await tester.pumpWidget(host(const DiscountFundingNotice(compact: true)));
+    expect(find.textContaining('unless Wizz funding is approved'), findsOneWidget);
+    expect(find.textContaining('does not create a new'), findsNothing);
+    await tester.tap(find.text('Offer funding'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('does not create a new'), findsOneWidget);
+  });
 }

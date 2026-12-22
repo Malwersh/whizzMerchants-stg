@@ -154,7 +154,8 @@ test('scheduled release needs a current preparation timestamp after activation',
 
 
 test('engine sends both accepted templates independently and retries only a proven unsent job',async()=>{
- const f=fixture({after:{items:[{name:'اختبار',quantity:2,price:3000}],
+ const f=fixture({after:{items:[{name:'اختبار',quantity:2,price:3000},
+  {name:'اختبار',quantity:1,unitPrice:0,benefitKind:'MERCHANT_GIFT',referenceMinor:3000000}],
   paymentMethod:'COD',pricing:{goodsSubtotal:6000,total:6000}}});
  await Promise.all([f.run(),f.run()]);
  const {create}=require('../functions/auth/branch_print_jobs');
@@ -181,6 +182,14 @@ test('engine sends both accepted templates independently and retries only a prov
  const kitchen=[first,second].find(job=>job.receiptType==='kitchen');
  const receipt=[first,second].find(job=>job.receiptType==='customer');
  assert.equal(kitchen.order.items[0].price,undefined);
+ for (const job of [kitchen, receipt]) {
+  const gifts = job.order.items.filter(item => item.benefitKind === 'MERCHANT_GIFT');
+  assert.equal(gifts.length, 1);
+  assert.equal(gifts[0].quantity, 1);
+  assert.equal(gifts[0].referenceMinor, undefined);
+ }
+ assert.equal(kitchen.order.items[1].unitPrice, undefined);
+ assert.equal(receipt.order.items[1].unitPrice, 0);
  assert.equal(receipt.order.pricing.total,6000);
  await run({action:'complete_print_job',jobId:second.jobId,claimId:second.claimId,status:'SENT'});
  assert.equal((await run({action:'claim_print_job'})).job,null);

@@ -35,6 +35,7 @@ class OrderItem {
   String? notes;
   final List<String> modifiers;
   final Map<String, int> optionChargesMinor;
+  final bool isMerchantGift;
 
   OrderItem({
     required this.id,
@@ -44,11 +45,13 @@ class OrderItem {
     this.notes,
     this.modifiers = const [],
     this.optionChargesMinor = const {},
+    this.isMerchantGift = false,
   });
 
   // Getter for dishId (alias for id for backward compatibility)
   String get dishId => id;
   String get dishName => name;
+  String get fulfillmentName => isMerchantGift ? '$name · هدية' : name;
 
   factory OrderItem.fromJson(Map<String, dynamic> json) {
     return OrderItem(
@@ -61,6 +64,7 @@ class OrderItem {
           ? _parsePrice(json['price'])
           : _parsePrice(json['unitPrice']) / 1000,
       quantity: json['quantity'] ?? 1,
+      isMerchantGift: json['benefitKind'] == 'MERCHANT_GIFT',
       notes: json['notes'] ?? json['specialInstructions'],
       optionChargesMinor: _parseOptionCharges(json['optionPrices']),
       modifiers: [
@@ -110,6 +114,7 @@ class OrderItem {
       'name': name,
       'price': price,
       'quantity': quantity,
+      if (isMerchantGift) 'benefitKind': 'MERCHANT_GIFT',
       'notes': notes,
       'modifiers': modifiers.map((name) => {'name': name}).toList(),
       if (optionChargesMinor.isNotEmpty)
@@ -127,6 +132,8 @@ class Order {
   final Map<String, num> receiptAmounts;
   final Map<String, DateTime> monitoringMilestones;
   final String? cancellationReason, returnReason, reportedPaymentMethod;
+  final String? postDeliveryReturnStatus;
+  final bool postDeliveryCashRefundRecorded;
   final bool driverReplacementSearch;
   final bool driverSearchUnavailable;
   final Map<String, dynamic>? financialAssignment;
@@ -174,6 +181,8 @@ class Order {
     this.monitoringMilestones = const {},
     this.cancellationReason,
     this.returnReason,
+    this.postDeliveryReturnStatus,
+    this.postDeliveryCashRefundRecorded = false,
     this.reportedPaymentMethod,
     this.driverReplacementSearch = false,
     this.driverSearchUnavailable = false,
@@ -306,6 +315,14 @@ class Order {
       },
       cancellationReason: json['cancelReason']?.toString(),
       returnReason: json['returnReason']?.toString(),
+      postDeliveryReturnStatus: switch (json['postDeliveryReturn']) {
+        {'status': final String status} => status,
+        _ => null,
+      },
+      postDeliveryCashRefundRecorded: switch (json['postDeliveryReturn']) {
+        {'cashRefundRecorded': true} => true,
+        _ => false,
+      },
       reportedPaymentMethod: json['paymentMethod']?.toString(),
       status: _parseOrderStatus(json['status'] ?? 'pending'),
       createdAt: _parseDateTime(json['createdAt']) ?? DateTime.now(),

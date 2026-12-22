@@ -103,6 +103,54 @@ void main() {
     expect(api.requests[1].containsKey('amount'), false);
     expect(find.text('طلب صرف المستحق الإضافي'), findsNothing);
   });
+  testWidgets('order report links to the saved voucher and statement', (t) async {
+    final api = Api();
+    api.pending['branch'] = Completer()..complete({
+      'items': [
+        {
+          'orderId': 'order-1',
+          'direction': 'DEBIT',
+          'amountIqd': 1000,
+          'status': 'POSTED',
+          'cashMovement': {'voucherNumber': 'CRV-test'},
+          'originalBatchId': 'batch-1',
+          'lastSettlementPayoutId': 'payout-2',
+          'lastSettlementBatchId': 'batch-2',
+        },
+      ],
+       'budgetMovements': [
+        {
+          'kind': 'REVERSE',
+          'at': '2026-11-30T21:05:00.000Z',
+          'merchantIqd': 450,
+          'platformIqd': 300,
+        },
+      ],
+      'position': {'creditIqd': 3000, 'debtIqd': 6000},
+      'nextCursor': null,
+    });
+    await t.pumpWidget(MaterialApp(home: Scaffold(body:
+        MerchantSettlementCorrections(
+          businessId: 'branch',
+          orderId: 'order-1',
+          service: api,
+          readOnly: true,
+        ))));
+    await t.tap(find.text('سندات الرد وتصحيحات التسوية'));
+    await t.pumpAndSettle();
+    final query = Uri.parse(api.calls.single).queryParameters;
+    expect(query['orderId'], 'order-1');
+    expect(query['branchId'], 'branch');
+    expect(find.textContaining('CRV-test'), findsOneWidget);
+    expect(find.textContaining('batch-1'), findsOneWidget);
+    expect(find.textContaining('payout-2'), findsOneWidget);
+    expect(find.textContaining('batch-2'), findsOneWidget);
+    expect(find.text('عكس التمويل'), findsOneWidget);
+    expect(find.textContaining('01/12/2026 00:05'), findsOneWidget);
+    expect(find.text('مديونية لم تُحصّل'), findsNothing);
+    expect(find.text('طلب صرف المستحق الإضافي'), findsNothing);
+  });
+
   testWidgets('failed refresh hides formerly loaded amounts', (t) async {
     final api = Api();
     await t.pumpWidget(app(api, 'branch'));

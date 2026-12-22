@@ -1,3 +1,4 @@
+import 'offer_spending_delegation_sheet.dart';
 import 'delegated_branch_administration_screen.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:jwt_decoder/jwt_decoder.dart';
@@ -871,6 +872,27 @@ class _BranchStaffScreenState extends ConsumerState<BranchStaffScreen> {
                                               busy ? null : () => edit(m),
                                           child:
                                               const Text('تغيير نوع الموظف')),
+                                    if (owner &&
+                                        namedAssignments &&
+                                        const ['MANAGER', 'BRANCH_MANAGER', 'LEGACY_MANAGER']
+                                            .contains(m['role']))
+                                      TextButton.icon(
+                                        onPressed: busy ? null : () => showModalBottomSheet<void>(
+                                          context: context,
+                                          useSafeArea: true,
+                                          isScrollControlled: true,
+                                          showDragHandle: true,
+                                          builder: (_) => OfferSpendingDelegationSheet(
+                                            service: api,
+                                            branchId: branchId!,
+                                            branches: widget.ownedBranches,
+                                            subjectId: m['subjectId'] as String,
+                                            displayName: m['displayName'] as String? ?? 'مدير الفرع',
+                                          ),
+                                        ),
+                                        icon: const Icon(Icons.account_balance_wallet_outlined),
+                                        label: const Text('تفويض إنفاق العروض'),
+                                      ),
                                     TextButton(
                                         onPressed: busy
                                             ? null

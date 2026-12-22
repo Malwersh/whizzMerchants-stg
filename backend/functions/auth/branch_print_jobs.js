@@ -24,6 +24,7 @@ function projectOrder(order, type, orderId, businessId) {
   if (type === 'customer') itemFields.push('price', 'unitPrice', 'totalPrice', 'subtotal');
   result.items = (Array.isArray(order.items) ? order.items : []).map(item => ({
     ...Object.fromEntries(itemFields.filter(key => ['string', 'number'].includes(typeof item?.[key])).map(key => [key, item[key]])),
+    ...(item?.benefitKind === 'MERCHANT_GIFT' ? {benefitKind: item.benefitKind} : {}),
     optionSummary: (Array.isArray(item?.optionSummary) ? item.optionSummary : []).filter(value => typeof value === 'string'),
     ...(type === 'customer' && Array.isArray(item?.optionPrices) ? {
       optionPrices: item.optionPrices.filter(row => typeof row?.label === 'string' &&

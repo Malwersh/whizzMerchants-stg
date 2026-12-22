@@ -24,3 +24,52 @@ test('unknown client fields cannot supply branch or approval',async()=>{const f=
 
 test('display approval cannot authorize kitchen mutations',async()=>{const f=fixture(),a=await approved(f);await assert.rejects(f.service.authorize(a.token,'preparing'),/DISPLAY_ONLY/);assert.equal((await f.service.authorize(a.token,'read')).status,'ACTIVE');});
 test('interactive screen cannot authorize acceptance, cancellation, handover or money actions',async()=>{const f=fixture(),a=await approved(f,'interactive');for(const action of ['confirmed','cancelled','handover','payout'])await assert.rejects(f.service.authorize(a.token,action),/FORBIDDEN/);assert.equal((await f.service.authorize(a.token,'ready_for_pickup')).screen.mode,'interactive');});
+
+test('QR and multilingual manual entry review and consume the same pairing exactly once', async () => {
+ const f=fixture(),pair=await f.service.start({clientSecret:f.secret},'ip');
+ assert.match(pair.qrReference,/^wizz-kds-v1:s:[A-Za-z0-9_-]{43}$/);
+ assert.ok(!JSON.stringify([...f.rows.values()]).includes(pair.qrReference));
+ const pairingCode=pair.pairingCode.replace(/[0-4]/g,n=>'٠١٢٣٤'[Number(n)])
+  .replace(/[5-9]/g,n=>'۵۶۷۸۹'[Number(n)-5]);
+ const review={action:'review',businessId:'b1'};
+ const manual=await f.service.management(f.ctx,{...review,pairingCode});
+ assert.deepEqual(await f.service.management(f.ctx,{...review,qrReference:pair.qrReference}),manual);
+ const approve={...review,action:'approve',name:'المطبخ الرئيسي',mode:'interactive'};
+ const results=await Promise.allSettled([
+  f.service.management(f.ctx,{...approve,qrReference:pair.qrReference}),
+  f.service.management(f.ctx,{...approve,pairingCode}),
+ ]);
+ assert.equal(results.filter(result=>result.status==='fulfilled').length,1);
+ await assert.rejects(f.service.management(f.ctx,{...review,pairingCode}),/EXPIRED/);
+ await assert.rejects(f.service.management(f.ctx,{...review,qrReference:pair.qrReference}),/EXPIRED/);
+ const active=await f.service.authenticate(pair.pairingCode+':'+f.secret);
+ assert.equal(active.screen.mode,'interactive');
+});
+
+test('QR rejects the other environment and an expired request', async () => {
+ const f=fixture(),pair=await f.service.start({clientSecret:f.secret},'ip');
+ const review={action:'review',businessId:'b1'};
+ await assert.rejects(f.service.management(f.ctx,{
+  ...review,qrReference:pair.qrReference.replace(':s:',':p:'),
+ }),/INVALID_KITCHEN_QR/);
+ f.advance(301);
+ await assert.rejects(f.service.management(f.ctx,{...review,qrReference:pair.qrReference}),/EXPIRED/);
+});
+
+test('delegated managers and employees cannot revoke, while owner affects only the selected screen', async () => {
+ const f=fixture(),first=await approved(f),second=await approved(f);
+ const input={action:'revoke',businessId:'b1',screenId:first.r.screen.screenId,baseVersion:first.r.screen.version};
+ for(const sub of ['manager','staff']){
+  await assert.rejects(f.service.management({sub},input),/OWNER_REQUIRED/);
+  const delegated=createService({
+   delegated:true,ownerAccess:async()=>({businessId:'b1',ownerId:'owner'}),
+  });
+  await assert.rejects(delegated.management({sub},input),/OWNER_REQUIRED/);
+ }
+ await f.service.management(f.ctx,input);
+ await assert.rejects(f.service.authorize(first.token,'read'),/REVOKED/);
+ assert.equal((await f.service.authorize(second.token,'read')).screen.screenId,second.r.screen.screenId);
+ const audit=[...f.rows.values()].find(row=>row.action==='KITCHEN_SCREEN_REVOKED');
+ assert.equal(audit.actorId,'owner');
+ assert.equal(audit.screenId,first.r.screen.screenId);
+});

@@ -1145,9 +1145,39 @@ class _PairingCodeInput extends StatelessWidget {
 
 enum _PairingScannerExit { manual }
 
+/// Opens the existing owner scanner with a separate kitchen code format.
+Future<Map<String, dynamic>?> scanKitchenPairing(
+  BuildContext context, {
+  required Future<Map<String, dynamic>> Function(String) verify,
+  required String Function(Object) failureMessage,
+  required VoidCallback onManual,
+}) async {
+  final format = RegExp(r'^wizz-kds-v1:[sp]:[A-Za-z0-9_-]{43}$');
+  final result = await Navigator.of(context).push<Object>(
+    MaterialPageRoute<Object>(
+      builder: (_) => _PairingScanner(
+        accepts: format.hasMatch,
+        verify: (value) async => {...await verify(value), 'qrReference': value},
+        validReview: (review) => review['expiresAt'] is num,
+        failureMessage: failureMessage,
+      ),
+    ),
+  );
+  if (result == _PairingScannerExit.manual && context.mounted) onManual();
+  return result is Map<String, dynamic> ? result : null;
+}
+
 class _PairingScanner extends StatefulWidget {
-  const _PairingScanner({required this.verify});
+  const _PairingScanner({
+    required this.verify,
+    this.accepts,
+    this.validReview,
+    this.failureMessage,
+  });
   final Future<Map<String, dynamic>> Function(String) verify;
+  final bool Function(String)? accepts;
+  final bool Function(Map<String, dynamic>)? validReview;
+  final String Function(Object)? failureMessage;
   @override
   State<_PairingScanner> createState() => _ScannerState();
 }
@@ -1155,12 +1185,14 @@ class _PairingScanner extends StatefulWidget {
 @visibleForTesting
 class PairingScanGate {
   static final _format = RegExp(r'^wizz-pair-v2\.[A-Za-z0-9_-]{43}$');
+  PairingScanGate({this.accepts});
+  final bool Function(String)? accepts;
   bool done = false;
 
   String? firstValid(Iterable<String?> frame) {
     if (done) return null;
     for (final value in frame) {
-      if (value != null && _format.hasMatch(value)) {
+      if (value != null && (accepts ?? _format.hasMatch)(value)) {
         done = true;
         return value;
       }
@@ -1176,7 +1208,7 @@ class _ScannerState extends State<_PairingScanner>
     vsync: this,
     duration: const Duration(milliseconds: 1800),
   );
-  var _scan = PairingScanGate();
+  late var _scan = PairingScanGate(accepts: widget.accepts);
   bool _invalid = false;
   bool _checking = false;
   bool _success = false;
@@ -1219,7 +1251,9 @@ class _ScannerState extends State<_PairingScanner>
     unawaited(HapticFeedback.lightImpact());
     try {
       final result = await widget.verify(value);
-      if (result['review'] is! String || result['requestId'] is! String) {
+      final valid = widget.validReview?.call(result) ??
+          (result['review'] is String && result['requestId'] is String);
+      if (!valid) {
         throw const DevicePairingFailure('INVALID_PAIRING_REVIEW', null);
       }
       if (!mounted || _leaving) return;
@@ -1236,15 +1270,16 @@ class _ScannerState extends State<_PairingScanner>
       if (!mounted || _leaving) return;
       setState(() {
         _checking = false;
-        _failure = switch (error) {
-          DevicePairingFailure(code: 'PAIRING_SESSION_CHANGED') =>
-            'تغيّرت جلسة الإدارة. ارجع وافتح أجهزة الفرع مجددًا.',
-          DevicePairingFailure(code: 'PAIRING_RATE_LIMIT') =>
-            'محاولات كثيرة. انتظر قليلًا ثم أعد المسح.',
-          DevicePairingFailure() =>
-            'الرمز غير صالح أو انتهت صلاحيته. امسح رمزًا جديدًا.',
-          _ => 'تعذر التحقق من الرمز. تحقق من الاتصال وأعد المسح.',
-        };
+        _failure = widget.failureMessage?.call(error) ??
+            switch (error) {
+              DevicePairingFailure(code: 'PAIRING_SESSION_CHANGED') =>
+                'تغيّرت جلسة الإدارة. ارجع وافتح أجهزة الفرع مجددًا.',
+              DevicePairingFailure(code: 'PAIRING_RATE_LIMIT') =>
+                'محاولات كثيرة. انتظر قليلًا ثم أعد المسح.',
+              DevicePairingFailure() =>
+                'الرمز غير صالح أو انتهت صلاحيته. امسح رمزًا جديدًا.',
+              _ => 'تعذر التحقق من الرمز. تحقق من الاتصال وأعد المسح.',
+            };
       });
     }
   }
@@ -1265,7 +1300,7 @@ class _ScannerState extends State<_PairingScanner>
 
   Future<void> _retry() async {
     setState(() {
-      _scan = PairingScanGate();
+      _scan = PairingScanGate(accepts: widget.accepts);
       _invalid = false;
       _failure = null;
     });

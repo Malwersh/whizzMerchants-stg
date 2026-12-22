@@ -10,7 +10,7 @@ import '../services/branch_print_worker.dart';
 
 class OrderPrintEntry extends StatefulWidget {
   final Order order;
-  final bool inOrderOptions;
+  final bool queueDetail;
   final Future<void> Function()? verifyAccess;
   final BranchEmployeeAccess? centralAccess;
   const OrderPrintEntry(
@@ -18,7 +18,7 @@ class OrderPrintEntry extends StatefulWidget {
       required this.order,
       this.verifyAccess,
       this.centralAccess,
-      this.inOrderOptions = false});
+      this.queueDetail = false});
 
   @override
   State<OrderPrintEntry> createState() => _OrderPrintEntryState();
@@ -168,119 +168,68 @@ class _OrderPrintEntryState extends State<OrderPrintEntry> {
                 .whereType<String>()
                 .toSet();
             final reprint = jobs.isNotEmpty;
-            final controls = Wrap(
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 8,
-              children: [
-                if (widget.order.status != OrderStatus.cancelled)
-                  TextButton.icon(
-                    icon: const Icon(Icons.print_outlined),
-                    label: Text(reprint ? 'إعادة الطباعة' : 'طباعة'),
-                    onPressed:
-                        busy || snapshot.connectionState != ConnectionState.done
+            Widget controls({required bool canPrint}) => Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  children: [
+                    if (canPrint &&
+                        widget.order.status != OrderStatus.cancelled)
+                      TextButton.icon(
+                        icon: const Icon(Icons.print_outlined),
+                        label: Text(reprint ? 'إعادة الطباعة' : 'طباعة'),
+                        onPressed: busy ||
+                                snapshot.connectionState != ConnectionState.done
                             ? null
                             : () => chooseReceipt(reprint: reprint),
-                  ),
-                if (widget.centralAccess != null &&
-                    reprint &&
-                    widget.order.status != OrderStatus.cancelled)
-                  TextButton(
-                    onPressed: busy
-                        ? null
-                        : () =>
-                            chooseReceipt(reprint: true, localExecution: true),
-                    child: const Text('إعادة الطباعة من هذا الجهاز'),
-                  ),
-                TextButton(
-                  onPressed: busy
-                      ? null
-                      : () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => OrderPrintScreen(
-                                order: widget.order,
-                                verifyAccess: widget.verifyAccess,
-                                previewOnly: widget.centralAccess != null,
-                              ),
-                            ),
-                          ),
-                  child: const Text('معاينة الوصل'),
-                ),
-                if (statuses.isNotEmpty) Text(statuses.join(' · ')),
-                if (widget.centralAccess != null)
-                  IconButton(
-                    onPressed: busy ? null : refresh,
-                    icon: const Icon(Icons.refresh),
-                    tooltip: 'تحديث حالة الطباعة',
-                  ),
-                if (widget.centralAccess != null && snapshot.hasError)
-                  const Text('تعذّر تحميل حالة الطباعة'),
-              ],
-            );
-            if (!widget.inOrderOptions) return controls;
-            return FutureBuilder<KitchenSettings>(
-              future: widget.centralAccess == null
-                  ? _printerSettings ??= KitchenDispatchService.load(
-                      businessId: widget.order.businessId)
-                  : null,
-              builder: (context, settings) {
-                final canSend = widget.centralAccess != null ||
-                    settings.data?.printers.any((printer) => printer.enabled) ==
-                        true;
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (statuses.isNotEmpty) Text(statuses.join(' · ')),
-                    PopupMenuButton<String>(
-                      tooltip: 'خيارات الطباعة',
-                      icon: const Icon(Icons.more_horiz),
-                      onSelected: (action) {
-                        if (action == 'preview') {
-                          Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => OrderPrintScreen(
-                                  order: widget.order,
-                                  verifyAccess: widget.verifyAccess,
-                                  previewOnly: true,
+                      ),
+                    if (widget.centralAccess != null &&
+                        reprint &&
+                        widget.order.status != OrderStatus.cancelled)
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () => chooseReceipt(
+                                reprint: true, localExecution: true),
+                        child: const Text('إعادة الطباعة من هذا الجهاز'),
+                      ),
+                    if (!widget.queueDetail)
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => OrderPrintScreen(
+                                      order: widget.order,
+                                      verifyAccess: widget.verifyAccess,
+                                      previewOnly: widget.centralAccess != null,
+                                    ),
+                                  ),
                                 ),
-                              ));
-                        } else if (action == 'refresh') {
-                          refresh();
-                        } else {
-                          chooseReceipt(
-                            reprint: reprint,
-                            localExecution: action == 'local',
-                          );
-                        }
-                      },
-                      itemBuilder: (_) => [
-                        const PopupMenuItem(
-                            value: 'preview', child: Text('معاينة الوصل')),
-                        if (canSend &&
-                            widget.order.status != OrderStatus.cancelled &&
-                            snapshot.connectionState == ConnectionState.done)
-                          PopupMenuItem(
-                              value: 'print',
-                              child: Text(reprint ? 'إعادة الطباعة' : 'طباعة')),
-                        if (widget.centralAccess != null) ...[
-                          if (reprint &&
-                              widget.order.status != OrderStatus.cancelled)
-                            const PopupMenuItem(
-                                value: 'local',
-                                child: Text('إعادة الطباعة من هذا الجهاز')),
-                          const PopupMenuItem(
-                              value: 'refresh',
-                              child: Text('تحديث حالة الطباعة')),
-                        ],
-                      ],
-                      enabled: !busy,
-                    ),
+                        child: const Text('معاينة الوصل'),
+                      ),
+                    if (statuses.isNotEmpty) Text(statuses.join(' · ')),
+                    if (widget.centralAccess != null)
+                      IconButton(
+                        onPressed: busy ? null : refresh,
+                        icon: const Icon(Icons.refresh),
+                        tooltip: 'تحديث حالة الطباعة',
+                      ),
                     if (widget.centralAccess != null && snapshot.hasError)
                       const Text('تعذّر تحميل حالة الطباعة'),
                   ],
                 );
-              },
+            if (!widget.queueDetail || widget.centralAccess != null) {
+              return controls(canPrint: true);
+            }
+            return FutureBuilder<KitchenSettings>(
+              future: _printerSettings ??= KitchenDispatchService.load(
+                  businessId: widget.order.businessId),
+              builder: (_, settings) => controls(
+                canPrint:
+                    settings.data?.printers.any((printer) => printer.enabled) ??
+                        false,
+              ),
             );
           },
         ),

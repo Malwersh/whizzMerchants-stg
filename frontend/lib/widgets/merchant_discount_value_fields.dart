@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/discount.dart';
+import '../utils/product_numbers.dart';
 
 /// Keep this workflow Arabic until the language-switching work is completed.
 Widget arabicMerchantDiscountContent(
@@ -39,7 +40,7 @@ class MerchantDiscountValueFields extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final parsed = double.tryParse(controller.text);
+    final parsed = double.tryParse(normalizeProductNumber(controller.text));
     final percentages = <double>{
       10,
       15,
@@ -111,7 +112,7 @@ class MerchantDiscountValueFields extends StatelessWidget {
               border: OutlineInputBorder(),
             ),
             validator: (value) {
-              final amount = double.tryParse(value ?? '');
+              final amount = double.tryParse(normalizeProductNumber(value ?? ''));
               return amount == null || !amount.isFinite || amount <= 0
                   ? 'أدخل مبلغ خصم أكبر من صفر'
                   : null;

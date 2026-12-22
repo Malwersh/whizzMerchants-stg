@@ -136,7 +136,10 @@ class PersonOnboardingService {
     }
     if (response.statusCode != 200 ||
         (branchRequest && data['success'] == false)) {
-      if (path.startsWith('device-pairing/v2/') ||
+      if ((path == 'kitchen-screens' &&
+              const {'review', 'approve', 'configure', 'revoke'}
+                  .contains(body?['action'])) ||
+          path.startsWith('device-pairing/v2/') ||
           (path == 'branch-devices' &&
               const {
                 'review_pairing_v2',
@@ -245,6 +248,12 @@ class PersonOnboardingService {
         'LEGAL_DOCUMENTS_UNAVAILABLE'
       ].contains(data['code'])) {
         throw LegalRegistrationException(data['code']);
+      }
+      if (path.startsWith('commercial-agreements?') &&
+          const {'offer-funding', 'goods-funding-proposal'}
+              .contains(Uri.tryParse(path)?.queryParameters['view']) &&
+          data['code'] is String) {
+        throw LegalRegistrationException(data['code'] as String);
       }
       if (path == 'branch-devices' &&
           const {
@@ -418,7 +427,9 @@ class PersonOnboardingService {
                 'تحتاج الصلاحية إلى أذونات القراءة المرتبطة بها.',
             'BRANCH_READ_REQUIRED': 'اختر قراءة بيانات الفرع قبل اعتماد المنح.',
             'EXPLICIT_STAFF_GRANT_REQUIRED':
-                'عدّل المنح الصريحة من سياسة المنصة لهذا الموظف.',
+                'افتح محرّر الدور والصلاحيات لتعديل المنح المحددة لهذا الموظف.',
+            'ROLE_ORDER_BUNDLE_REQUIRED':
+                'اختر القبول والرفض معًا، أو التحضير والجاهزية معًا، حسب المهام المطلوبة.',
             'AMBIGUOUS_STAFF_GRANT':
                 'اختر مسار تخصيص المنح دون خلطه بالدور القديم.',
             'INVALID_STAFF_ROLE': 'اختر دورًا وصلاحيات مدعومة.',
@@ -473,6 +484,8 @@ class PersonOnboardingService {
                 'أعد تسجيل الدخول لتأكيد موافقتك على الاتفاقية التجارية.',
             'FUNDING_TERMS_CHANGED':
                 'تغيرت شروط تمويل الخصم. اطلب مراجعة النسخة الجديدة قبل الموافقة.',
+            'FUNDING_OWNER_SIGNATURE_REQUIRED':
+                'تتطلب هذه النسخة موافقة مالك النشاط.',
             'INVALID_PHONE': 'أدخل رقم هاتف عراقيًا صحيحًا.',
             'REGION_PATH_REQUIRED': 'اختر البلد والمحافظة والقضاء والمنطقة.',
             'REGION_UNAVAILABLE':

@@ -1,13 +1,17 @@
 import 'branch_reception_toggle.dart';
 import '../services/order_reception_service.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart' show CupertinoSwitch;
+import 'store_order_colors.dart';
 import '../services/branch_employee_access.dart';
 import '../services/branch_device_service.dart';
 
 /// Uses the branch's existing acceptingOrders state with individual device access.
 class BranchEmployeeStatusControl extends StatefulWidget {
   final BranchEmployeeAccess access;
-  const BranchEmployeeStatusControl({super.key, required this.access});
+  final bool compact;
+  const BranchEmployeeStatusControl(
+      {super.key, required this.access, this.compact = false});
   @override
   State<BranchEmployeeStatusControl> createState() =>
       _BranchEmployeeStatusControlState();
@@ -88,6 +92,7 @@ class _BranchEmployeeStatusControlState
 
   @override
   Widget build(BuildContext context) {
+    if (widget.compact) return _compactControl();
     if (!_allowed) return const SizedBox.shrink();
     if (_busy) {
       return const SizedBox(
@@ -110,6 +115,56 @@ class _BranchEmployeeStatusControlState
       message: accepting ? 'استقبال الطلبات متصل' : 'استقبال الطلبات غير متصل',
       child: BranchReceptionToggle(
           isOnline: accepting, onChanged: (value) => _load(accepting: value)),
+    );
+  }
+
+  Widget _compactControl() {
+    final profile = widget.access.profile['business'];
+    final status = _status ?? (!_allowed && profile is Map ? profile : null);
+    final accepting = status?['acceptingOrders'] == true;
+    final known = status?['acceptingOrders'] is bool;
+    final paused = status?['operatingStatus'] == 'BUSY' ||
+        (DateTime.tryParse(status?['ordersPausedUntil']?.toString() ?? '')
+                ?.isAfter(DateTime.now()) ??
+            false);
+    final label = switch ((known, accepting, paused)) {
+      (false, _, _) => _busy ? 'جارٍ التحقق' : 'غير مؤكّد',
+      (_, true, _) => 'متصل',
+      (_, _, true) => 'مشغول',
+      _ => 'متوقف',
+    };
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 74),
+          child: Text(label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                  color: known && accepting
+                      ? StoreOrderColors.ready
+                      : StoreOrderColors.muted,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700)),
+        ),
+        if (_allowed && !known && !_busy)
+          IconButton(
+            tooltip: 'تحديث حالة الاستقبال',
+            onPressed: _load,
+            icon: const Icon(Icons.refresh, size: 20),
+          )
+        else
+          Tooltip(
+            message: 'حالة استقبال الطلبات',
+            child: CupertinoSwitch(
+              value: accepting,
+              activeTrackColor: StoreOrderColors.navy,
+              onChanged: known && !_busy && _allowed
+                  ? (value) => _load(accepting: value)
+                  : null,
+            ),
+          ),
+      ],
     );
   }
 }

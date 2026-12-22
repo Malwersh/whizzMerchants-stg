@@ -360,7 +360,7 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
         backgroundColor: Colors.white,
         appBar: AppBar(
             title: Text(category.label,
-                style: const TextStyle(fontFamily: 'Tajawal'))),
+                style: const TextStyle(fontFamily: MerchantManagementTheme.arabicFont))),
         body: MerchantOrderMonitor._categoryPage(
           businessId: widget.businessId,
           branchName: widget.branchName,
@@ -379,7 +379,7 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
         appBar: AppBar(
           title: const Text('تفاصيل الطلب',
               style: TextStyle(
-                  fontFamily: 'Tajawal', fontWeight: FontWeight.w700)),
+                  fontFamily: MerchantManagementTheme.arabicFont, fontWeight: FontWeight.w700)),
           actions: [
             Padding(
               padding: const EdgeInsetsDirectional.only(end: 20),
@@ -410,7 +410,7 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
     final theme = Theme.of(context);
     return Theme(
       data: theme.copyWith(
-          textTheme: theme.textTheme.apply(fontFamily: 'Tajawal')),
+          textTheme: theme.textTheme.apply(fontFamily: MerchantManagementTheme.arabicFont)),
       child: Builder(builder: _buildMonitor),
     );
   }
@@ -437,7 +437,7 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+              padding: EdgeInsets.all(MerchantManagementTheme.of(context).gutter),
               children: [
                 if (widget._category != null)
                   Text(
@@ -448,9 +448,12 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
                         ),
                   )
                 else if (widget.orderId == null)
-                  _MonitorHeader(
-                    title: 'مراقبة الطلبات',
-                    subtitle: widget.branchName ?? 'إدارة النشاط التجاري',
+                  Text('مراقبة الطلبات',
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      color: MerchantManagementTheme.navy,
+                      fontSize: MerchantManagementTheme.of(context).titleSize,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 const SizedBox(height: 16),
                 if (_overview) ...[
@@ -473,7 +476,7 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
                                 ? _monitorNavy
                                 : const Color(0xFF536580),
                             textStyle: const TextStyle(
-                                fontFamily: 'Tajawal',
+                                fontFamily: MerchantManagementTheme.arabicFont,
                                 fontSize: 16,
                                 fontWeight: FontWeight.w700),
                             shape: RoundedRectangleBorder(
@@ -492,7 +495,7 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
                                   size: 7, color: _monitorNavy),
                               const SizedBox(width: 7),
                             ],
-                            Text(label),
+                            Flexible(child: Text(label)),
                           ]),
                         ),
                       ),
@@ -730,30 +733,6 @@ class _CategoryTile extends StatelessWidget {
       ),
     );
   }
-}
-
-class _MonitorHeader extends StatelessWidget {
-  const _MonitorHeader({required this.title, required this.subtitle});
-  final String title, subtitle;
-
-  @override
-  Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(subtitle,
-              style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w500,
-                  color: Color(0xFF536580))),
-          const SizedBox(height: 4),
-          Text(title,
-              style: const TextStyle(
-                  fontSize: 29,
-                  height: 1.15,
-                  color: _monitorNavy,
-                  fontWeight: FontWeight.w700)),
-        ],
-      );
 }
 
 String _monitorTime(BuildContext context, DateTime time) =>
@@ -1314,6 +1293,22 @@ class _MonitorDetails extends StatelessWidget {
       if (order.returnReason != null)
         _section('المرتجع', Icons.assignment_return_outlined, [
           _row(title: Text(order.returnReason!)),
+        ]),
+      if (order.postDeliveryReturnStatus case final status?)
+        _section('استرجاع بعد التوصيل', Icons.assignment_return_outlined, [
+          _row(
+            title: Text(switch (status) {
+              'AWAITING_RECEIPT' => 'بانتظار استلام الفرع',
+              'PARTIALLY_RECEIVED' => 'استلم الفرع جزءًا من المرتجع',
+              'RECEIVED' => 'اكتمل الاستلام في الفرع',
+              'DISCREPANCY' => 'اختلاف في الاستلام قيد المراجعة',
+              'NO_PHYSICAL_RETURN_REQUIRED' => 'المراجعة دون إعادة الأصناف',
+              _ => 'المراجعة جارية',
+            }),
+            subtitle: order.postDeliveryCashRefundRecorded
+                ? const Text('سُجّل رد نقدي مرتبط بالمرتجع')
+                : null,
+          ),
         ]),
     ]);
   }

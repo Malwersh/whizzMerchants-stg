@@ -161,7 +161,7 @@ class _KitchenBoardState extends State<KitchenBoard> {
                         child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('${item.quantity} × ${item.name}',
+                              Text('${item.quantity} × ${item.fulfillmentName}',
                                   style: const TextStyle(
                                       fontSize: 21,
                                       fontWeight: FontWeight.w600,
