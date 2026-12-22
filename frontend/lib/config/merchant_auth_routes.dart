@@ -67,6 +67,13 @@ class MerchantAuthRoutes {
     'FINANCIAL_LOCK',
   };
 
+  static const _devicePairingPaths = {
+    'device-pairing/v2/create',
+    'device-pairing/v2/status',
+    'device-pairing/v2/claim',
+    'device-pairing/v2/cancel',
+  };
+
   static Uri resolve({
     required String environment,
     required String baseUrl,
@@ -74,6 +81,9 @@ class MerchantAuthRoutes {
     Object? action,
   }) {
     if (environment == 'production') {
+      if (_devicePairingPaths.contains(path)) {
+        return Uri.parse('$branchFinanceBase/auth/$path');
+      }
       if (path == 'kitchen-screens') {
         return Uri.parse('$kitchenDisplayBase/auth/kitchen-screens');
       }
