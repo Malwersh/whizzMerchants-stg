@@ -19,7 +19,7 @@ import 'auth/auth_surface.dart';
 import '../utils/decimal_digits.dart';
 
 bool get ownerApprovedPairing =>
-    AppConfig.isStaging &&
+    (AppConfig.isStaging || AppConfig.isProduction) &&
     const bool.fromEnvironment('MERCHANT_OWNER_APPROVED_PAIRING',
         defaultValue: true);
 

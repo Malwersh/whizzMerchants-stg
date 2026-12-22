@@ -73,7 +73,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
     expect(find.byType(MerchantModeEntry), findsOneWidget);
-    await tester.tap(find.text('تشغيل المطعم'));
+    await tester.tap(find.text('تشغيل النشاط'));
     await tester.pumpAndSettle();
     expect(find.byType(BranchDeviceActivationScreen), findsOneWidget);
     expect(find.byType(AuthScreen), findsNothing);
