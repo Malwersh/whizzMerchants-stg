@@ -377,16 +377,32 @@ class _AuthGateState extends ConsumerState<AuthGate> {
                         scopedBusinessId: selected.businessId);
                 if (contexts.length == 1) {
                   return showInvitations
-                      ? Column(children: [
-                          SafeArea(bottom: false, child: invitationButton()),
-                          Expanded(child: workspace),
-                        ])
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Material(
+                              color: Theme.of(context).colorScheme.surface,
+                              child: SafeArea(
+                                bottom: false,
+                                child: Align(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  child: invitationButton(),
+                                ),
+                              ),
+                            ),
+                            Expanded(child: workspace),
+                          ],
+                        )
                       : workspace;
                 }
-                return Column(children: [
-                  Material(
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Material(
+                      color: Theme.of(context).colorScheme.surface,
                       child: SafeArea(
-                          bottom: false,
+                        bottom: false,
+                        child: Center(
                           child: TextButton.icon(
                             icon: const Icon(Icons.swap_horiz),
                             label: const Text('تبديل النشاط أو الفرع'),
@@ -401,9 +417,13 @@ class _AuthGateState extends ConsumerState<AuthGate> {
                                 ref.invalidate(
                                     merchantAdministrationContextsProvider);
                             },
-                          ))),
-                  Expanded(child: workspace),
-                ]);
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(child: workspace),
+                  ],
+                );
               },
               loading: () => const Scaffold(
                   body: Center(child: CircularProgressIndicator())),
