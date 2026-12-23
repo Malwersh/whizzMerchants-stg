@@ -160,6 +160,14 @@ class KitchenPairingFixture extends PersonOnboardingService {
 }
 
 void main() {
+  test('owner approval is available in a production build when enabled', () {
+    expect(
+      ownerApprovedPairing,
+      const bool.fromEnvironment('MERCHANT_OWNER_APPROVED_PAIRING',
+          defaultValue: true),
+    );
+  }, skip: const String.fromEnvironment('ENVIRONMENT') != 'production');
+
   testWidgets('kitchen QR is reviewed once and requires owner confirmation',
       (tester) async {
     final previous = MobileScannerPlatform.instance;

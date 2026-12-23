@@ -126,6 +126,36 @@ void main() {
           'https://old.example/staging/auth/$route');
     }
   });
+  test('production device pairing uses only the branch finance endpoint', () {
+    const stagingBase = 'https://old.example/staging';
+    for (final operation in ['create', 'status', 'claim', 'cancel']) {
+      final path = 'device-pairing/v2/$operation';
+      expect(
+        MerchantAuthRoutes.resolve(
+          environment: 'production',
+          baseUrl: stagingBase,
+          path: path,
+        ).toString(),
+        '${MerchantAuthRoutes.branchFinanceBase}/auth/$path',
+      );
+      expect(
+        MerchantAuthRoutes.resolve(
+          environment: 'staging',
+          baseUrl: stagingBase,
+          path: path,
+        ).toString(),
+        '$stagingBase/auth/$path',
+      );
+    }
+    expect(
+      () => MerchantAuthRoutes.resolve(
+        environment: 'production',
+        baseUrl: stagingBase,
+        path: 'device-pairing/v2/create?branchId=untrusted',
+      ),
+      throwsStateError,
+    );
+  });
   test('production cancellation and returns use their dedicated API', () {
     for (final path in ['order-cancellation', 'order-returns']) {
       final uri = MerchantAuthRoutes.resolve(

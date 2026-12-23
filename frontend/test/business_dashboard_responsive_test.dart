@@ -1,3 +1,4 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,10 +13,57 @@ import 'package:whizz_merchants/screens/orders_page.dart';
 import 'package:whizz_merchants/widgets/merchant_order_board.dart';
 import 'package:whizz_merchants/widgets/top_app_bar.dart';
 
+import 'package:whizz_merchants/models/order.dart';
+import 'package:whizz_merchants/services/order_service.dart';
+import 'helpers/merchant_identity_token.dart';
+
+class _MonitorOrders extends OrderService {
+  Order order(String reference, OrderStatus status,
+          {String branch = 'test-branch'}) =>
+      Order(
+        id: 'order-$reference',
+        businessId: branch,
+        customerId: 'customer',
+        customerName: 'زبون الاختبار',
+        items: [],
+        totalAmount: 8000,
+        status: status,
+        createdAt: DateTime(2026, 12, 21),
+        storeOrderNumber: reference,
+      );
+
+  @override
+  Future<({List<Order> orders, int? nextOffset})> getMerchantOrdersPage(
+    String? businessId, {
+    String? status,
+    int? offset,
+    bool reportFailure = false,
+    bool administration = false,
+  }) async {
+    expect(administration, isTrue);
+    expect(businessId, 'test-branch');
+    return (
+      nextOffset: null,
+      orders: switch (status) {
+        'delivered' => [order('0003', OrderStatus.delivered)],
+        'cancelled' || 'reassigning' => <Order>[],
+        _ => [
+            order('0001', OrderStatus.pending),
+            order('0002', OrderStatus.preparing),
+            order('0099', OrderStatus.pending, branch: 'another-branch'),
+          ],
+      }
+    );
+  }
+}
+
 class _LayoutSession extends SessionNotifier {
   _LayoutSession() : super(restoreOnStart: false) {
     state = const Session(isAuthenticated: true, isReady: true);
   }
+
+  @override
+  Future<void> onAppResumed() async {}
 }
 
 void _switchMode() {}
@@ -26,6 +74,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(393, 852);
+    tester.view.padding = const FakeViewPadding(top: 54);
+    addTearDown(tester.view.resetPadding);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
@@ -71,12 +121,29 @@ void main() {
         Icons.storefront_outlined,
         Icons.swap_horiz,
       ]) {
-        expect(find.descendant(of: header, matching: find.widgetWithIcon(IconButton, icon)).hitTestable(),
+        expect(
+            find
+                .descendant(
+                    of: header, matching: find.widgetWithIcon(TextButton, icon))
+                .hitTestable(),
             findsOneWidget);
       }
-      expect(find.descendant(of: header, matching: find.byIcon(Icons.more_horiz_rounded)),
+      final logo = find.byKey(const ValueKey('management-wordmark'));
+      final tools = find.descendant(
+        of: header,
+        matching: find.widgetWithIcon(TextButton, Icons.storefront_outlined),
+      );
+      expect(tester.getTopLeft(logo).dy, greaterThanOrEqualTo(54));
+      expect(tester.getBottomRight(logo).dy,
+          lessThan(tester.getTopLeft(tools).dy));
+      expect(tester.widget<Image>(logo).color, isNull);
+      expect(
+          find.descendant(
+              of: header, matching: find.byIcon(Icons.more_horiz_rounded)),
           findsNothing);
     }
+
+    if (merchantDualModePreview) expectVisibleActions();
 
     for (final (size, usesRail) in [
       (const Size(852, 393), false),
@@ -93,13 +160,16 @@ void main() {
       if (merchantDualModePreview) {
         expectVisibleActions();
         expect(
-            find.descendant(of: orderView, matching: find.text('مراقبة الطلبات')),
+            find.descendant(
+                of: orderView, matching: find.text('مراقبة الطلبات')),
             findsOneWidget);
       }
       expect(legacyReturnMenu, findsNothing);
       expect(find.byType(NavigationRail),
           usesRail ? findsOneWidget : findsNothing);
-      expect(find.byType(merchantDualModePreview ? NavigationBar : BottomNavigationBar),
+      expect(
+          find.byType(
+              merchantDualModePreview ? NavigationBar : BottomNavigationBar),
           usesRail ? findsNothing : findsOneWidget);
       expect(tester.state(orderView), same(orderPage));
       expect(tester.takeException(), isNull);
@@ -115,7 +185,84 @@ void main() {
         expect(tester.state(orderView), same(orderPage));
         expect(tester.takeException(), isNull);
       }
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      tester.view.physicalSize = const Size(393, 852);
+      await tester.pump();
+      final navigation =
+          tester.widget<NavigationBar>(find.byType(NavigationBar));
+      navigation.onDestinationSelected!(3);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(orderView, findsNothing);
+      final hiddenMonitor =
+          find.byType(MerchantOrderMonitor, skipOffstage: false);
+      expect(tester.state(hiddenMonitor), same(orderPage));
+      navigation.onDestinationSelected!(0);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(tester.state(orderView), same(orderPage));
     }
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+      'management monitor filters on the page and opens read-only details by width',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({
+      'secure_access_token': merchantIdentityToken('access'),
+    });
+    addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(393, 852);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        merchantOrderMonitorServiceProvider.overrideWithValue(_MonitorOrders()),
+        sessionProvider.overrideWith((ref) => _LayoutSession()),
+      ],
+      child: MaterialApp(
+        locale: const Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+            body: MerchantOrderMonitor(
+          businessId: 'test-branch',
+          receptionAvailable: true,
+          onReceptionSettings: () {},
+        )),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('#0001'), findsOneWidget);
+    expect(find.text('#0099'), findsNothing);
+    await tester.tap(find.text('قيد الانتظار'));
+    await tester.pumpAndSettle();
+    expect(find.text('#0002'), findsNothing);
+
+    await tester.ensureVisible(find.text('#0001'));
+    await tester.tap(find.text('#0001'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.text('تفاصيل الطلب'), findsOneWidget);
+    expect(find.text('إلغاء الطلب'), findsNothing);
+    await tester.tap(find.byTooltip('إغلاق التفاصيل'));
+    await tester.pumpAndSettle();
+
+    tester.view.physicalSize = const Size(1180, 820);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('#0001'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.text('تفاصيل الطلب'), findsOneWidget);
+
+    await tester.tap(find.text('سجل الطلبات'));
+    await tester.pumpAndSettle();
+    expect(find.text('#0003'), findsOneWidget);
+    expect(find.text('#0001'), findsNothing);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
 

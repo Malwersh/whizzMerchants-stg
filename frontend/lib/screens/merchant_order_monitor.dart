@@ -57,6 +57,9 @@ class MerchantOrderMonitor extends ConsumerStatefulWidget {
   final String businessId;
   final String? orderId, branchName;
   final BranchAdministrativeAccess? administration;
+  final bool visible;
+  final bool? receptionAvailable;
+  final VoidCallback? onReceptionSettings;
   final _MonitorCategory? _category;
 
   const MerchantOrderMonitor({
@@ -65,6 +68,9 @@ class MerchantOrderMonitor extends ConsumerStatefulWidget {
     this.orderId,
     this.branchName,
     this.administration,
+    this.visible = true,
+    this.receptionAvailable,
+    this.onReceptionSettings,
   }) : _category = null;
 
   const MerchantOrderMonitor._categoryPage({
@@ -73,7 +79,10 @@ class MerchantOrderMonitor extends ConsumerStatefulWidget {
     required this.administration,
     required _MonitorCategory category,
   })  : _category = category,
-        orderId = null;
+        orderId = null,
+        visible = true,
+        receptionAvailable = null,
+        onReceptionSettings = null;
 
   @override
   ConsumerState<MerchantOrderMonitor> createState() =>
@@ -95,6 +104,9 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
   int _revision = 0;
   bool _searchOpen = false;
   String _query = '';
+  _MonitorCategory? _dashboardCategory;
+  String? _selectedOrderId;
+  bool _oldestFirst = false;
   int? _nextOffset;
   bool _countsPartial = false;
   bool get _overview => widget.orderId == null && widget._category == null;
@@ -116,7 +128,7 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
       }),
     ]);
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_foreground) _clock.value = DateTime.now();
+      if (_foreground && widget.visible) _clock.value = DateTime.now();
     });
     _poll = Timer.periodic(const Duration(seconds: 25), (_) {
       if (_foreground && (ModalRoute.of(context)?.isCurrent ?? true)) {
@@ -127,7 +139,9 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
   }
 
   void _signal(Object? branch, Object? orderId) {
-    if (!_foreground || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    if (!_foreground ||
+        !widget.visible ||
+        !(ModalRoute.of(context)?.isCurrent ?? true)) return;
     final matchesScope = branch == widget.businessId ||
         (branch == null && _orders.any((order) => order.id == orderId));
     if (!matchesScope || (widget.orderId != null && orderId != widget.orderId))
@@ -168,7 +182,17 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
             widget.administration?.subjectId ||
         oldWidget.administration?.canOrders !=
             widget.administration?.canOrders) {
-      unawaited(_load(reset: true));
+      if (widget.visible) {
+        unawaited(_load(reset: true));
+      } else {
+        ++_revision;
+        _checking = _queued = _failed = false;
+        _orders = [];
+        _nextOffset = null;
+        _loading = true;
+      }
+    } else if (!oldWidget.visible && widget.visible) {
+      unawaited(_load());
     }
   }
 
@@ -179,7 +203,7 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
   }
 
   Future<void> _load({bool reset = false, int? offset}) async {
-    if (!mounted) return;
+    if (!mounted || !widget.visible) return;
     if (_checking && !reset) {
       _queued = true;
       return;
@@ -190,7 +214,13 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
     final orderId = widget.orderId;
     final category = widget._category;
     final archive = _overview && _archive;
-    final status = category?.query;
+    // Dashboard cards render totals and items, which the status-only view omits.
+    final activeOverview = _overview &&
+        !archive &&
+        admission == null &&
+        widget.onReceptionSettings == null;
+    final status =
+        activeOverview ? OrderService.activeMonitorOverview : category?.query;
     final previousPages = reset || offset != null ? null : _nextOffset;
     bool current() =>
         mounted && revision == _revision && branch == widget.businessId;
@@ -225,8 +255,8 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
               reportFailure: true,
               administration: true);
 
-      final includeReassigning =
-          category == _MonitorCategory.delivery || (_overview && !archive);
+      final includeReassigning = category == _MonitorCategory.delivery ||
+          (_overview && !archive && !activeOverview);
       final pages = orderId != null
           ? [
               (
@@ -360,7 +390,8 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
         backgroundColor: Colors.white,
         appBar: AppBar(
             title: Text(category.label,
-                style: const TextStyle(fontFamily: MerchantManagementTheme.arabicFont))),
+                style: const TextStyle(
+                    fontFamily: MerchantManagementTheme.arabicFont))),
         body: MerchantOrderMonitor._categoryPage(
           businessId: widget.businessId,
           branchName: widget.branchName,
@@ -379,7 +410,8 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
         appBar: AppBar(
           title: const Text('تفاصيل الطلب',
               style: TextStyle(
-                  fontFamily: MerchantManagementTheme.arabicFont, fontWeight: FontWeight.w700)),
+                  fontFamily: MerchantManagementTheme.arabicFont,
+                  fontWeight: FontWeight.w700)),
           actions: [
             Padding(
               padding: const EdgeInsetsDirectional.only(end: 20),
@@ -410,10 +442,348 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
     final theme = Theme.of(context);
     return Theme(
       data: theme.copyWith(
-          textTheme: theme.textTheme.apply(fontFamily: MerchantManagementTheme.arabicFont)),
+          textTheme: theme.textTheme
+              .apply(fontFamily: MerchantManagementTheme.arabicFont)),
       child: Builder(builder: _buildMonitor),
     );
   }
+
+  Widget _buildDashboardMonitor(BuildContext context, List<Order> results) {
+    const background = Color(0xFFF5F7FA);
+    final category = _dashboardCategory;
+    final filtered = results
+        .where((order) =>
+            category == null || category.statuses.contains(order.status))
+        .toList()
+      ..sort((a, b) => _oldestFirst
+          ? a.createdAt.compareTo(b.createdAt)
+          : b.createdAt.compareTo(a.createdAt));
+    final selected = _selectedOrderId;
+    final reception = widget.receptionAvailable;
+    final receptionColor = switch (reception) {
+      true => const Color(0xFF17643B),
+      false => const Color(0xFF9A471B),
+      null => const Color(0xFF536580),
+    };
+    final heading = Wrap(
+      spacing: 12,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text('مراقبة الطلبات',
+            style: Theme.of(context)
+                .textTheme
+                .titleLarge
+                ?.copyWith(color: _monitorNavy, fontWeight: FontWeight.w800)),
+        TextButton.icon(
+          onPressed: widget.onReceptionSettings,
+          icon: Icon(Icons.circle, size: 8, color: receptionColor),
+          label: Text(switch (reception) {
+            true => 'الاستقبال متاح',
+            false => 'الاستقبال متوقف',
+            null => 'حالة الاستقبال',
+          }),
+          style: TextButton.styleFrom(
+            foregroundColor: receptionColor,
+            backgroundColor: receptionColor.withValues(alpha: .08),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+          ),
+        ),
+      ],
+    );
+    final tabs = DecoratedBox(
+      decoration: BoxDecoration(
+          color: const Color(0xFFE9EEF5),
+          borderRadius: BorderRadius.circular(15)),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Row(children: [
+          for (final (archive, label) in [
+            (false, 'الطلبات النشطة'),
+            (true, 'سجل الطلبات')
+          ])
+            Expanded(
+              child: Semantics(
+                selected: _archive == archive,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: _monitorNavy,
+                    backgroundColor: _archive == archive
+                        ? const Color(0xFFFFC629)
+                        : Colors.transparent,
+                    minimumSize: const Size(0, 42),
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(11)),
+                  ),
+                  onPressed: () {
+                    _searchFocus.unfocus();
+                    if (_archive == archive) return;
+                    _searchController.clear();
+                    setState(() {
+                      _archive = archive;
+                      _dashboardCategory = null;
+                      _selectedOrderId = null;
+                      _query = '';
+                    });
+                    unawaited(_load(reset: true));
+                  },
+                  child: Text(label,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontWeight: FontWeight.w700)),
+                ),
+              ),
+            ),
+        ]),
+      ),
+    );
+
+    return ColoredBox(
+      color: background,
+      child: LayoutBuilder(builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 940;
+        final list = _buildDashboardOrderList(filtered, selected, wide);
+        return RefreshIndicator(
+          onRefresh: _load,
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: EdgeInsets.symmetric(
+              horizontal: constraints.maxWidth > 1236
+                  ? (constraints.maxWidth - 1236) / 2 + 24
+                  : (wide ? 24 : 12),
+              vertical: 14,
+            ),
+            children: [
+              if (constraints.maxWidth >= 720)
+                Row(children: [
+                  Expanded(child: heading),
+                  const SizedBox(width: 12),
+                  SizedBox(width: 300, child: tabs),
+                ])
+              else ...[heading, const SizedBox(height: 8), tabs],
+              const SizedBox(height: 12),
+              if (!_loading || _orders.isNotEmpty)
+                _CategoryGrid(
+                  archived: _archive,
+                  orders: _orders,
+                  partial: _countsPartial,
+                  selected: category,
+                  dashboardDesign: true,
+                  onOpen: (group) {
+                    _searchFocus.unfocus();
+                    setState(() {
+                      _dashboardCategory = category == group ? null : group;
+                      _selectedOrderId = null;
+                    });
+                  },
+                ),
+              const SizedBox(height: 14),
+              if (wide && selected != null)
+                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Expanded(child: list),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    flex: 1,
+                    child: SizedBox(
+                      height:
+                          constraints.maxHeight.clamp(300.0, 860.0).toDouble(),
+                      child: _dashboardDetail(selected),
+                    ),
+                  ),
+                ])
+              else
+                list,
+            ],
+          ),
+        );
+      }),
+    );
+  }
+
+  Widget _buildDashboardOrderList(
+      List<Order> orders, String? selected, bool wide) {
+    final category = _dashboardCategory;
+    final title =
+        category?.label ?? (_archive ? 'سجل الطلبات' : 'جميع الطلبات');
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFE4E9EF)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child:
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Expanded(
+                child: Text(
+                    '$title (${arabicProductDigits('${orders.length}')})',
+                    style: const TextStyle(
+                        color: _monitorNavy, fontWeight: FontWeight.w800))),
+            if (category != null)
+              TextButton(
+                onPressed: () => setState(() {
+                  _dashboardCategory = null;
+                  _selectedOrderId = null;
+                }),
+                child: const Text('عرض الكل'),
+              ),
+            IconButton(
+              tooltip: 'تحديث الطلبات',
+              onPressed: _loading ? null : () => _load(),
+              icon: const Icon(Icons.refresh_rounded, color: _monitorNavy),
+            ),
+          ]),
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(
+                child: TextField(
+              controller: _searchController,
+              focusNode: _searchFocus,
+              autocorrect: false,
+              enableSuggestions: false,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => _searchFocus.unfocus(),
+              onTapOutside: (_) => _searchFocus.unfocus(),
+              onChanged: (value) => setState(() {
+                _query = asciiProductDigits(value.trim())
+                    .replaceFirst('#', '')
+                    .toLowerCase();
+              }),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: 'رقم الطلب',
+                prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                suffixIcon: _query.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'مسح رقم الطلب',
+                        icon: const Icon(Icons.close, size: 18),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _query = '');
+                        },
+                      ),
+                border:
+                    OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            )),
+            const SizedBox(width: 6),
+            PopupMenuButton<bool>(
+              tooltip: 'ترتيب الطلبات',
+              initialValue: _oldestFirst,
+              onSelected: (value) => setState(() => _oldestFirst = value),
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: false, child: Text('الأحدث أولًا')),
+                PopupMenuItem(value: true, child: Text('الأقدم أولًا')),
+              ],
+              icon: const Icon(Icons.sort_rounded, color: _monitorNavy),
+            ),
+          ]),
+          const Padding(
+            padding: EdgeInsetsDirectional.only(top: 5, bottom: 10, start: 4),
+            child: Text('البحث ضمن الطلبات المحمّلة',
+                style: TextStyle(fontSize: 11, color: Color(0xFF65758A))),
+          ),
+          if (_loading && _orders.isEmpty) const LinearProgressIndicator(),
+          if (_failed)
+            TextButton(
+                onPressed: () => _load(), child: const Text('إعادة المحاولة')),
+          if (!_loading && !_failed && orders.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 30, horizontal: 8),
+              child: Column(children: [
+                Icon(
+                    _query.isEmpty ? Icons.receipt_long_outlined : Icons.search,
+                    size: 30,
+                    color: const Color(0xFF65758A)),
+                const SizedBox(height: 8),
+                Text(
+                    _query.isNotEmpty
+                        ? 'لا توجد نتائج مطابقة'
+                        : category != null
+                            ? 'لا توجد طلبات بهذه الحالة'
+                            : _archive
+                                ? 'لا توجد طلبات في السجل'
+                                : 'لا توجد طلبات نشطة',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        color: _monitorNavy, fontWeight: FontWeight.w700)),
+              ]),
+            ),
+          for (final order in orders)
+            _MonitorSummary(
+              key: ValueKey(order.id),
+              order: order,
+              clock: _clock,
+              dashboardDesign: true,
+              selected: selected == order.id && wide,
+              onOpen: () async {
+                _searchFocus.unfocus();
+                if (wide) {
+                  setState(() => _selectedOrderId = order.id);
+                  return;
+                }
+                await showModalBottomSheet<void>(
+                  context: context,
+                  useSafeArea: true,
+                  isScrollControlled: true,
+                  showDragHandle: true,
+                  constraints: const BoxConstraints(maxWidth: 680),
+                  builder: (context) => FractionallySizedBox(
+                    heightFactor: .9,
+                    child: _dashboardDetail(order.id, inSheet: true),
+                  ),
+                );
+                if (mounted) unawaited(_load());
+              },
+            ),
+          if (_nextOffset != null && !_loading)
+            TextButton(
+                onPressed: () => _load(offset: _nextOffset),
+                child: const Text('عرض المزيد')),
+        ]),
+      ),
+    );
+  }
+
+  Widget _dashboardDetail(String orderId, {bool inSheet = false}) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(children: [
+              const Expanded(
+                  child: Text('تفاصيل الطلب',
+                      style: TextStyle(
+                          color: _monitorNavy, fontWeight: FontWeight.w800))),
+              Builder(
+                  builder: (context) => IconButton(
+                        tooltip: 'إغلاق التفاصيل',
+                        onPressed: () {
+                          if (inSheet) {
+                            Navigator.pop(context);
+                          } else {
+                            setState(() => _selectedOrderId = null);
+                          }
+                        },
+                        icon: const Icon(Icons.close, color: _monitorNavy),
+                      )),
+            ]),
+          ),
+          Expanded(
+            child: MerchantOrderMonitor(
+              key: ValueKey((widget.businessId, orderId)),
+              businessId: widget.businessId,
+              branchName: widget.branchName,
+              administration: widget.administration,
+              visible: widget.visible,
+              orderId: orderId,
+            ),
+          ),
+        ],
+      );
 
   Widget _buildMonitor(BuildContext context) {
     final results = _orders
@@ -424,6 +794,9 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
             (order.storeOrderNumber?.contains(_query) ?? false) ||
             order.id.toLowerCase().contains(_query))
         .toList();
+    if (_overview && widget.onReceptionSettings != null) {
+      return _buildDashboardMonitor(context, results);
+    }
     return ColoredBox(
       color: widget._category == null && widget.orderId == null
           ? Colors.white
@@ -435,9 +808,11 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 840),
             child: ListView(
+              primary: false,
               physics: const AlwaysScrollableScrollPhysics(),
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: EdgeInsets.all(MerchantManagementTheme.of(context).gutter),
+              padding:
+                  EdgeInsets.all(MerchantManagementTheme.of(context).gutter),
               children: [
                 if (widget._category != null)
                   Text(
@@ -448,12 +823,14 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
                         ),
                   )
                 else if (widget.orderId == null)
-                  Text('مراقبة الطلبات',
+                  Text(
+                    'مراقبة الطلبات',
                     style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      color: MerchantManagementTheme.navy,
-                      fontSize: MerchantManagementTheme.of(context).titleSize,
-                      fontWeight: FontWeight.w700,
-                    ),
+                          color: MerchantManagementTheme.navy,
+                          fontSize:
+                              MerchantManagementTheme.of(context).titleSize,
+                          fontWeight: FontWeight.w700,
+                        ),
                   ),
                 const SizedBox(height: 16),
                 if (_overview) ...[
@@ -645,8 +1022,11 @@ class _CategoryGrid extends StatelessWidget {
       {required this.archived,
       required this.orders,
       required this.partial,
+      this.selected,
+      this.dashboardDesign = false,
       required this.onOpen});
-  final bool archived, partial;
+  final bool archived, partial, dashboardDesign;
+  final _MonitorCategory? selected;
   final List<Order> orders;
   final ValueChanged<_MonitorCategory> onOpen;
 
@@ -662,13 +1042,19 @@ class _CategoryGrid extends StatelessWidget {
               style: TextStyle(color: Color(0xFF536580))),
         ),
       LayoutBuilder(builder: (context, bounds) {
-        final columns = bounds.maxWidth >= 660
-            ? 4
-            : bounds.maxWidth >= 430
-                ? 3
-                : bounds.maxWidth >= 285
+        final columns = dashboardDesign
+            ? (bounds.maxWidth >= 940
+                ? (archived ? 4 : 6)
+                : archived || bounds.maxWidth < 345
                     ? 2
-                    : 1;
+                    : 3)
+            : bounds.maxWidth >= 660
+                ? 4
+                : bounds.maxWidth >= 430
+                    ? 3
+                    : bounds.maxWidth >= 285
+                        ? 2
+                        : 1;
         final width = (bounds.maxWidth - 10 * (columns - 1)) / columns;
         return Wrap(spacing: 10, runSpacing: 10, children: [
           for (final group in categories)
@@ -676,6 +1062,8 @@ class _CategoryGrid extends StatelessWidget {
                 width: width,
                 child: _CategoryTile(
                   group: group,
+                  selected: group == selected,
+                  dashboardDesign: dashboardDesign,
                   count: orders
                       .where((order) => group.statuses.contains(order.status))
                       .length,
@@ -689,24 +1077,33 @@ class _CategoryGrid extends StatelessWidget {
 
 class _CategoryTile extends StatelessWidget {
   const _CategoryTile(
-      {required this.group, required this.count, required this.onOpen});
+      {required this.group,
+      required this.count,
+      required this.onOpen,
+      this.selected = false,
+      this.dashboardDesign = false});
   final _MonitorCategory group;
   final int count;
+  final bool selected, dashboardDesign;
   final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
-    final color = _monitorStatusColor(group.statuses.first);
+    final color = dashboardDesign
+        ? _dashboardStatusColor(group)
+        : _monitorStatusColor(group.statuses.first);
     final shape =
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(15));
     return Material(
-      color: color.withValues(alpha: .06),
-      shape: shape,
+      color: selected ? const Color(0xFFFFFAEB) : color.withValues(alpha: .075),
+      shape: selected
+          ? shape.copyWith(side: const BorderSide(color: Color(0xFFE8B223)))
+          : shape,
       child: InkWell(
         customBorder: shape,
         onTap: onOpen,
         child: Padding(
-          padding: const EdgeInsets.all(14),
+          padding: EdgeInsets.all(dashboardDesign ? 10 : 14),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
@@ -719,13 +1116,14 @@ class _CategoryTile extends StatelessWidget {
                           height: 1.1,
                           fontWeight: FontWeight.w700,
                           color: color))),
-              const Icon(Icons.chevron_right_rounded,
-                  size: 17, color: Color(0xFF536580)),
+              if (!dashboardDesign)
+                const Icon(Icons.chevron_right_rounded,
+                    size: 17, color: Color(0xFF536580)),
             ]),
             const SizedBox(height: 8),
             Text(group.label,
-                style: const TextStyle(
-                    fontSize: 15,
+                style: TextStyle(
+                    fontSize: dashboardDesign ? 12 : 15,
                     color: _monitorNavy,
                     fontWeight: FontWeight.w700)),
           ]),
@@ -734,6 +1132,22 @@ class _CategoryTile extends StatelessWidget {
     );
   }
 }
+
+Color _dashboardStatusColor(_MonitorCategory group) => switch (group) {
+      _MonitorCategory.pending => const Color(0xFFA55B22),
+      _MonitorCategory.confirmed ||
+      _MonitorCategory.delivery =>
+        const Color(0xFF3264A0),
+      _MonitorCategory.preparing => const Color(0xFF96641D),
+      _MonitorCategory.ready ||
+      _MonitorCategory.delivered =>
+        const Color(0xFF227A52),
+      _MonitorCategory.returning ||
+      _MonitorCategory.returned =>
+        const Color(0xFF8653A0),
+      _MonitorCategory.cancelled => const Color(0xFFA84B4B),
+      _MonitorCategory.expired => const Color(0xFF65758A),
+    };
 
 String _monitorTime(BuildContext context, DateTime time) =>
     MaterialLocalizations.of(context)
@@ -806,10 +1220,13 @@ class _MonitorSummary extends StatelessWidget {
       {super.key,
       required this.order,
       required this.clock,
-      required this.onOpen});
+      required this.onOpen,
+      this.dashboardDesign = false,
+      this.selected = false});
   final Order order;
   final ValueNotifier<DateTime> clock;
   final VoidCallback onOpen;
+  final bool dashboardDesign, selected;
 
   @override
   Widget build(BuildContext context) {
@@ -873,6 +1290,166 @@ class _MonitorSummary extends StatelessWidget {
             Flexible(child: Text(label, style: theme.bodySmall)),
           ],
         );
+
+    if (dashboardDesign) {
+      final group = _MonitorCategory.values.firstWhere(
+        (group) => group.statuses.contains(order.status),
+      );
+      final color = _dashboardStatusColor(group);
+      final items = order.items
+          .take(2)
+          .map((item) =>
+              '${item.name} × ${arabicProductDigits('${item.quantity}')}')
+          .join('، ');
+      final summary = order.items.length > 2
+          ? '$items +${arabicProductDigits('${order.items.length - 2}')}'
+          : items;
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Material(
+          color: selected ? const Color(0xFFF3F7FC) : Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(
+                color: selected
+                    ? const Color(0xFF97B7DA)
+                    : const Color(0xFFE4E9EF)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onOpen,
+            child: Semantics(
+              selected: selected,
+              label: 'عرض تفاصيل الطلب $number',
+              child: Padding(
+                padding: const EdgeInsets.all(11),
+                child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: color.withValues(alpha: .09),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(group.icon, size: 20, color: color),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                          child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 6,
+                            runSpacing: 5,
+                            children: [
+                              Tooltip(
+                                message: number,
+                                child: Text('#$reference',
+                                    textDirection: TextDirection.ltr,
+                                    style: const TextStyle(
+                                        color: _monitorNavy,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 15)),
+                              ),
+                              DecoratedBox(
+                                decoration: BoxDecoration(
+                                    color: color.withValues(alpha: .09),
+                                    borderRadius: BorderRadius.circular(9)),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 7, vertical: 4),
+                                  child: Text(_monitorStatus(order.status),
+                                      style: TextStyle(
+                                          color: color,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700)),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (summary.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Text(summary,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.bodySmall?.copyWith(
+                                    color: _monitorNavy,
+                                    fontWeight: FontWeight.w600)),
+                          ],
+                          if (displayTime != null) ...[
+                            const SizedBox(height: 4),
+                            ValueListenableBuilder(
+                              valueListenable: clock,
+                              builder: (context, now, _) {
+                                final elapsed = now.difference(displayTime);
+                                final age = elapsed.inMinutes <= 0
+                                    ? 'الآن'
+                                    : elapsed.inHours == 0
+                                        ? 'منذ ${arabicProductDigits('${elapsed.inMinutes}')} د'
+                                        : 'منذ ${arabicProductDigits('${elapsed.inHours}')} س';
+                                final deadline =
+                                    order.merchantAcceptanceDeadlineAt;
+                                final overdue =
+                                    order.status == OrderStatus.pending &&
+                                        deadline != null &&
+                                        now.isAfter(deadline);
+                                final label = statusTime == null ||
+                                        order.status == OrderStatus.pending
+                                    ? 'وقت الإنشاء'
+                                    : 'وقت الحالة';
+                                return Text(
+                                  '$label ${_monitorTime(context, displayTime)} · $age'
+                                  '${overdue ? ' · تجاوز مهلة القبول' : ''}',
+                                  style: theme.bodySmall
+                                      ?.copyWith(color: secondary),
+                                );
+                              },
+                            ),
+                          ],
+                          const SizedBox(height: 6),
+                          Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (order.reportedPaymentMethod
+                                  case final payment?)
+                                metadata(Icons.payments_outlined,
+                                    _monitorPayment(payment)),
+                              Row(mainAxisSize: MainAxisSize.min, children: [
+                                Flexible(
+                                    child: Text(
+                                        _monitorMoney(order.totalAmount),
+                                        style: const TextStyle(
+                                            color: _monitorNavy,
+                                            fontWeight: FontWeight.w800))),
+                                const SizedBox(width: 4),
+                                const Icon(Icons.arrow_forward_ios,
+                                    size: 12, color: _monitorNavy),
+                              ]),
+                            ],
+                          ),
+                          Wrap(spacing: 8, runSpacing: 4, children: [
+                            metadata(Icons.shopping_basket_outlined,
+                                '${arabicProductDigits('${order.items.length}')} صنف'),
+                            if (order.driverName case final driver?
+                                when driver.isNotEmpty)
+                              metadata(Icons.local_shipping_outlined, driver),
+                          ]),
+                        ],
+                      )),
+                    ]),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
