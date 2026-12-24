@@ -106,17 +106,15 @@ class _ProfileSettingsPageState extends ConsumerState<ProfileSettingsPage> {
     final theme = Theme.of(context);
     if (widget.managementDesign) {
       final layout = MerchantManagementTheme.of(context);
-      return Card(
-        clipBehavior: Clip.antiAlias,
-        child: ListTile(
-          minTileHeight: layout.tablet ? 72 : 64,
-          contentPadding: EdgeInsets.symmetric(horizontal: layout.gutter),
-          leading: Icon(icon, color: MerchantManagementTheme.navy),
-          title: Text(title, style: theme.textTheme.titleMedium),
-          subtitle: Text(subtitle, style: theme.textTheme.bodySmall),
-          trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
-          onTap: onTap,
-        ),
+      return ListTile(
+        key: ValueKey(icon),
+        minTileHeight: layout.settingsRowHeight,
+        contentPadding: EdgeInsets.symmetric(horizontal: layout.rowInset),
+        leading: Icon(icon, color: MerchantManagementTheme.navy),
+        title: Text(title, style: theme.textTheme.titleMedium),
+        subtitle: Text(subtitle, style: theme.textTheme.bodySmall),
+        trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
+        onTap: onTap,
       );
     }
 
@@ -268,273 +266,374 @@ class _ProfileSettingsPageState extends ConsumerState<ProfileSettingsPage> {
     final arabic = Localizations.localeOf(context).languageCode == 'ar';
     final access = widget.employeeAccess;
 
+    final entries = <Widget>[
+      if (access == null) ...[
+        _buildModernSettingsCard(
+          icon: Icons.storefront_outlined,
+          title: arabic ? 'بيانات الفرع' : 'Branch details',
+          subtitle: arabic
+              ? 'الصورة والاسم والعنوان وطلبات التعديل'
+              : 'Photo, name, address and change requests',
+          color: theme.colorScheme.secondary,
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => AccountSettingsPage(business: widget.business),
+          )),
+        ),
+        const SizedBox(height: 12),
+        _buildModernSettingsCard(
+          icon: Icons.bar_chart_rounded,
+          title: arabic ? 'إحصاءات الفرع' : 'Branch analytics',
+          subtitle: arabic
+              ? 'الطلبات والزبائن والفواتير والمفضلة والمنتجات'
+              : 'Orders, customers, invoices, favorites and products',
+          color: theme.colorScheme.secondary,
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => AnalyticsPage(
+              businessId: widget.business.id,
+              businessName: widget.business.name,
+            ),
+          )),
+        ),
+        const SizedBox(height: AppSpacing.lg),
+        _buildModernSettingsCard(
+            icon: Icons.person_outline,
+            title: 'بياناتي الشخصية',
+            subtitle: 'اسمي وبريد التواصل وهاتف الدخول',
+            color: theme.colorScheme.secondary,
+            onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => const PersonProfileScreen()))),
+        const SizedBox(height: 12),
+        _buildModernSettingsCard(
+            icon: Icons.groups_outlined,
+            title: 'الموظفون والصلاحيات',
+            subtitle: 'الدعوات وأدوار موظفي هذا الفرع',
+            color: theme.colorScheme.secondary,
+            onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) =>
+                        BranchStaffScreen(businessId: widget.business.id)))),
+        const SizedBox(height: 12),
+        _buildModernSettingsCard(
+          icon: Icons.language_rounded,
+          title: loc.languageSettings,
+          subtitle: loc.changeAppLanguagePreference,
+          color: theme.colorScheme.secondary,
+          onTap: () {
+            LanguageSettingsBottomDrawer.show(context);
+          },
+        ),
+        const SizedBox(height: 12),
+      ],
+      if (access == null || access.canAccessManagerSettings) ...[
+        _buildModernSettingsCard(
+          icon: Icons.connected_tv,
+          title: 'شاشات المطبخ',
+          subtitle: 'ربط شاشة المطبخ بهذا الفرع وإدارة الشاشات المرتبطة',
+          color: theme.colorScheme.secondary,
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => KitchenScreensScreen(
+              employeeAccess: access,
+              businessId: widget.business.id,
+            ),
+          )),
+        ),
+        const SizedBox(height: 12),
+        _buildModernSettingsCard(
+          icon: Icons.point_of_sale_rounded,
+          title: loc.posSettings,
+          subtitle: loc.configurePointOfSaleIntegration,
+          color: theme.colorScheme.secondary,
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => PosSettingsPage(
+                    business: widget.business, employeeAccess: access),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 12),
+      ],
+      if (access == null ||
+          (!access.storeOnly &&
+              (access.capabilities['readHours'] ??
+                      access.capabilities['editHours']) ==
+                  true))
+        _buildModernSettingsCard(
+          icon: Icons.access_time_rounded,
+          title: AppLocalizations.of(context)!.workingHoursSettings,
+          subtitle: loc.setUpOpeningAndClosingHoursForYourBusiness,
+          color: theme.colorScheme.secondary,
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => WorkingHoursSettingsScreen(
+                    business: widget.business, employeeAccess: access),
+              ),
+            );
+          },
+        ),
+      if (access != null &&
+          !access.storeOnly &&
+          AppConfig.isProduction &&
+          access.capabilities['readSettlements'] == true)
+        _buildModernSettingsCard(
+          icon: Icons.account_balance_wallet_outlined,
+          title: 'المستحقات والتسويات',
+          subtitle: 'عرض مستحقات هذا الفرع',
+          color: theme.colorScheme.secondary,
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => MerchantPayoutsScreen(
+              businessId: access.businessId,
+              service: BranchSettlementService(access),
+            ),
+          )),
+        ),
+      if (access != null)
+        _buildModernSettingsCard(
+          icon: Icons.lock_outline,
+          title: 'قفل مهامي',
+          subtitle: 'فتح المهام مجددًا بالرمز الشخصي',
+          color: theme.colorScheme.secondary,
+          onTap: access.lock,
+        ),
+      if (access == null) ...[
+        const SizedBox(height: 12),
+        _buildModernSettingsCard(
+          icon: Icons.info_outline_rounded,
+          title: loc.aboutApp,
+          subtitle: loc.appInformationAndVersion,
+          color: WhizzColors.info,
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => const AboutAppScreen(),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 20),
+        if (AppConfig.isStaging ||
+            (AppConfig.isProduction &&
+                AppConfig.accountDeletionProductionUrl.isNotEmpty)) ...[
+          _buildModernSettingsCard(
+            icon: Icons.store_mall_directory_outlined,
+            title: 'إغلاق الفرع',
+            subtitle: 'مراجعة حالة الإغلاق للفرع المحدد',
+            color: theme.colorScheme.secondary,
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => DeleteAccountScreen(
+                  scope: 'BUSINESS', businessId: widget.business.id),
+            )),
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (AppConfig.ownershipTransferEnabled ||
+            AppConfig.ownershipPreviewEnabled(widget.business.id)) ...[
+          _buildModernSettingsCard(
+            icon: Icons.swap_horiz_rounded,
+            title: 'نقل ملكية النشاط',
+            subtitle: 'إدارة طلب نقل المؤسسة وفروعها',
+            color: theme.colorScheme.secondary,
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => OwnershipTransferScreen(
+                businessId: widget.business.id,
+                businessName: widget.business.name,
+              ),
+            )),
+          ),
+          const SizedBox(height: 12),
+        ],
+        _buildModernSettingsCard(
+          icon: Icons.privacy_tip_outlined,
+          title: loc.privacyPolicy,
+          subtitle: 'support@wiz-go.com',
+          color: theme.colorScheme.secondary,
+          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => const ReleasePrivacyScreen(),
+          )),
+        ),
+        const SizedBox(height: 20),
+        if (widget.managementDesign)
+          ListTile(
+            key: const ValueKey(Icons.logout_rounded),
+            leading: const Icon(Icons.logout_rounded),
+            title: Text(loc.logout),
+            textColor: theme.colorScheme.error,
+            iconColor: theme.colorScheme.error,
+            onTap: _signOut,
+          )
+        else
+          Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primary,
+              borderRadius: BorderRadius.circular(16),
+              boxShadow: [
+                BoxShadow(
+                  color: theme.colorScheme.primary.withValues(alpha: 0.15),
+                  blurRadius: 8,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: _signOut,
+                borderRadius: BorderRadius.circular(16),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.logout_rounded,
+                        color: WhizzColors.secondary,
+                        size: 22,
+                      ),
+                      const SizedBox(width: 12),
+                      Text(
+                        loc.logout,
+                        style: TextStyle(
+                          color: WhizzColors.secondary,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    ];
     return Scaffold(
       backgroundColor: widget.managementDesign
           ? MerchantManagementTheme.background
           : Colors.white,
       body: SafeArea(
-        child: ListView(
-          padding: EdgeInsets.all(widget.managementDesign
-              ? MerchantManagementTheme.of(context).gutter
-              : AppSpacing.lg),
-          children: [
-            Text(
-              arabic ? 'إدارة الفرع' : 'Branch management',
-              style: (widget.managementDesign
-                      ? theme.textTheme.headlineSmall
-                      : theme.textTheme.titleMedium)
-                  ?.copyWith(
-                color: WhizzColors.secondary,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            if (access == null) ...[
-              _buildModernSettingsCard(
-                icon: Icons.storefront_outlined,
-                title: arabic ? 'بيانات الفرع' : 'Branch details',
-                subtitle: arabic
-                    ? 'الصورة والاسم والعنوان وطلبات التعديل'
-                    : 'Photo, name, address and change requests',
-                color: theme.colorScheme.secondary,
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) =>
-                      AccountSettingsPage(business: widget.business),
-                )),
-              ),
-              const SizedBox(height: 12),
-              _buildModernSettingsCard(
-                icon: Icons.bar_chart_rounded,
-                title: arabic ? 'إحصاءات الفرع' : 'Branch analytics',
-                subtitle: arabic
-                    ? 'الطلبات والزبائن والفواتير والمفضلة والمنتجات'
-                    : 'Orders, customers, invoices, favorites and products',
-                color: theme.colorScheme.secondary,
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => AnalyticsPage(
-                    businessId: widget.business.id,
-                    businessName: widget.business.name,
-                  ),
-                )),
-              ),
-              const SizedBox(height: AppSpacing.lg),
-              _buildModernSettingsCard(
-                  icon: Icons.person_outline,
-                  title: 'بياناتي الشخصية',
-                  subtitle: 'اسمي وبريد التواصل وهاتف الدخول',
-                  color: theme.colorScheme.secondary,
-                  onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                          builder: (_) => const PersonProfileScreen()))),
-              const SizedBox(height: 12),
-              _buildModernSettingsCard(
-                  icon: Icons.groups_outlined,
-                  title: 'الموظفون والصلاحيات',
-                  subtitle: 'الدعوات وأدوار موظفي هذا الفرع',
-                  color: theme.colorScheme.secondary,
-                  onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                          builder: (_) => BranchStaffScreen(
-                              businessId: widget.business.id)))),
-              const SizedBox(height: 12),
-              _buildModernSettingsCard(
-                icon: Icons.language_rounded,
-                title: loc.languageSettings,
-                subtitle: loc.changeAppLanguagePreference,
-                color: theme.colorScheme.secondary,
-                onTap: () {
-                  LanguageSettingsBottomDrawer.show(context);
-                },
-              ),
-              const SizedBox(height: 12),
-            ],
-            if (access == null || access.canAccessManagerSettings) ...[
-              _buildModernSettingsCard(
-                icon: Icons.connected_tv,
-                title: 'شاشات المطبخ',
-                subtitle: 'ربط شاشة المطبخ بهذا الفرع وإدارة الشاشات المرتبطة',
-                color: theme.colorScheme.secondary,
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => KitchenScreensScreen(
-                    employeeAccess: access,
-                    businessId: widget.business.id,
-                  ),
-                )),
-              ),
-              const SizedBox(height: 12),
-              _buildModernSettingsCard(
-                icon: Icons.point_of_sale_rounded,
-                title: loc.posSettings,
-                subtitle: loc.configurePointOfSaleIntegration,
-                color: theme.colorScheme.secondary,
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => PosSettingsPage(
-                          business: widget.business, employeeAccess: access),
-                    ),
-                  );
-                },
-              ),
-              const SizedBox(height: 12),
-            ],
-            if (access == null ||
-                (!access.storeOnly &&
-                    (access.capabilities['readHours'] ??
-                            access.capabilities['editHours']) ==
-                        true))
-              _buildModernSettingsCard(
-                icon: Icons.access_time_rounded,
-                title: AppLocalizations.of(context)!.workingHoursSettings,
-                subtitle: loc.setUpOpeningAndClosingHoursForYourBusiness,
-                color: theme.colorScheme.secondary,
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => WorkingHoursSettingsScreen(
-                          business: widget.business, employeeAccess: access),
-                    ),
-                  );
-                },
-              ),
-            if (access != null &&
-                !access.storeOnly &&
-                AppConfig.isProduction &&
-                access.capabilities['readSettlements'] == true)
-              _buildModernSettingsCard(
-                icon: Icons.account_balance_wallet_outlined,
-                title: 'المستحقات والتسويات',
-                subtitle: 'عرض مستحقات هذا الفرع',
-                color: theme.colorScheme.secondary,
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => MerchantPayoutsScreen(
-                    businessId: access.businessId,
-                    service: BranchSettlementService(access),
-                  ),
-                )),
-              ),
-            if (access != null)
-              _buildModernSettingsCard(
-                icon: Icons.lock_outline,
-                title: 'قفل مهامي',
-                subtitle: 'فتح المهام مجددًا بالرمز الشخصي',
-                color: theme.colorScheme.secondary,
-                onTap: access.lock,
-              ),
-            if (access == null) ...[
-              const SizedBox(height: 12),
-              _buildModernSettingsCard(
-                icon: Icons.info_outline_rounded,
-                title: loc.aboutApp,
-                subtitle: loc.appInformationAndVersion,
-                color: WhizzColors.info,
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const AboutAppScreen(),
-                    ),
-                  );
-                },
-              ),
-              const SizedBox(height: 20),
-
-              if (AppConfig.isStaging ||
-                  (AppConfig.isProduction &&
-                      AppConfig.accountDeletionProductionUrl.isNotEmpty)) ...[
-                _buildModernSettingsCard(
-                  icon: Icons.store_mall_directory_outlined,
-                  title: 'إغلاق الفرع',
-                  subtitle: 'مراجعة حالة الإغلاق للفرع المحدد',
-                  color: theme.colorScheme.secondary,
-                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => DeleteAccountScreen(
-                        scope: 'BUSINESS', businessId: widget.business.id),
-                  )),
-                ),
-                const SizedBox(height: 12),
-              ],
-
-              if (AppConfig.ownershipTransferEnabled ||
-                  AppConfig.ownershipPreviewEnabled(widget.business.id)) ...[
-                _buildModernSettingsCard(
-                  icon: Icons.swap_horiz_rounded,
-                  title: 'نقل ملكية النشاط',
-                  subtitle: 'إدارة طلب نقل المؤسسة وفروعها',
-                  color: theme.colorScheme.secondary,
-                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => OwnershipTransferScreen(
-                      businessId: widget.business.id,
-                      businessName: widget.business.name,
-                    ),
-                  )),
-                ),
-                const SizedBox(height: 12),
-              ],
-
-              _buildModernSettingsCard(
-                icon: Icons.privacy_tip_outlined,
-                title: loc.privacyPolicy,
-                subtitle: 'support@wiz-go.com',
-                color: theme.colorScheme.secondary,
-                onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                  builder: (_) => const ReleasePrivacyScreen(),
-                )),
-              ),
-              const SizedBox(height: 20),
-
-              // Material 3 Logout Button
-              Container(
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.primary,
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: [
-                    BoxShadow(
-                      color: theme.colorScheme.primary.withValues(alpha: 0.15),
-                      blurRadius: 8,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    onTap: _signOut,
-                    borderRadius: BorderRadius.circular(16),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.logout_rounded,
-                            color: WhizzColors.secondary,
-                            size: 22,
-                          ),
-                          const SizedBox(width: 12),
-                          Text(
-                            loc.logout,
-                            style: TextStyle(
-                              color: WhizzColors.secondary,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
+        child: widget.managementDesign
+            ? _managementSettings(context, entries, arabic)
+            : ListView(
+                padding: EdgeInsets.all(widget.managementDesign
+                    ? MerchantManagementTheme.of(context).gutter
+                    : AppSpacing.lg),
+                children: [
+                  Text(
+                    arabic ? 'إدارة الفرع' : 'Branch management',
+                    style: (widget.managementDesign
+                            ? theme.textTheme.headlineSmall
+                            : theme.textTheme.titleMedium)
+                        ?.copyWith(
+                      color: WhizzColors.secondary,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                ),
+                  const SizedBox(height: AppSpacing.sm),
+                  ...entries,
+                ],
               ),
-            ],
-          ],
-        ),
       ),
     );
+  }
+
+  Widget _managementSettings(
+      BuildContext context, List<Widget> entries, bool arabic) {
+    final theme = Theme.of(context);
+    final gutter = MerchantManagementTheme.of(context).gutter;
+    final tiles = {
+      for (final entry in entries.whereType<ListTile>()) entry.key: entry
+    };
+    final groups = [
+      (
+        arabic ? 'الفرع' : 'Branch',
+        [
+          Icons.storefront_outlined,
+          Icons.bar_chart_rounded,
+          Icons.access_time_rounded,
+          Icons.point_of_sale_rounded,
+        ]
+      ),
+      (
+        arabic ? 'فريق العمل والأجهزة' : 'Team and devices',
+        [
+          Icons.groups_outlined,
+          Icons.connected_tv,
+        ]
+      ),
+      (
+        arabic ? 'الحساب والتطبيق' : 'Account and app',
+        [
+          Icons.person_outline,
+          Icons.language_rounded,
+          Icons.info_outline_rounded,
+          Icons.privacy_tip_outlined,
+        ]
+      ),
+      (
+        arabic ? 'إجراءات الفرع' : 'Branch actions',
+        [
+          Icons.store_mall_directory_outlined,
+          Icons.swap_horiz_rounded,
+          Icons.logout_rounded,
+        ]
+      ),
+    ];
+    return LayoutBuilder(builder: (context, bounds) {
+      final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+      final available = bounds.maxWidth - 2 * gutter;
+      final columnWidth =
+          bounds.maxWidth >= MerchantManagementTheme.twoColumnWidth &&
+                  available >= 620 * scale
+              ? (available - 16) / 2
+              : available;
+      return ListView(
+        padding: EdgeInsets.all(gutter),
+        children: [
+          Text(arabic ? 'إدارة الفرع' : 'Branch management',
+              style: theme.textTheme.headlineSmall),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 16,
+            runSpacing: 16,
+            children: [
+              for (final (title, icons) in groups)
+                SizedBox(
+                  width: columnWidth,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(title, style: theme.textTheme.titleMedium),
+                      const SizedBox(height: 6),
+                      Card(
+                        clipBehavior: Clip.antiAlias,
+                        child: Column(
+                          children: [
+                            for (final (index, tile) in icons
+                                .map((icon) => tiles[ValueKey(icon)])
+                                .whereType<ListTile>()
+                                .indexed) ...[
+                              if (index > 0) const Divider(height: 1),
+                              tile,
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ],
+      );
+    });
   }
 }

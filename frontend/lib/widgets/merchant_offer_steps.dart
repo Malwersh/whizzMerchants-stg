@@ -24,6 +24,7 @@ class MerchantOfferSteps extends StatelessWidget {
             style: Theme.of(context).textTheme.labelMedium),
         const SizedBox(height: 8),
         Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             for (var index = 0; index < titles.length; index++)
               Expanded(
@@ -38,29 +39,47 @@ class MerchantOfferSteps extends StatelessWidget {
                       onTap:
                           index < current ? () => onPreviousStep(index) : null,
                       borderRadius: BorderRadius.circular(12),
-                      child: SizedBox(
-                        height: 46,
-                        child: Center(
-                          child: Container(
-                            width: 29,
-                            height: 29,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: index == current
-                                  ? yellow
-                                  : index < current
-                                      ? navy
-                                      : light,
-                              shape: BoxShape.circle,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Column(
+                          children: [
+                            Container(
+                              width: 29,
+                              height: 29,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: index == current
+                                    ? yellow
+                                    : index < current
+                                        ? navy
+                                        : light,
+                                shape: BoxShape.circle,
+                              ),
+                              child: index < current
+                                  ? const Icon(Icons.check_rounded,
+                                      size: 15, color: Colors.white)
+                                  : Text('${index + 1}',
+                                      style: const TextStyle(
+                                          color: navy,
+                                          fontWeight: FontWeight.w700)),
                             ),
-                            child: index < current
-                                ? const Icon(Icons.check_rounded,
-                                    size: 15, color: Colors.white)
-                                : Text('${index + 1}',
-                                    style: const TextStyle(
-                                        color: navy,
-                                        fontWeight: FontWeight.w700)),
-                          ),
+                            const SizedBox(height: 5),
+                            ExcludeSemantics(
+                              child: Text(
+                                titles[index],
+                                textAlign: TextAlign.center,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .labelSmall
+                                    ?.copyWith(
+                                      color: navy,
+                                      fontWeight: index == current
+                                          ? FontWeight.w700
+                                          : FontWeight.w400,
+                                    ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -70,7 +89,11 @@ class MerchantOfferSteps extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 6),
-        Text(titles[current], style: Theme.of(context).textTheme.titleLarge),
+        Text(
+          titles[current],
+          key: const ValueKey('offer-current-step-title'),
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
         const SizedBox(height: 16),
       ],
     );

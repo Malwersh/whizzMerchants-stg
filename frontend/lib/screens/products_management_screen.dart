@@ -41,6 +41,7 @@ class _ProductsManagementScreenState
     extends ConsumerState<ProductsManagementScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  String _availability = 'all';
   bool _menuBusy = false;
   bool _publicationPending = false;
   Map<String, dynamic>? _activeMenu;
@@ -122,7 +123,8 @@ class _ProductsManagementScreenState
           ],
         ),
       ),
-      bottomNavigationBar: access == null || access!.canCreateProduct
+      bottomNavigationBar: !widget.managementDesign &&
+              (access == null || access!.canCreateProduct)
           ? _buildAddProductBar()
           : null,
     );
@@ -396,28 +398,60 @@ class _ProductsManagementScreenState
         icon: const Icon(Icons.tune_rounded),
         label: const Text('إدارة القائمة'),
       );
+      final ar = Localizations.localeOf(context).languageCode == 'ar';
+      final filter = PopupMenuButton<String>(
+        tooltip: ar ? 'فلترة حالة المنتجات' : 'Filter product availability',
+        icon: Icon(_availability == 'all'
+            ? Icons.filter_alt_outlined
+            : Icons.filter_alt),
+        initialValue: _availability,
+        onSelected: (value) => setState(() => _availability = value),
+        itemBuilder: (_) => [
+          PopupMenuItem(
+              value: 'all', child: Text(ar ? 'كل المنتجات' : 'All products')),
+          PopupMenuItem(value: 'available', child: Text(loc.available)),
+          PopupMenuItem(value: 'unavailable', child: Text(loc.unavailable)),
+        ],
+      );
       return Padding(
         padding: EdgeInsets.fromLTRB(gutter, 16, gutter, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              Localizations.localeOf(context).languageCode == 'ar'
-                  ? 'المنتجات'
-                  : loc.products,
-              style: theme.textTheme.headlineSmall,
-            ),
+            SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  runSpacing: 8,
+                  spacing: 12,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      Localizations.localeOf(context).languageCode == 'ar'
+                          ? 'المنتجات'
+                          : loc.products,
+                      style: theme.textTheme.headlineSmall,
+                    ),
+                    if (access == null || access!.canCreateProduct)
+                      _addProductButton(),
+                  ],
+                )),
             const SizedBox(height: 12),
             LayoutBuilder(builder: (context, limits) {
               final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
               return limits.maxWidth < 350 * scale
                   ? Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [search, const SizedBox(height: 8), tools])
+                      children: [
+                          Row(children: [Expanded(child: search), filter]),
+                          const SizedBox(height: 8),
+                          tools,
+                        ])
                   : Row(children: [
                       Expanded(child: search),
                       const SizedBox(width: 12),
-                      tools
+                      tools,
+                      filter,
                     ]);
             }),
           ],
@@ -483,6 +517,10 @@ class _ProductsManagementScreenState
 
   Widget _filteredProductContent(List<Product> products) {
     final filtered = products
+        .where((product) =>
+            !widget.managementDesign ||
+            _availability == 'all' ||
+            product.isAvailable == (_availability == 'available'))
         .where((product) =>
             product.name.toLowerCase().contains(_searchQuery) ||
             product.description.toLowerCase().contains(_searchQuery))
@@ -635,7 +673,7 @@ class _ProductsManagementScreenState
   }
 
   Widget _buildEmptyState() {
-    final searching = _searchQuery.isNotEmpty;
+    final searching = _searchQuery.isNotEmpty || _availability != 'all';
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
@@ -655,9 +693,12 @@ class _ProductsManagementScreenState
             TextButton(
                 onPressed: () {
                   _searchController.clear();
-                  setState(() => _searchQuery = '');
+                  setState(() {
+                    _searchQuery = '';
+                    _availability = 'all';
+                  });
                 },
-                child: const Text('مسح البحث')),
+                child: const Text('مسح الفلاتر')),
         ]),
       ),
     );
@@ -667,6 +708,9 @@ class _ProductsManagementScreenState
     return RefreshIndicator(
       onRefresh: ref.read(productProviderRiverpod.notifier).loadProducts,
       child: MerchantOrderBoard(
+        managementGutter: widget.managementDesign
+            ? MerchantManagementTheme.of(context).gutter
+            : null,
         itemCount: products.length,
         itemBuilder: (_, index) => _buildModernProductCard(products[index]),
       ),
@@ -675,6 +719,7 @@ class _ProductsManagementScreenState
 
   Widget _buildModernProductCard(Product product) => BranchProductCard(
         product: product,
+        managementDesign: widget.managementDesign,
         onEdit: canOpenEditor ? () => _openProductEditor(product) : null,
         actions:
             access == null || access!.canEditProduct || access!.canDeleteProduct
@@ -753,26 +798,30 @@ class _ProductsManagementScreenState
             heightFactor: 1,
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 360),
-              child: FilledButton.icon(
-                style: widget.managementDesign
-                    ? null
-                    : FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(50),
-                        backgroundColor: WhizzColors.primary,
-                        foregroundColor: WhizzColors.secondary,
-                        textStyle: TypographySystem.titleSmall
-                            .copyWith(fontWeight: FontWeight.w700),
-                      ),
-                onPressed: () => _openProductEditor(),
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('إضافة منتج'),
-              ),
+              child: _addProductButton(),
             ),
           ),
         ),
       ),
     );
   }
+
+  Widget _addProductButton() => FilledButton.icon(
+        style: widget.managementDesign
+            ? null
+            : FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(50),
+                backgroundColor: WhizzColors.primary,
+                foregroundColor: WhizzColors.secondary,
+                textStyle: TypographySystem.titleSmall
+                    .copyWith(fontWeight: FontWeight.w700),
+              ),
+        onPressed: () => _openProductEditor(),
+        icon: const Icon(Icons.add_rounded),
+        label: Text(Localizations.localeOf(context).languageCode == 'ar'
+            ? 'إضافة منتج'
+            : 'Add product'),
+      );
 
   Future<void> _openProductEditor([Product? product]) async {
     final employee = access;
@@ -864,18 +913,24 @@ class BranchProductCard extends StatelessWidget {
   final Product product;
   final VoidCallback? onEdit;
   final Widget? actions;
+  final bool managementDesign;
 
   const BranchProductCard({
     super.key,
     required this.product,
     this.onEdit,
     this.actions,
+    this.managementDesign = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final loc = AppLocalizations.of(context)!;
     final imageUrl = product.images.firstOrNull ?? product.imageUrl;
+    final imageSize = managementDesign
+        ? MerchantManagementTheme.of(context).productImageSize
+        : 78.0;
     final statusColor =
         product.isAvailable ? const Color(0xFF17614C) : WhizzColors.error;
     final statusBackground =
@@ -895,7 +950,7 @@ class BranchProductCard extends StatelessWidget {
       elevation: 0,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(managementDesign ? 12 : 18),
         side: const BorderSide(color: Color(0xFFE1E7EF)),
       ),
       child: InkWell(
@@ -906,10 +961,10 @@ class BranchProductCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               ClipRRect(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(managementDesign ? 8 : 12),
                 child: SizedBox(
-                  width: 78,
-                  height: 78,
+                  width: imageSize,
+                  height: imageSize,
                   child: imageUrl == null || imageUrl.isEmpty
                       ? imagePlaceholder
                       : Image.network(
@@ -928,7 +983,10 @@ class BranchProductCard extends StatelessWidget {
                       product.name,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: TypographySystem.titleMedium.copyWith(
+                      style: (managementDesign
+                              ? theme.textTheme.titleMedium!
+                              : TypographySystem.titleMedium)
+                          .copyWith(
                         color: WhizzColors.secondary,
                         fontWeight: FontWeight.w700,
                       ),
@@ -939,7 +997,10 @@ class BranchProductCard extends StatelessWidget {
                         product.description,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: TypographySystem.bodySmall.copyWith(
+                        style: (managementDesign
+                                ? theme.textTheme.bodySmall!
+                                : TypographySystem.bodySmall)
+                            .copyWith(
                           color: WhizzColors.textSecondary,
                         ),
                       ),
@@ -952,7 +1013,10 @@ class BranchProductCard extends StatelessWidget {
                       children: [
                         Text(
                           formatProductAmount(product.price),
-                          style: TypographySystem.titleSmall.copyWith(
+                          style: (managementDesign
+                                  ? theme.textTheme.labelLarge!
+                                  : TypographySystem.titleSmall)
+                              .copyWith(
                             color: WhizzColors.secondary,
                             fontWeight: FontWeight.w700,
                           ),
@@ -968,7 +1032,10 @@ class BranchProductCard extends StatelessWidget {
                             product.isAvailable
                                 ? loc.available
                                 : loc.unavailable,
-                            style: TypographySystem.bodySmall.copyWith(
+                            style: (managementDesign
+                                    ? theme.textTheme.bodySmall!
+                                    : TypographySystem.bodySmall)
+                                .copyWith(
                               color: statusColor,
                               fontWeight: FontWeight.w600,
                             ),

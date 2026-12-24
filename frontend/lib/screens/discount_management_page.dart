@@ -1,5 +1,4 @@
 import '../services/branch_employee_access.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 import 'dart:convert';
 import '../models/item_discount_title.dart';
@@ -8,7 +7,7 @@ import 'dart:io';
 import '../widgets/merchant_discount_value_fields.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' show DateFormat, NumberFormat;
-import 'package:image_picker/image_picker.dart';
+import '../widgets/merchant_offer_cover.dart';
 import '../widgets/merchant_discount_usage_fields.dart';
 import '../l10n/app_localizations.dart';
 import '../models/business.dart';
@@ -477,7 +476,6 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
   }
 
   bool get _multiBranchCampaignsEnabled =>
-      !AppConfig.isProduction &&
       const bool.fromEnvironment('OFFERS_MULTI_BRANCH_CAMPAIGNS_ENABLED');
 
   Future<void> _loadDiscounts() async {
@@ -782,7 +780,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
     return false;
   }
 
-  Future<void> _updateDiscount(Discount discount) async {
+  Future<void> _updateDiscount(Discount discount, {bool clearCover = false}) async {
     final businessId = widget.business.id;
     final loc = AppLocalizations.of(context)!;
     try {
@@ -791,6 +789,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
       });
 
       final discountData = discount.toJson()..remove('status');
+      if (clearCover) discountData['imageUrl'] = null;
       final updatedDiscountData = await _apiService.updateDiscount(
           discount.id, discountData,
           businessId: businessId, baseRevision: discount.revision);
@@ -1201,6 +1200,13 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
       key: ValueKey(business.id),
       business: business,
       offers: _discounts,
+      loadOtherBranchOffers: access == null ? _loadOtherOwnerBranchOffers : null,
+      onOpenBranch: access == null
+          ? (branch) => _openOwnerOfferPage(DiscountManagementPage(
+                business: branch,
+                orders: const [],
+              ))
+          : null,
       loading: _isLoading,
       unavailable: _offersUnavailable || _employeeLoadError != null,
       onRefresh: access == null ? _loadDiscounts : _loadEmployeeDiscounts,
@@ -1222,12 +1228,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                   businessId: business.id,
                 ))
           : null,
-      onFunding: access == null
-          ? () => _openOwnerOfferPage(CommercialAgreementsScreen(
-                  forSharing: true,
-                  businessId: business.id,
-                  businessName: business.name))
-          : null,
+      onFunding: access == null ? _chooseOfferForFunding : null,
       showOwnerInsights: access == null,
       embeddedInManagement: widget.embeddedInManagement,
       onSupport: access == null ? _showOfferSupport : null,
@@ -1253,12 +1254,8 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
             }
           : null,
       buildDetails: (offer) => DiscountCard(
-        onReviewFunding: access == null && offer.gift == null && offer.mealBundle == null &&
-                (offer.unitDiscount == null || (offer.maxUsage ?? 0) > 0)
-            ? () => _openOwnerOfferPage(CommercialAgreementsScreen(
-                    merchantOfferId: offer.id,
-                    businessId: business.id,
-                    businessName: business.name))
+        onReviewFunding: access == null && _canOpenOfferFunding(offer)
+            ? () => _openOwnerOfferPage(_offerFundingPage(business, offer.id))
             : null,
         discount: offer,
         showHeader: false,
@@ -1288,6 +1285,95 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => content,
     ));
+  }
+
+  Future<Map<Business, List<Discount>>> _loadOtherOwnerBranchOffers() async {
+    final currentId = widget.business.id;
+    final rows = await _apiService.getUserBusinesses();
+    final branches = <String, Business>{};
+    for (final row in rows) {
+      final id = row['businessId'] ?? row['id'];
+      if (id is! String || id.isEmpty || id == currentId ||
+          row['status'] != 'approved') {
+        continue;
+      }
+      branches[id] = Business.fromJson(row);
+    }
+    final entries = await Future.wait(branches.values.map((branch) async {
+      final rows = await _apiService.getDiscounts(businessId: branch.id);
+      final offers = rows
+          .where((row) =>
+              !_multiBranchCampaignsEnabled || row['campaignGroupId'] == null)
+          .map((row) => Discount.fromJson({...row, 'businessId': branch.id}))
+          .toList();
+      return MapEntry(branch, offers);
+    }));
+    return Map.fromEntries(entries);
+  }
+
+  bool _canOpenOfferFunding(Discount offer) =>
+      offer.type != DiscountType.freeDelivery &&
+      offer.gift == null &&
+      offer.mealBundle == null &&
+      (offer.unitDiscount == null || (offer.maxUsage ?? 0) > 0);
+
+  Widget _offerFundingPage(Business business, [String? offerId]) =>
+      CommercialAgreementsScreen(
+        forSharing: true,
+        merchantOfferId: offerId,
+        businessId: business.id,
+        businessName: business.name,
+      );
+
+  Future<void> _chooseOfferForFunding() async {
+    if (access != null) return;
+    final business = widget.business;
+    final epoch = _branchEpoch;
+    final offers = _discounts.where(_canOpenOfferFunding).toList();
+    final page = await showModalBottomSheet<Widget>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (sheet) => SafeArea(
+        top: false,
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          children: [
+            Text('التمويل المشترك',
+                style: Theme.of(sheet).textTheme.titleLarge),
+            const SizedBox(height: 8),
+            Text(offers.isNotEmpty
+                ? 'اختر عرضًا للتحقق من أهليته وطلب مساهمة وزز.'
+                : _isLoading
+                    ? 'جارٍ تحميل العروض. أعد فتح التمويل بعد اكتمال التحميل.'
+                    : _offersUnavailable
+                        ? 'تعذّر تحميل العروض. حدّث القائمة ثم حاول مجددًا.'
+                        : 'لا توجد عروض في هذا الفرع متاحة لمراجعة تمويلها.'),
+            for (final offer in offers)
+              ListTile(
+                leading: const Icon(Icons.local_offer_outlined),
+                title: Text(offer.name),
+                trailing: const Icon(Icons.navigate_next),
+                onTap: () => Navigator.pop(
+                  sheet,
+                  _offerFundingPage(business, offer.id),
+                ),
+              ),
+            TextButton.icon(
+              onPressed: () =>
+                  Navigator.pop(sheet, _offerFundingPage(business)),
+              icon: const Icon(Icons.library_books_outlined),
+              label: const Text('عرض الاتفاقيات التجارية'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || page == null || access != null || epoch != _branchEpoch) {
+      return;
+    }
+    await _openOwnerOfferPage(page);
   }
 
   Future<void> _showOfferSupport() async {
@@ -1483,14 +1569,30 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
     final storage = SecureTokenStorage.branchDeviceStorage;
     final environment = AppConfig.isProduction ? 'production' : 'staging';
     String mediaKey(String id) => 'merchant_offer_draft_image_v1.$environment.$owner.$branch.$id';
-    final restoredImage = useLocal
-        ? (terms?['localImagePath'] as String?)
-        : await storage.read(key: mediaKey(draftId));
+    Map<String, dynamic>? storedCover;
+    String? legacyImage;
+    if (!useLocal) {
+      final stored = await storage.read(key: mediaKey(draftId));
+      if (stored != null) {
+        try {
+          final media = jsonDecode(stored);
+          if (media is Map && media['version'] == version && media['cover'] is Map) {
+            storedCover = Map<String, dynamic>.from(media['cover'] as Map);
+          }
+        } on FormatException {
+          legacyImage = stored;
+        }
+      }
+    }
     if (!await isCurrent()) return;
     _showDiscountDialog(
-      localDraft: terms == null
-          ? null
-          : {...terms, 'localImagePath': restoredImage},
+      localDraft: terms == null || useLocal
+          ? terms
+          : {
+              ...terms,
+              if (legacyImage != null) 'localImagePath': legacyImage,
+              if (storedCover != null) 'localOfferCover': storedCover,
+            },
       requestId: draftId,
       preset: preset,
       syncedDraft: true,
@@ -1500,8 +1602,10 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
           if (useLocal) await clearLocal();
           return null;
         }
-        final imagePath = values?['localImagePath'] as String?;
-        final serverTerms = values == null ? null : ({...values}..remove('localImagePath'));
+        final cover = values?['localOfferCover'];
+        final serverTerms = values == null ? null : ({
+          ...values,
+        }..remove('localImagePath')..remove('localOfferCover'));
         Future<Map<String, dynamic>> send() async {
           final response = await _apiService.ownerOfferDrafts(branch, change: {
             'id': draftId,
@@ -1552,10 +1656,11 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
         if (values != null) {
           version = (response['draft'] as Map)['version'] as int;
         }
-        if (imagePath == null) {
+        if (cover == null) {
           await storage.delete(key: mediaKey(draftId));
         } else {
-          await storage.write(key: mediaKey(draftId), value: imagePath);
+          await storage.write(key: mediaKey(draftId),
+              value: jsonEncode({'version': version, 'cover': cover}));
         }
         if (useLocal) {
           await clearLocal();
@@ -1803,26 +1908,10 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
     DateTime lastOfferDay() =>
         inBaghdad(endDate.subtract(const Duration(milliseconds: 1)));
 
-    // Optional discount image state
-    final imagePicker = ImagePicker();
-    final restoredPath = localDraft?['localImagePath'];
-    File? _pickedImage = restoredPath is String && File(restoredPath).existsSync()
-        ? File(restoredPath)
-        : null;
-    String? savedImagePath = _pickedImage?.path;
-    Future<void> preserveDraftImage() async {
-      final image = _pickedImage;
-      if (image == null || image.path == savedImagePath) return;
-      final support = await getApplicationSupportDirectory();
-      final directory = await Directory('${support.path}/offer-draft-images')
-          .create(recursive: true);
-      final extension = RegExp(r'\.[a-zA-Z0-9]{1,6}$').firstMatch(image.path)?.group(0) ?? '.jpg';
-      final saved = await image.copy('${directory.path}/${const Uuid().v4()}$extension');
-      _pickedImage = saved;
-      savedImagePath = saved.path;
-    }
-    String? _existingImageUrl = discount?.imageUrl;
-    bool _uploadingImage = false;
+    var cover = discount != null && discount.imageUrl == null
+        ? const MerchantOfferCoverChoice('none')
+        : MerchantOfferCoverChoice.restore(
+            localDraft?['localOfferCover'], localDraft?['localImagePath'], discount?.imageUrl);
     void Function(void Function())? sheetSetState;
 
     var cappedUnit = false;
@@ -2074,6 +2163,78 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
       ...((localDraft?['excludedRegionIds'] as List?)?.whereType<String>() ?? discount?.excludedRegionIds ?? []),
     };
     final regionPicker = MerchantOfferRegionPicker();
+    final publishedProducts = <({String id, String category, MerchantOfferMenuPhoto photo})>[];
+    Future<void>? loadingPublishedProducts;
+    var menuLoadFailed = false;
+
+    Future<void> loadCoverMenu() => loadingPublishedProducts ??= () async {
+      try {
+        final rows = await ProductService.getPublishedOfferProducts(businessId);
+        if (!mounted || branchEpoch != _branchEpoch) return;
+        for (final row in rows) {
+          final url = merchantOfferImageUrl(row['imageUrl'] as String?);
+          final name = row['name'];
+          if (url == null || name is! String || name.trim().isEmpty) continue;
+          publishedProducts.add((
+            id: row['productId'] as String,
+            category: row['categoryId'] as String? ?? '',
+            photo: (label: name, url: url),
+          ));
+        }
+      } catch (_) {
+        menuLoadFailed = true;
+      }
+    }();
+
+    MerchantOfferMenuPhoto? automaticPhoto() {
+      final product = publishedProducts.where((product) =>
+          giftDraft ? product.id == giftProductId :
+          bundleDraft || buyGetDraft || applicability == DiscountApplicability.specificItems
+              ? selectedItemIds.contains(product.id)
+              : applicability == DiscountApplicability.specificCategories &&
+                  selectedCategoryIds.contains(product.category)).firstOrNull;
+      if (product != null) return product.photo;
+      final businessPhoto = merchantOfferImageUrl(widget.business.businessPhotoUrl);
+      return businessPhoto == null ? null : (label: 'غلاف النشاط', url: businessPhoto);
+    }
+
+    Widget photoEditor(void Function(void Function()) setState, {required bool enabled}) =>
+        FutureBuilder<void>(
+          future: loadCoverMenu(),
+          builder: (context, snapshot) => MerchantOfferCover(
+            choice: cover,
+            automaticPhoto: automaticPhoto(),
+            menu: [for (final product in publishedProducts) product.photo],
+            menuLoading: snapshot.connectionState != ConnectionState.done,
+            menuLoadFailed: menuLoadFailed,
+            onReloadMenu: () => setState(() {
+              loadingPublishedProducts = null;
+              menuLoadFailed = false;
+            }),
+            enabled: enabled && branchEpoch == _branchEpoch,
+            onChanged: (value) {
+              if (mounted && branchEpoch == _branchEpoch) setState(() => cover = value);
+            },
+          ),
+        );
+
+    Future<String?> coverForPublication() async {
+      if (employeeEditor) return discount?.imageUrl;
+      final path = cover.path;
+      if (path == null) {
+        if (cover.source != 'automatic') return cover.url;
+        await loadCoverMenu();
+        return mounted && branchEpoch == _branchEpoch ? automaticPhoto()?.url : null;
+      }
+      final result = await ImageUploadService.uploadDiscountImage(
+          File(path), businessId: businessId);
+      final url = result['imageUrl'] as String?;
+      if (result['success'] != true || url == null || url.isEmpty) {
+        throw const FileSystemException('تعذر رفع صورة العرض.');
+      }
+      return url;
+    }
+
     Map<String, dynamic> draftValues() => {
           'requestId': createRequestId,
           if (cappedUnit) 'cappedUnitLimit': cappedUnitLimit.text,
@@ -2087,7 +2248,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
           if (selectedAudience() case final audience?) 'merchantAudience': audience,
           if (initialFirstOrder != null || firstOrderAtOrganization)
             'firstOrderAtOrganization': firstOrderAtOrganization,
-          if (_pickedImage != null) 'localImagePath': _pickedImage!.path,
+          if (!employeeEditor) 'localOfferCover': cover.toJson(),
           'title': titleController.text, 'value': bundleDraft ? '' : valueController.text,
           'minimum': minOrderController.text, 'usageLimit': totalUsesController.text,
           'customerLimit': customerUsesController.text, 'cap': discountCapController.text,
@@ -2140,7 +2301,10 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
               Row(children: [
                 Expanded(
                   child: Text(specialTitle,
-                      style: Theme.of(context).textTheme.headlineSmall),
+                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                        color: WhizzColors.textPrimary,
+                        fontWeight: FontWeight.w700,
+                      )),
                 ),
                 if (!savingDraft) const CloseButton(),
               ]),
@@ -2160,6 +2324,10 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                 decoration: const InputDecoration(labelText: 'اسم العرض'),
               ),
               const SizedBox(height: 12),
+              if (!employeeEditor) ...[
+                photoEditor(setState, enabled: !savingDraft && !created),
+                const SizedBox(height: 16),
+              ],
               if (bundleDraft) ...[
                 TextField(
                   controller: valueController,
@@ -2228,6 +2396,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                 ),
                 if (giftProducts.isEmpty)
                   const Text('لا توجد أصناف متاحة في هذا الفرع لاختيار هدية.'),
+                const SizedBox(height: 12),
                 TextField(
                   controller: minOrderController,
                   keyboardType: TextInputType.number,
@@ -2242,6 +2411,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                     ? 'اختر صنفًا واحدًا'
                     : 'الأصناف المختارة: ${selectedItemIds.length}'),
               ),
+              const SizedBox(height: 12),
               TextFormField(
                 initialValue: buyGetGroups,
                 keyboardType: TextInputType.number,
@@ -2303,8 +2473,11 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                           }
                           setState(() => savingDraft = true);
                           try {
+                            final imageUrl = await coverForPublication();
+                            if (!context.mounted || branchEpoch != _branchEpoch) return;
                             await _apiService.updateDiscount(discount!.id, {
                               'title': title,
+                              if (!employeeEditor) 'imageUrl': imageUrl,
                               'buyGet': buyGetTerms(),
                             }, businessId: businessId, baseRevision: discount.revision);
                             created = true;
@@ -2324,17 +2497,24 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                   child: const Text('حفظ شروط العرض'),
                 ),
               if (!isEditing && publishingEnabled) ...[
+                const SizedBox(height: 12),
                 TextFormField(
                   initialValue: privateCodeInput,
-                  decoration: const InputDecoration(labelText: 'كود العرض الخاص'),
+                  decoration: InputDecoration(
+                    labelText: 'كود العرض الخاص',
+                    errorText: privateCodeError(),
+                    errorMaxLines: 3,
+                  ),
                   onChanged: (value) => setState(() => privateCodeInput = value),
                 ),
+                const SizedBox(height: 12),
                 TextField(
                   controller: budgetController,
                   keyboardType: TextInputType.number,
                   decoration: const InputDecoration(labelText: 'ميزانية المطعم بالدينار'),
                   onChanged: (_) => setState(() {}),
                 ),
+                const SizedBox(height: 12),
                 FilledButton(
                   onPressed: savingDraft || created ||
                           !validSpecialDraft() || (buyGetDraft && buyGetGroupLimit()! > 333) ||
@@ -2350,7 +2530,10 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                           }
                           setState(() => savingDraft = true);
                           try {
+                            final imageUrl = await coverForPublication();
+                            if (!context.mounted || branchEpoch != _branchEpoch) return;
                             await _apiService.createDiscount({
+                              if (imageUrl != null) 'imageUrl': imageUrl,
                               'clientRequestId': createRequestId,
                               'title': title,
                               ...specialTerms(),
@@ -2367,6 +2550,15 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                             if (context.mounted && branchEpoch == _branchEpoch) {
                               submissionMessage.value = 'تم نشر العرض.';
                               await _loadDiscounts();
+                            }
+                          } on FileSystemException {
+                            if (context.mounted) {
+                              submissionMessage.value = 'تعذر رفع صورة العرض. أعد المحاولة.';
+                            }
+                          } on GiftStockUnavailable {
+                            if (context.mounted) {
+                              submissionMessage.value =
+                                  'لا يتوفر مخزون لصنف الهدية. اضبط كميته في المنتجات أو اختر صنفًا متوفرًا، ثم أعد النشر.';
                             }
                           } catch (_) {
                             if (context.mounted) {
@@ -2732,175 +2924,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                     SizedBox(height: AppSpacing.lg),
 
                                     if (!employeeEditor) ...[
-                                      // Section: Discount Image (optional)
-                                      Text(
-                                        AppLocalizations.of(context)!
-                                            .uploadImage,
-                                        style:
-                                            AppTypography.titleMedium.copyWith(
-                                          color: WhizzColors.textPrimary,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                      SizedBox(height: AppSpacing.sm),
-                                      Row(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          // Preview of picked file or existing URL
-                                          Container(
-                                            width: 72,
-                                            height: 72,
-                                            decoration: BoxDecoration(
-                                              color: WhizzColors.grey50,
-                                              borderRadius:
-                                                  BorderRadius.circular(
-                                                      AppDimensions
-                                                          .borderRadiusMD),
-                                              border: Border.all(
-                                                color: WhizzColors.grey200,
-                                                width: 1,
-                                              ),
-                                            ),
-                                            clipBehavior: Clip.antiAlias,
-                                            child: _pickedImage != null
-                                                ? Image.file(
-                                                    _pickedImage!,
-                                                    fit: BoxFit.cover,
-                                                    width: 72,
-                                                    height: 72,
-                                                  )
-                                                : (_existingImageUrl != null &&
-                                                        _existingImageUrl!
-                                                            .isNotEmpty)
-                                                    ? Image.network(
-                                                        _existingImageUrl!,
-                                                        fit: BoxFit.cover,
-                                                        width: 72,
-                                                        height: 72,
-                                                        errorBuilder: (context,
-                                                                error,
-                                                                stackTrace) =>
-                                                            Icon(
-                                                          Icons
-                                                              .broken_image_outlined,
-                                                          color: WhizzColors
-                                                              .grey400,
-                                                        ),
-                                                      )
-                                                    : Icon(
-                                                        Icons.image_outlined,
-                                                        color:
-                                                            WhizzColors.grey400,
-                                                        size: AppDimensions
-                                                            .iconSizeLG,
-                                                      ),
-                                          ),
-                                          SizedBox(width: AppSpacing.sm),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                OutlinedButton.icon(
-                                                  onPressed: _uploadingImage
-                                                      ? null
-                                                      : () async {
-                                                          try {
-                                                            final XFile?
-                                                                pickedFile =
-                                                                await imagePicker
-                                                                    .pickImage(
-                                                              source:
-                                                                  ImageSource
-                                                                      .gallery,
-                                                            );
-                                                            if (pickedFile !=
-                                                                null) {
-                                                              setState(() {
-                                                                _pickedImage =
-                                                                    File(pickedFile
-                                                                        .path);
-                                                                _existingImageUrl =
-                                                                    null;
-                                                              });
-                                                            }
-                                                          } catch (e) {
-                                                            AppLogger.error(
-                                                                '[DiscountManagement] Error picking image: $e');
-                                                            if (context
-                                                                .mounted) {
-                                                              showAdaptiveSnackBar(
-                                                                context:
-                                                                    context,
-                                                                message:
-                                                                    '${AppLocalizations.of(context)!.errorPickingImage}: $e',
-                                                                type:
-                                                                    AdaptiveSnackBarType
-                                                                        .error,
-                                                              );
-                                                            }
-                                                          }
-                                                        },
-                                                  icon: Icon(
-                                                    Icons
-                                                        .photo_library_outlined,
-                                                    size: AppDimensions
-                                                        .iconSizeSM,
-                                                  ),
-                                                  label: Text(
-                                                    (_pickedImage != null ||
-                                                            (_existingImageUrl !=
-                                                                    null &&
-                                                                _existingImageUrl!
-                                                                    .isNotEmpty))
-                                                        ? AppLocalizations.of(
-                                                                context)!
-                                                            .changeImage
-                                                        : AppLocalizations.of(
-                                                                context)!
-                                                            .uploadImage,
-                                                  ),
-                                                ),
-                                                if (_pickedImage != null ||
-                                                    (_existingImageUrl !=
-                                                            null &&
-                                                        _existingImageUrl!
-                                                            .isNotEmpty)) ...[
-                                                  SizedBox(
-                                                      height: AppSpacing.xs),
-                                                  TextButton.icon(
-                                                    onPressed: _uploadingImage
-                                                        ? null
-                                                        : () {
-                                                            setState(() {
-                                                              _pickedImage =
-                                                                  null;
-                                                              _existingImageUrl =
-                                                                  null;
-                                                            });
-                                                          },
-                                                    icon: Icon(
-                                                      Icons.close_rounded,
-                                                      size: AppDimensions
-                                                          .iconSizeSM,
-                                                      color: WhizzColors.error,
-                                                    ),
-                                                    label: Text(
-                                                      AppLocalizations.of(
-                                                              context)!
-                                                          .delete,
-                                                      style: TextStyle(
-                                                          color: WhizzColors
-                                                              .error),
-                                                    ),
-                                                  ),
-                                                ],
-                                              ],
-                                            ),
-                                          ),
-                                        ],
-                                      ),
+                                      photoEditor(sheetSetState!, enabled: !submitting && !savingDraft),
                                       SizedBox(height: AppSpacing.lg),
                                     ],
                                   ],
@@ -4181,11 +4205,10 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                 }
                                 savingDraft = true;
                                 try {
-                                  await preserveDraftImage();
                                   createRequestId = await saveLocalDraft(draftValues()) ?? createRequestId;
                                   if (context.mounted) {
                                     showAdaptiveSnackBar(context: context,
-                                        message: _pickedImage == null
+                                        message: cover.path == null
                                             ? syncedDraft
                                                 ? 'حُفظت المسودة في حسابك.'
                                                 : 'حُفظت المسودة على هذا الجهاز.'
@@ -4379,39 +4402,16 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                         return;
                                       }
 
-                                      // Upload the picked image first (if any) so
-                                      // the returned URL can be stored on the
-                                      // discount record as imageUrl.
-                                      String? imageUrl = _existingImageUrl;
-                                      if (_pickedImage != null) {
-                                        sheetSetState?.call(() {
-                                          _uploadingImage = true;
-                                        });
-                                        final uploadResult =
-                                            await ImageUploadService
-                                                .uploadDiscountImage(
-                                                    _pickedImage!,
-                                                    businessId: businessId);
-                                        sheetSetState?.call(() {
-                                          _uploadingImage = false;
-                                        });
-                                        if (uploadResult['success'] == true) {
-                                          imageUrl = uploadResult['imageUrl']
-                                              as String?;
-                                        } else {
-                                          submissionMessage.value =
-                                              'تعذر رفع الصورة: ${uploadResult['message'] ?? 'أعد المحاولة.'}';
-                                          if (context.mounted) {
-                                            showAdaptiveSnackBar(
-                                              context: context,
-                                              message:
-                                                  '${AppLocalizations.of(context)!.imageUploadFailed}: ${uploadResult['message']}',
-                                              type: AdaptiveSnackBarType.error,
-                                            );
-                                          }
-                                          return;
+                                      final String? imageUrl;
+                                      try {
+                                        imageUrl = await coverForPublication();
+                                      } on FileSystemException {
+                                        if (context.mounted) {
+                                          submissionMessage.value = 'تعذر رفع صورة العرض. بقيت المدخلات محفوظة في المحرّر. أعد المحاولة.';
                                         }
+                                        return;
                                       }
+                                      if (!context.mounted || branchEpoch != _branchEpoch) return;
 
                                       if (perItem &&
                                           (applicability !=
@@ -4586,7 +4586,8 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                       }
                                       if (isEditing) {
                                         Navigator.of(context).pop();
-                                        await _updateDiscount(newDiscount);
+                                        await _updateDiscount(newDiscount,
+                                            clearCover: !employeeEditor && cover.source == 'none');
                                       } else {
                                         created = await _createDiscount(newDiscount, createRequestId,
                                             privateCode: privateCode().isEmpty ? null : privateCode());
@@ -4605,16 +4606,14 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                             }
                                           }
                                         }
-                                        if (context.mounted) Navigator.of(context).pop();
+                                        if (created && context.mounted) Navigator.of(context).pop();
                                       }
                                     } catch (e) {
                                       submissionMessage.value =
                                           'تعذر تجهيز الخصم. تحقق من البيانات والصورة ثم أعد المحاولة.';
                                     } finally {
                                       submitting = false;
-                                      if (context.mounted)
-                                        sheetSetState?.call(
-                                            () => _uploadingImage = false);
+                                      if (context.mounted) sheetSetState?.call(() {});
                                     }
                                   },
                                   borderRadius: BorderRadius.circular(
@@ -4756,9 +4755,8 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
         return;
       }
       try {
-        await preserveDraftImage();
         await saveLocalDraft(draftValues());
-        if (_pickedImage != null && mounted && branchEpoch == _branchEpoch) {
+        if (cover.path != null && mounted && branchEpoch == _branchEpoch) {
           showAdaptiveSnackBar(context: context,
               message: 'حُفظت المسودة والصورة على هذا الجهاز.',
               type: AdaptiveSnackBarType.info);
@@ -4846,7 +4844,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
           children: [
             Text(title.isNotEmpty ? title : 'خصم $unit',
                 style: Theme.of(context).textTheme.titleLarge),
-            Text('$value${percentage ? '٪' : ' د.ع'} $unit'),
+            Text('${asciiProductDigits(value)}${percentage ? '٪' : ' د.ع'} $unit'),
             Text('النطاق · $scopeText'),
           ],
         ),
@@ -4874,8 +4872,8 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
           children: [
             Text(sharedFunding ? 'التمويل · بانتظار موافقة وزز' : 'التمويل · المطعم'),
             if (!sharedFunding && budget.isNotEmpty)
-              Text('ميزانية الفرع · $budget د.ع'),
-            Text('إجمالي الاستخدامات · ${usage.isEmpty ? 'بلا حد' : usage}'),
+              Text('ميزانية الفرع · ${asciiProductDigits(budget)} د.ع'),
+            Text('إجمالي الاستخدامات · ${usage.isEmpty ? 'بلا حد' : asciiProductDigits(usage)}'),
           ],
         ),
       ],
@@ -5482,6 +5480,7 @@ class DiscountCard extends StatelessWidget {
                   // Details grid
                   DiscountFundingNotice(
                       delivery: discount.type == DiscountType.freeDelivery,
+                      offerSpecific: true,
                       onReview: discount.type == DiscountType.freeDelivery
                           ? null : onReviewFunding),
                   Row(

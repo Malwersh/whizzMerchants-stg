@@ -92,6 +92,33 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
+  Future<bool> completePersonalSignIn() async {
+    final revision = ++_authRevision;
+    final personalRevision = AppAuthService.personalAuthRevision;
+    MerchantFinancialSessionState.instance.clear();
+
+    Map<String, dynamic>? user;
+    var restorePending = false;
+    try {
+      user = await _restoreUser();
+    } catch (_) {
+      restorePending = true;
+    }
+    if (!mounted ||
+        revision != _authRevision ||
+        personalRevision != AppAuthService.personalAuthRevision) {
+      return false;
+    }
+    state = AuthState(
+      status: user == null
+          ? AuthStatus.unauthenticated
+          : AuthStatus.authenticated,
+      currentUser: user,
+      restorePending: restorePending,
+    );
+    return user != null || restorePending;
+  }
+
   void setAuthenticated() {
     ++_authRevision;
     state = state.copyWith(

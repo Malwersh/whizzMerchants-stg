@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:intl/intl.dart' show NumberFormat;
 
 import '../l10n/app_localizations.dart';
@@ -121,6 +122,8 @@ class MerchantOffersStudio extends StatefulWidget {
     this.embeddedInManagement = false,
     this.onPreview,
     this.onCampaigns,
+    this.loadOtherBranchOffers,
+    this.onOpenBranch,
     this.onSupport,
     this.onUsePreset,
     this.onDeliveryOffers,
@@ -135,6 +138,8 @@ class MerchantOffersStudio extends StatefulWidget {
   final VoidCallback? onCreate;
   final VoidCallback? onFunding;
   final VoidCallback? onCampaigns;
+  final Future<Map<Business, List<Discount>>> Function()? loadOtherBranchOffers;
+  final ValueChanged<Business>? onOpenBranch;
   final VoidCallback? onSupport;
   final ValueChanged<MerchantOfferPreset>? onUsePreset;
   final VoidCallback? onDeliveryOffers;
@@ -161,6 +166,7 @@ enum _StudioSection {
 
 class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
   final _search = TextEditingController();
+  final _queueStorage = PageStorageBucket();
   OfferDisplayState? _filter;
   String? _selectedId;
   bool _showDetail = false;
@@ -168,11 +174,73 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
   int _detailTab = 0;
   _StudioSection? _section;
   String? _reportOffer;
+  String? _branchFilter;
+  bool _fundedOnly = false;
+  bool _loadingBranches = false;
+  bool _branchesUnavailable = false;
+  int _branchRequest = 0;
+  Map<Business, List<Discount>> _otherBranchOffers = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBranches();
+  }
+
+  Future<void> _loadBranches() async {
+    final load = widget.loadOtherBranchOffers;
+    if (load == null) return;
+    final request = ++_branchRequest;
+    setState(() {
+      _loadingBranches = true;
+      _branchesUnavailable = false;
+    });
+    try {
+      final branches = await load();
+      if (!mounted || request != _branchRequest) return;
+      setState(() {
+        _otherBranchOffers = branches;
+        if (_branchFilter != widget.business.id &&
+            !branches.keys.any((branch) => branch.id == _branchFilter)) {
+          _branchFilter = null;
+        }
+        _loadingBranches = false;
+      });
+    } catch (_) {
+      if (!mounted || request != _branchRequest) return;
+      setState(() {
+        _otherBranchOffers = {};
+        _branchFilter = null;
+        _loadingBranches = false;
+        _branchesUnavailable = true;
+      });
+    }
+  }
+
+  bool _hasSharedFunding(Discount offer) =>
+      offer.sharingLocked ||
+      offer.requiresSharedFunding ||
+      const {
+        'SHARING_LINKED',
+        'REQUEST_UNDER_REVIEW',
+        'TERMS_PROPOSED',
+        'TERMS_CHANGED',
+        'WAITING_FOR_FUNDING',
+      }.contains(offer.fundingState);
+
+  Business _offerBranch(Discount offer) =>
+      _otherBranchOffers.keys
+          .where((branch) => branch.id == offer.businessId)
+          .firstOrNull ??
+      widget.business;
 
   _StudioSection get _visibleSection {
     if (!widget.showOwnerInsights) return _StudioSection.offers;
     if (_section case final section?) return section;
-    return !widget.unavailable && !widget.loading && widget.offers.isEmpty
+    return widget.loadOtherBranchOffers == null &&
+            !widget.unavailable &&
+            !widget.loading &&
+            widget.offers.isEmpty
         ? _StudioSection.templates
         : _StudioSection.offers;
   }
@@ -188,15 +256,22 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
     final section = _visibleSection;
     final now = DateTime.now();
     final query = _search.text.trim().toLowerCase();
+    final scopedOffers = [
+      if (_branchFilter == null || _branchFilter == widget.business.id)
+        ...widget.offers,
+      for (final entry in _otherBranchOffers.entries)
+        if (_branchFilter == null || _branchFilter == entry.key.id)
+          ...entry.value,
+    ].where((offer) => !_fundedOnly || _hasSharedFunding(offer)).toList();
     final states = {
-      for (final offer in widget.offers)
+      for (final offer in scopedOffers)
         offer.id: OfferDisplayState.at(offer, now)
     };
     final counts = <OfferDisplayState, int>{};
     for (final state in states.values) {
       counts.update(state, (count) => count + 1, ifAbsent: () => 1);
     }
-    final offers = widget.offers
+    final offers = scopedOffers
         .where((offer) =>
             (_filter == null || states[offer.id] == _filter) &&
             (offer.title.toLowerCase().contains(query) ||
@@ -213,15 +288,38 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
       body: SafeArea(
         child: LayoutBuilder(builder: (context, constraints) {
           final layout = MerchantManagementTheme.of(context);
-          final wide = constraints.maxWidth >= 840;
           final gutter = widget.embeddedInManagement ? layout.gutter : 14.0;
-          final offer = selected ?? (wide ? offers.firstOrNull : null);
+          final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
+          final contentWidth = constraints.maxWidth - 2 * gutter;
+          final sideBySide = !widget.embeddedInManagement &&
+              contentWidth >= 790 * textScale.clamp(1.0, 1.4);
+          final offer = selected ?? (sideBySide ? offers.firstOrNull : null);
           final showDetail = section == _StudioSection.offers &&
               !widget.unavailable &&
               offer != null &&
-              (wide || _showDetail);
-          final detailOnly = !wide && showDetail;
-          final queue = _buildQueue(offers, states, counts, offer?.id, wide);
+              (sideBySide || _showDetail);
+          final detailOnly = !sideBySide && showDetail;
+          final compactKeyboard = MediaQuery.viewInsetsOf(context).bottom > 0 &&
+              constraints.maxHeight < 310;
+          final shortQueue = constraints.maxHeight < 330 &&
+              section == _StudioSection.offers &&
+              !detailOnly &&
+              !sideBySide;
+          final heading = Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildHeading(sideBySide, gutter),
+              if (widget.showOwnerInsights) _sectionTabs(section, gutter),
+              if (widget.showOwnerInsights && section == _StudioSection.offers)
+                _buildOfferFilters(gutter),
+            ],
+          );
+          final queue = _buildQueue(
+              offers, states, counts, offer?.id, sideBySide,
+              scrollHeading: shortQueue && !compactKeyboard ? heading : null,
+              shortViewport: shortQueue,
+              gutter: gutter);
           return PopScope(
             canPop: !detailOnly,
             onPopInvokedWithResult: (didPop, _) {
@@ -230,23 +328,29 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (!detailOnly) _buildHeading(wide, gutter),
-                if (!detailOnly && widget.showOwnerInsights)
-                  _sectionTabs(section, gutter),
+                if (!detailOnly && !compactKeyboard && !shortQueue)
+                  ConstrainedBox(
+                    constraints:
+                        BoxConstraints(maxHeight: constraints.maxHeight * .48),
+                    child:
+                        SingleChildScrollView(primary: false, child: heading),
+                  ),
                 if (widget.loading) const LinearProgressIndicator(minHeight: 2),
                 Expanded(
                   child: Padding(
-                    padding: EdgeInsets.fromLTRB(gutter, 10, gutter, gutter),
+                    padding: shortQueue
+                        ? EdgeInsets.zero
+                        : EdgeInsets.fromLTRB(gutter, 10, gutter, gutter),
                     child: section != _StudioSection.offers
                         ? _sectionBody(section)
-                        : wide
+                        : sideBySide
                             ? Row(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  Expanded(flex: 39, child: queue),
+                                  Expanded(flex: 48, child: queue),
                                   const SizedBox(width: 14),
                                   Expanded(
-                                    flex: 61,
+                                    flex: 52,
                                     child: showDetail
                                         ? _buildDetail(
                                             offer, states[offer.id]!, false)
@@ -267,67 +371,61 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
     );
   }
 
+  bool get _phone => MediaQuery.sizeOf(context).width < 500;
+
+  MerchantManagementTheme get _layout => MerchantManagementTheme.of(context);
+
   void _closeDetail() => setState(() => _showDetail = false);
 
-  Widget _sectionTabs(_StudioSection section, double gutter) => ColoredBox(
-        color: _background,
-        child: Padding(
-          padding: EdgeInsetsDirectional.fromSTEB(gutter, 2, gutter, 4),
-          child: LayoutBuilder(builder: (context, constraints) {
-            final horizontal = constraints.maxWidth < 294 ||
-                MediaQuery.textScalerOf(context).scale(13) > 16;
-            Widget tab(_StudioSection item) => Semantics(
-                  selected: item == section,
-                  child: TextButton(
-                    style: TextButton.styleFrom(
-                      foregroundColor: item == section ? _navy : _slate,
-                      backgroundColor:
-                          item == section ? _yellow : Colors.transparent,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      textStyle: Theme.of(context)
-                          .textTheme
-                          .labelLarge
-                          ?.copyWith(fontWeight: FontWeight.w700),
-                      minimumSize: const Size(64, 48),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+  Widget _sectionTabs(_StudioSection section, double gutter) => Padding(
+        padding: EdgeInsets.symmetric(horizontal: gutter),
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            border: Border(bottom: BorderSide(color: _line)),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              for (final item in _StudioSection.values)
+                Expanded(
+                  child: Semantics(
+                    selected: item == section,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(
+                            color:
+                                item == section ? _yellow : Colors.transparent,
+                            width: 3,
+                          ),
+                        ),
+                      ),
+                      child: TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: item == section ? _navy : _slate,
+                          minimumSize: const Size(0, 48),
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          textStyle:
+                              Theme.of(context).textTheme.labelLarge?.copyWith(
+                                    fontSize: _layout.bodySize,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                          shape: const RoundedRectangleBorder(),
+                        ),
+                        onPressed: () {
+                          FocusScope.of(context).unfocus();
+                          setState(() {
+                            _section = item;
+                            _showDetail = false;
+                          });
+                        },
+                        child: Text(item.label, textAlign: TextAlign.center),
                       ),
                     ),
-                    onPressed: () {
-                      FocusScope.of(context).unfocus();
-                      setState(() {
-                        _section = item;
-                        _showDetail = false;
-                      });
-                    },
-                    child: Text(item.label, textAlign: TextAlign.center),
                   ),
-                );
-            return DecoratedBox(
-              decoration: BoxDecoration(
-                color: const Color(0xFFE7EDF5),
-                borderRadius: BorderRadius.circular(15),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(3),
-                child: horizontal
-                    ? SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            for (final item in _StudioSection.values) tab(item)
-                          ],
-                        ),
-                      )
-                    : Row(
-                        children: [
-                          for (final item in _StudioSection.values)
-                            Expanded(child: tab(item)),
-                        ],
-                      ),
-              ),
-            );
-          }),
+                ),
+            ],
+          ),
         ),
       );
 
@@ -356,10 +454,13 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
       return MerchantOfferCalendar(
         offers: widget.offers,
         branchName: widget.business.name,
-        statusLabel: (offer) => OfferDisplayState.at(offer, DateTime.now()).label,
+        statusLabel: (offer) =>
+            OfferDisplayState.at(offer, DateTime.now()).label,
         onOpen: (offer) => setState(() {
           _search.clear();
           _filter = null;
+          _branchFilter = widget.business.id;
+          _fundedOnly = false;
           _selectedId = offer.id;
           _detailTabOffer = offer.id;
           _detailTab = 0;
@@ -410,8 +511,9 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
   }
 
   Widget _buildHeading(bool wide, double gutter) {
-    if (widget.showOwnerInsights) return _buildOwnerHeading(gutter,
-        compact: MediaQuery.sizeOf(context).height < 500);
+    if (widget.showOwnerInsights)
+      return _buildOwnerHeading(gutter,
+          compact: MediaQuery.sizeOf(context).height < 500);
     final business = widget.business;
     final region = [business.regionName, business.city]
         .whereType<String>()
@@ -487,60 +589,73 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
     );
   }
 
+  VoidCallback? _branchAction(VoidCallback? action) {
+    if (action == null) return null;
+    final branch = _otherBranchOffers.keys
+        .where((branch) => branch.id == _branchFilter)
+        .firstOrNull;
+    if (branch == null) return action;
+    return widget.onOpenBranch == null
+        ? null
+        : () => widget.onOpenBranch!(branch);
+  }
+
   Widget _buildOwnerHeading(double gutter, {required bool compact}) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!widget.embeddedInManagement) ColoredBox(
-            color: _navy,
-            child: Padding(
-              padding: const EdgeInsetsDirectional.fromSTEB(14, 5, 14, 5),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(widget.business.name,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+          if (!widget.embeddedInManagement)
+            ColoredBox(
+              color: _navy,
+              child: Padding(
+                padding: const EdgeInsetsDirectional.fromSTEB(14, 5, 14, 5),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(widget.business.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w800)),
+                          const Text('إدارة النشاط',
+                              style: TextStyle(
+                                  color: Color(0xFFCFDBE9), fontSize: 12)),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Image.asset('assets/images/wizz-wordmark-blue.png',
+                          semanticLabel: 'وزز',
+                          width: 70,
+                          height: 32,
+                          fit: BoxFit.contain,
+                          color: Colors.white,
+                          colorBlendMode: BlendMode.srcIn),
+                    ),
+                    Expanded(
+                      child: Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: widget.onSupport == null
+                            ? const SizedBox(height: 48)
+                            : IconButton(
+                                tooltip: 'التواصل مع الدعم',
                                 color: Colors.white,
-                                fontWeight: FontWeight.w800)),
-                        const Text('إدارة النشاط',
-                            style: TextStyle(
-                                color: Color(0xFFCFDBE9), fontSize: 12)),
-                      ],
+                                onPressed: widget.onSupport,
+                                icon: const Icon(Icons.support_agent_outlined),
+                              ),
+                      ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Image.asset('assets/images/wizz-wordmark-blue.png',
-                        semanticLabel: 'وزز',
-                        width: 70,
-                        height: 32,
-                        fit: BoxFit.contain,
-                        color: Colors.white,
-                        colorBlendMode: BlendMode.srcIn),
-                  ),
-                  Expanded(
-                    child: Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: widget.onSupport == null
-                          ? const SizedBox(height: 48)
-                          : IconButton(
-                              tooltip: 'التواصل مع الدعم',
-                              color: Colors.white,
-                              onPressed: widget.onSupport,
-                              icon: const Icon(Icons.support_agent_outlined),
-                            ),
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
           Padding(
-            padding: EdgeInsetsDirectional.fromSTEB(gutter, compact ? 6 : 18, gutter, 8),
+            padding: EdgeInsetsDirectional.fromSTEB(
+                gutter, compact ? 6 : 18, gutter, 8),
             child: Row(
               children: [
                 Expanded(
@@ -549,57 +664,147 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
                             .textTheme
                             .headlineSmall
                             ?.copyWith(
-                                color: _navy, fontWeight: FontWeight.w800))),
-                if (compact && widget.onCampaigns != null)
-                  IconButton(
-                    tooltip: 'حملات الفروع',
-                    onPressed: widget.onCampaigns,
-                    icon: const Icon(Icons.account_tree_outlined),
-                  ),
-                if (compact && widget.onFunding != null)
-                  IconButton(
-                    tooltip: 'التمويل المشترك',
-                    onPressed: widget.onFunding,
-                    icon: const Icon(Icons.handshake_outlined),
-                  ),
+                                color: _navy,
+                                fontSize: _layout.titleSize,
+                                fontWeight: FontWeight.w800))),
                 if (widget.onCreate != null)
                   FilledButton.icon(
                     style: FilledButton.styleFrom(
                         backgroundColor: _yellow,
                         foregroundColor: _navy,
+                        textStyle: TextStyle(fontSize: _layout.bodySize),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12))),
                     onPressed: widget.loading || widget.unavailable
                         ? null
-                        : widget.onCreate,
+                        : _branchAction(widget.onCreate),
                     icon: const Icon(Icons.add_rounded, size: 19),
                     label: const Text('إنشاء عرض'),
                   ),
               ],
             ),
           ),
-          if (!compact && (widget.onCampaigns != null || widget.onFunding != null))
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: gutter),
-              child: Wrap(
-                spacing: 12,
-                children: [
-                  if (widget.onCampaigns != null)
-                    TextButton.icon(
-                      onPressed: widget.onCampaigns,
-                      icon: const Icon(Icons.account_tree_outlined, size: 17),
-                      label: const Text('حملات الفروع'),
-                    ),
-                  if (widget.onFunding != null)
-                    TextButton.icon(
-                      onPressed: widget.onFunding,
-                      icon: const Icon(Icons.handshake_outlined, size: 17),
-                      label: const Text('التمويل المشترك'),
+        ],
+      );
+
+  Widget _buildOfferFilters(double gutter) => Padding(
+        padding: EdgeInsets.fromLTRB(gutter, 12, gutter, 0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (widget.loadOtherBranchOffers != null) ...[
+              DropdownButtonFormField<String>(
+                key: ValueKey(_branchFilter),
+                initialValue: _branchFilter ?? '',
+                isExpanded: true,
+                style: Theme.of(context)
+                    .textTheme
+                    .bodyLarge
+                    ?.copyWith(color: _navy, fontSize: _layout.bodySize),
+                decoration: InputDecoration(
+                  filled: true,
+                  fillColor: Colors.white,
+                  isDense: true,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: _line),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: _line),
+                  ),
+                ),
+                items: [
+                  DropdownMenuItem(
+                    value: '',
+                    child: Text(_branchesUnavailable
+                        ? 'الفرع الحالي فقط'
+                        : 'جميع الفروع'),
+                  ),
+                  for (final branch in [
+                    widget.business,
+                    ..._otherBranchOffers.keys
+                  ])
+                    DropdownMenuItem(
+                      value: branch.id,
+                      child: Text(branch.name, overflow: TextOverflow.ellipsis),
                     ),
                 ],
+                onChanged: _loadingBranches
+                    ? null
+                    : (value) {
+                        FocusScope.of(context).unfocus();
+                        setState(() {
+                          _branchFilter = value == '' ? null : value;
+                          _selectedId = null;
+                          _showDetail = false;
+                        });
+                      },
               ),
+              if (_loadingBranches) const LinearProgressIndicator(minHeight: 2),
+              if (_branchesUnavailable)
+                TextButton(
+                  onPressed: _loadBranches,
+                  child:
+                      const Text('تعذّر تحميل الفروع الأخرى. إعادة المحاولة'),
+                ),
+              const SizedBox(height: 8),
+            ],
+            if (widget.onCampaigns != null || widget.onFunding != null)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _scopeButton('كل العروض', !_fundedOnly, () {
+                    setState(() {
+                      _fundedOnly = false;
+                      _selectedId = null;
+                      _showDetail = false;
+                    });
+                  }),
+                  if (widget.onCampaigns != null)
+                    _scopeButton('حملات الفروع', false, widget.onCampaigns!),
+                  if (widget.onFunding != null)
+                    _scopeButton('التمويل المشترك', _fundedOnly, () {
+                      setState(() {
+                        _fundedOnly = true;
+                        _selectedId = null;
+                        _showDetail = false;
+                      });
+                    }),
+                ],
+              ),
+          ],
+        ),
+      );
+
+  Widget _scopeButton(String label, bool selected, VoidCallback onPressed) =>
+      Expanded(
+        child: Padding(
+          padding: const EdgeInsetsDirectional.only(end: 4),
+          child: Semantics(
+            selected: selected,
+            child: TextButton(
+              onPressed: () {
+                FocusScope.of(context).unfocus();
+                onPressed();
+              },
+              style: TextButton.styleFrom(
+                foregroundColor: selected ? _navy : _slate,
+                backgroundColor: selected ? const Color(0xFFE5EDF5) : null,
+                minimumSize: const Size(0, 44),
+                padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 7),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                textStyle: TextStyle(
+                  fontSize: _layout.bodySize,
+                  fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+                ),
+              ),
+              child: Text(label, textAlign: TextAlign.center),
             ),
-        ],
+          ),
+        ),
       );
 
   Widget _supportButton() => IconButton(
@@ -611,103 +816,237 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
       );
 
   Widget _buildQueue(
-      List<Discount> offers,
-      Map<String, OfferDisplayState> states,
-      Map<OfferDisplayState, int> counts,
-      String? selectedId,
-      bool wide) {
-    final filters = <OfferDisplayState?>[null, ...OfferDisplayState.values];
-    return _panel(Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(10),
-          child: Row(children: [
-            Expanded(
-                child: TextField(
-              controller: _search,
-              onChanged: (_) => setState(() {}),
-              textInputAction: TextInputAction.search,
-              decoration: InputDecoration(
-                hintText: 'ابحث بالاسم أو مرجع العرض',
-                prefixIcon: const Icon(Icons.search, size: 20),
-                suffixIcon: _search.text.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: 'مسح البحث',
-                        onPressed: () {
-                          _search.clear();
-                          setState(() {});
-                        },
-                        icon: const Icon(Icons.close, size: 18),
-                      ),
-                isDense: true,
-                filled: true,
-                fillColor: _background,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(11),
-                  borderSide: BorderSide.none,
-                ),
+    List<Discount> offers,
+    Map<String, OfferDisplayState> states,
+    Map<OfferDisplayState, int> counts,
+    String? selectedId,
+    bool wide, {
+    required bool shortViewport,
+    required double gutter,
+    Widget? scrollHeading,
+  }) {
+    final searchBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(28),
+      borderSide: const BorderSide(color: _line),
+    );
+    final controlText = Theme.of(context)
+        .textTheme
+        .bodyLarge
+        ?.copyWith(fontSize: _layout.bodySize);
+    final search = TextField(
+      controller: _search,
+      style: controlText,
+      onChanged: (_) => setState(() {}),
+      textInputAction: TextInputAction.search,
+      decoration: InputDecoration(
+        hintText: 'اسم العرض أو رقمه',
+        hintStyle: controlText?.copyWith(color: _slate),
+        filled: true,
+        fillColor: const Color(0xFFEDF4FB),
+        prefixIcon:
+            Icon(Icons.search_rounded, size: _layout.iconSize, color: _slate),
+        suffixIcon: _search.text.isEmpty
+            ? null
+            : IconButton(
+                tooltip: 'مسح البحث',
+                onPressed: () {
+                  _search.clear();
+                  setState(() {});
+                },
+                icon: const Icon(Icons.close, size: 18),
               ),
-            )),
-            IconButton(
-              tooltip: 'تحديث العروض',
-              onPressed: widget.loading ? null : widget.onRefresh,
-              icon: const Icon(Icons.refresh_rounded, size: 20),
+        isDense: true,
+        border: searchBorder,
+        enabledBorder: searchBorder,
+        focusedBorder: searchBorder.copyWith(
+          borderSide: const BorderSide(color: MerchantManagementTheme.blue),
+        ),
+      ),
+    );
+    final refresh = IconButton(
+      tooltip: 'تحديث العروض',
+      onPressed: widget.loading
+          ? null
+          : () {
+              widget.onRefresh();
+              _loadBranches();
+            },
+      icon: Icon(Icons.refresh_rounded,
+          size: _layout.medium ? _layout.iconSize : 20),
+    );
+    final filterButton = IconButton(
+      tooltip:
+          _filter == null ? 'فلترة العروض' : 'فلترة العروض · ${_filter!.label}',
+      icon: Badge(
+        isLabelVisible: _filter != null,
+        backgroundColor: _navy,
+        child: Icon(Icons.filter_list_rounded,
+            color: _navy, size: _layout.iconSize),
+      ),
+      onPressed: () => _showStatusFilters(counts),
+    );
+    final finder = Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        children: [
+          Expanded(child: search),
+          const SizedBox(width: 4),
+          filterButton,
+          refresh,
+        ],
+      ),
+    );
+    final funding = _fundedOnly && widget.onFunding != null
+        ? Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              onPressed: _branchAction(widget.onFunding),
+              child: const Text('طلب مساهمة وزز'),
             ),
-          ]),
+          )
+        : null;
+    if (shortViewport) {
+      return CustomScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        slivers: [
+          if (scrollHeading != null) SliverToBoxAdapter(child: scrollHeading),
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(gutter, 10, gutter, gutter),
+            sliver: SliverMainAxisGroup(
+              slivers: [
+                SliverToBoxAdapter(child: finder),
+                if (funding != null) SliverToBoxAdapter(child: funding),
+                if (widget.unavailable || offers.isEmpty)
+                  SliverToBoxAdapter(child: _panel(_buildEmpty()))
+                else
+                  SliverList.separated(
+                    itemCount: offers.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 6),
+                    itemBuilder: (_, index) => _panel(
+                      _buildOfferRow(
+                          offers[index], states[offers[index].id]!, false),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        finder,
+        if (funding != null) funding,
+        Expanded(
+          child: _panel(
+            widget.unavailable || offers.isEmpty
+                ? _buildEmpty()
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      final table = widget.embeddedInManagement &&
+                          _offerColumns(context, constraints.maxWidth - 28);
+                      return Column(
+                        children: [
+                          if (table) _buildOfferTableHeader(),
+                          Expanded(
+                            child: PageStorage(
+                              bucket: _queueStorage,
+                              child: ListView.separated(
+                                key: PageStorageKey((
+                                  widget.business.id,
+                                  _branchFilter,
+                                  _fundedOnly,
+                                  _filter,
+                                )),
+                                keyboardDismissBehavior:
+                                    ScrollViewKeyboardDismissBehavior.onDrag,
+                                padding: EdgeInsets.zero,
+                                itemCount: offers.length,
+                                separatorBuilder: (_, __) =>
+                                    const Divider(height: 1, color: _line),
+                                itemBuilder: (_, index) => _buildOfferRow(
+                                  offers[index],
+                                  states[offers[index].id]!,
+                                  wide && selectedId == offers[index].id,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+          ),
         ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          child: Row(children: [
-            for (final filter in filters)
+      ],
+    );
+  }
+
+  Future<void> _showStatusFilters(Map<OfferDisplayState, int> counts) async {
+    FocusScope.of(context).unfocus();
+    final filters = <OfferDisplayState?>[null, ...OfferDisplayState.values];
+    final selected = await showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: Colors.white,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
               Padding(
-                padding: const EdgeInsetsDirectional.only(end: 6),
-                child: ChoiceChip(
-                  label: Text(_filterLabel(filter, counts)),
-                  selected: _filter == filter,
-                  selectedColor: _yellow,
-                  backgroundColor: _background,
-                  side: BorderSide.none,
-                  showCheckmark: false,
-                  onSelected: (_) {
-                    FocusScope.of(context).unfocus();
-                    setState(() {
-                      _filter = filter;
-                      _showDetail = false;
-                    });
-                  },
+                padding: const EdgeInsetsDirectional.fromSTEB(12, 0, 12, 8),
+                child: Text(
+                  'فلترة حسب الحالة',
+                  style: Theme.of(sheetContext).textTheme.titleLarge?.copyWith(
+                        color: _navy,
+                        fontWeight: FontWeight.w800,
+                      ),
                 ),
               ),
-          ]),
+              for (final (index, filter) in filters.indexed)
+                ListTile(
+                  selected: filter == _filter,
+                  selectedColor: _navy,
+                  selectedTileColor: MerchantManagementTheme.light,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  title: Text(_filterLabel(filter, counts)),
+                  trailing: filter == _filter
+                      ? const Icon(Icons.check_rounded, color: _navy)
+                      : null,
+                  onTap: () => Navigator.pop(sheetContext, index),
+                ),
+            ],
+          ),
         ),
-        const SizedBox(height: 6),
-        const Divider(height: 1, color: _line),
-        Expanded(
-            child: widget.unavailable || offers.isEmpty
-                ? _buildEmpty()
-                : ListView.builder(
-                    key:
-                        PageStorageKey('offers-${widget.business.id}-$_filter'),
-                    keyboardDismissBehavior:
-                        ScrollViewKeyboardDismissBehavior.onDrag,
-                    padding: const EdgeInsets.all(8),
-                    itemCount: offers.length,
-                    itemBuilder: (_, index) => _buildOfferRow(
-                        offers[index],
-                        states[offers[index].id]!,
-                        wide && selectedId == offers[index].id),
-                  )),
-      ],
-    ));
+      ),
+    );
+    if (!mounted || selected == null) return;
+    setState(() {
+      _filter = filters[selected];
+      _showDetail = false;
+    });
   }
 
   String _filterLabel(
       OfferDisplayState? filter, Map<OfferDisplayState, int> counts) {
-    final label = filter?.label ?? 'الكل';
+    final label = filter?.label ?? 'كل العروض';
     if (widget.unavailable) return label;
-    final count = filter == null ? widget.offers.length : (counts[filter] ?? 0);
-    return '$label  ${NumberFormat.decimalPattern('ar').format(count)}';
+    final count = filter == null
+        ? counts.values.fold(0, (a, b) => a + b)
+        : (counts[filter] ?? 0);
+    return '$label (${NumberFormat.decimalPattern('ar').format(count)})';
   }
 
   Widget _buildEmpty() {
@@ -724,7 +1063,7 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
                     : allEmpty
                         ? Icons.local_offer_outlined
                         : Icons.search_off_rounded,
-                size: 34,
+                size: _layout.emptyIconSize,
                 color: _slate),
             const SizedBox(height: 10),
             Text(
@@ -734,9 +1073,12 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
                         ? 'لا توجد عروض لهذا الفرع'
                         : 'لا توجد عروض مطابقة',
                 textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.titleMedium),
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontSize: _phone ? 18 : null,
+                    )),
             if (widget.unavailable)
-              TextButton(onPressed: widget.loading ? null : widget.onRefresh,
+              TextButton(
+                  onPressed: widget.loading ? null : widget.onRefresh,
                   child: const Text('إعادة المحاولة'))
             else if (!allEmpty)
               const Text('غيّر عبارة البحث أو اختر حالة أخرى.',
@@ -744,10 +1086,12 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
             else if (widget.showOwnerInsights)
               Wrap(alignment: WrapAlignment.center, children: [
                 if (widget.onCreate != null)
-                  TextButton(onPressed: widget.loading ? null : widget.onCreate,
+                  TextButton(
+                      onPressed: widget.loading ? null : widget.onCreate,
                       child: const Text('إنشاء عرض جديد')),
                 TextButton(
-                    onPressed: () => setState(() => _section = _StudioSection.templates),
+                    onPressed: () =>
+                        setState(() => _section = _StudioSection.templates),
                     child: const Text('استعراض القوالب')),
               ]),
           ],
@@ -756,64 +1100,183 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
     );
   }
 
+  bool _offerColumns(BuildContext context, double rowWidth) {
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    return rowWidth >= 565 * scale &&
+        (!widget.embeddedInManagement ||
+            MediaQuery.sizeOf(context).width >= 1024);
+  }
+
+  Widget _buildOfferTableHeader() {
+    final style = TextStyle(
+      color: _slate,
+      fontSize: _layout.captionSize,
+      fontWeight: FontWeight.w700,
+    );
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: Color(0xFFF4F6F9),
+        border: Border(bottom: BorderSide(color: _line)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            const SizedBox(width: 78),
+            Expanded(flex: 4, child: Text('العرض', style: style)),
+            const SizedBox(width: 10),
+            Expanded(flex: 2, child: Text('الحالة', style: style)),
+            const SizedBox(width: 10),
+            Expanded(flex: 3, child: Text('الفرع والتمويل', style: style)),
+            const SizedBox(width: 10),
+            Expanded(flex: 3, child: Text('المدة والاستخدام', style: style)),
+            const SizedBox(width: 24),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildOfferRow(
       Discount offer, OfferDisplayState state, bool selected) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Material(
-        color: selected ? const Color(0xFFFFF8DF) : Colors.white,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: BorderSide(color: selected ? _yellow : _line),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          key: ValueKey(offer.id),
-          onTap: () {
-            FocusScope.of(context).unfocus();
-            setState(() {
-              _selectedId = offer.id;
-              _showDetail = true;
-            });
-          },
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Row(
+    final number = NumberFormat.decimalPattern(
+        Localizations.localeOf(context).toLanguageTag());
+    final usage = offer.maxUsage != null && offer.maxUsage! > 0
+        ? '${number.format(offer.currentUsage)} من ${number.format(offer.maxUsage)}'
+        : number.format(offer.currentUsage);
+    final viewportWidth = MediaQuery.sizeOf(context).width;
+    final phone = viewportWidth < 500;
+    final narrowPhone = viewportWidth < 355;
+    final titleStyle = Theme.of(context).textTheme.titleSmall?.copyWith(
+          color: _navy,
+          fontSize: _layout.cardTitleSize,
+          fontWeight: FontWeight.w800,
+        );
+    final metaStyle = Theme.of(context)
+        .textTheme
+        .bodySmall
+        ?.copyWith(color: _slate, fontSize: _layout.captionSize);
+    final identity = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(offer.title, style: titleStyle),
+        const SizedBox(height: 3),
+        Text(_benefit(offer), style: metaStyle),
+      ],
+    );
+    final branch = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(_offerBranch(offer).name, style: metaStyle),
+        if (widget.showOwnerInsights) Text(_funding(offer), style: metaStyle),
+      ],
+    );
+    final period = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(offerPeriodInBaghdad(offer.validFrom, offer.validTo),
+            style: metaStyle),
+        Text('الاستخدام · $usage', style: metaStyle),
+      ],
+    );
+    return Material(
+      color: selected ? const Color(0xFFFFF8DF) : Colors.white,
+      child: InkWell(
+        key: ValueKey(offer.id),
+        onTap: () {
+          FocusScope.of(context).unfocus();
+          setState(() {
+            _selectedId = offer.id;
+            _showDetail = true;
+          });
+        },
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+              horizontal: _layout.medium ? _layout.rowInset : (phone ? 12 : 14),
+              vertical: _layout.medium
+                  ? _layout.offerRowVerticalInset
+                  : (phone ? 11 : 13)),
+          child: LayoutBuilder(builder: (context, constraints) {
+            final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+            final columns = _offerColumns(context, constraints.maxWidth);
+            final largeType = scale > 1.45;
+            final photo = ClipRRect(
+              borderRadius: BorderRadius.circular(9),
+              child: SizedBox.square(
+                  dimension: _layout.medium
+                      ? _layout.offerThumbnailSize
+                      : (phone ? (narrowPhone ? 42 : 53) : (columns ? 66 : 56)),
+                  child: _picture(offer)),
+            );
+            final badge = Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: _badge(state),
+            );
+            if (columns) {
+              return Row(
+                children: [
+                  photo,
+                  const SizedBox(width: 12),
+                  Expanded(flex: 4, child: identity),
+                  const SizedBox(width: 10),
+                  Expanded(flex: 2, child: badge),
+                  const SizedBox(width: 10),
+                  Expanded(flex: 3, child: branch),
+                  const SizedBox(width: 10),
+                  Expanded(flex: 3, child: period),
+                  const SizedBox(width: 6),
+                  Icon(
+                      Directionality.of(context) == TextDirection.rtl
+                          ? Icons.chevron_left
+                          : Icons.chevron_right,
+                      color: _slate,
+                      size: 18),
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(9),
-                  child: SizedBox.square(dimension: 66, child: _picture(offer)),
-                ),
-                const SizedBox(width: 9),
-                Expanded(
-                    child: Column(
+                Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(offer.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontWeight: FontWeight.w700, color: _navy)),
-                    const SizedBox(height: 4),
-                    _badge(state),
-                    const SizedBox(height: 4),
-                    Text(_benefit(offer),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: _navy)),
-                    Text(offerPeriodInBaghdad(offer.validFrom, offer.validTo),
-                        style: const TextStyle(color: _slate, fontSize: 11)),
-                    if (widget.showOwnerInsights && offer.fundingState != null)
-                      Text(_funding(offer),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: _slate, fontSize: 11)),
+                    photo,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          identity,
+                          if (largeType) ...[
+                            const SizedBox(height: 6),
+                            badge,
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (!largeType) ...[
+                      const SizedBox(width: 8),
+                      Flexible(child: badge),
+                    ],
                   ],
-                )),
-
+                ),
+                const SizedBox(height: 10),
+                if (largeType) ...[
+                  branch,
+                  const SizedBox(height: 5),
+                  period,
+                ] else
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: branch),
+                      const SizedBox(width: 12),
+                      Expanded(child: period),
+                    ],
+                  ),
               ],
-            ),
-          ),
+            );
+          }),
         ),
       ),
     );
@@ -839,51 +1302,52 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
                 if (widget.onSupport != null) _supportButton(),
               ],
             ),
-          Stack(
-            children: [
-              if (offer.imageUrl?.trim().isNotEmpty == true)
-                Positioned.fill(child: _picture(offer, hero: true)),
-              Positioned.fill(
-                  child: DecoratedBox(
-                      decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: AlignmentDirectional.centerStart,
-                  end: AlignmentDirectional.centerEnd,
-                  colors: [
-                    _navy,
-                    _navy.withValues(alpha: .88),
-                    _navy.withValues(alpha: .42)
-                  ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: SizedBox.square(dimension: 56, child: _picture(offer)),
                 ),
-              ))),
-              Padding(
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(spacing: 6, runSpacing: 6, children: [
-                      _badge(state),
-                      if (offer.sharingLocked)
-                        const Text('شروط المشاركة مقفلة',
-                            style: TextStyle(color: Colors.white)),
-                    ]),
-                    const SizedBox(height: 10),
-                    Text(offer.title,
-                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                            color: Colors.white, fontWeight: FontWeight.w800)),
-                    const SizedBox(height: 5),
-                    Text(_benefit(offer),
-                        style: const TextStyle(
-                            color: _yellow, fontWeight: FontWeight.w700)),
-                    const SizedBox(height: 5),
-                    Text(
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(offer.title,
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleLarge
+                              ?.copyWith(
+                                  color: _navy, fontWeight: FontWeight.w800)),
+                      const SizedBox(height: 4),
+                      Text(_benefit(offer),
+                          style: const TextStyle(
+                              color: _navy, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 7),
+                      Wrap(spacing: 8, runSpacing: 6, children: [
+                        _badge(state),
+                        if (offer.sharingLocked)
+                          const Text('شروط المشاركة مقفلة',
+                              style: TextStyle(color: _slate)),
+                      ]),
+                      const SizedBox(height: 7),
+                      Text(
                         '${offerScheduleLabel(context, offer.validFrom, offer.validTo)} · توقيت بغداد',
-                        style: const TextStyle(color: Colors.white70)),
-                  ],
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodySmall
+                            ?.copyWith(color: _slate),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
+          const Divider(height: 1, color: _line),
           if (widget.showOwnerInsights)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
@@ -911,8 +1375,9 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
                   child: Text(offer.description)),
             if (widget.showOwnerInsights)
               _OfferOverview(
-                  offer: offer, state: state, business: widget.business),
-            if (widget.onPreview != null &&
+                  offer: offer, state: state, business: _offerBranch(offer)),
+            if (_offerBranch(offer).id == widget.business.id &&
+                widget.onPreview != null &&
                 (offer.type == DiscountType.percentage ||
                     offer.type == DiscountType.fixedAmount))
               Padding(
@@ -928,28 +1393,33 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
               ),
             Padding(
               padding: const EdgeInsets.all(12),
-              child: widget.buildDetails(offer),
+              child: (_offerBranch(offer).id == widget.business.id
+                  ? widget.buildDetails(offer)
+                  : TextButton(
+                      onPressed: widget.onOpenBranch == null
+                          ? null
+                          : () => widget.onOpenBranch!(_offerBranch(offer)),
+                      child: const Text('إدارة العرض في فرعه'),
+                    )),
             ),
           ] else if (_detailTabFor(offer) == 1)
             _OfferResults(
-                key: ValueKey((widget.business.id, offer.id)),
+                key: ValueKey((_offerBranch(offer).id, offer.id)),
                 offer: offer,
-                businessId: widget.business.id,
+                businessId: _offerBranch(offer).id,
                 orderService: widget.orderService)
           else
-            _OfferActivity(offer: offer, businessId: widget.business.id),
+            _OfferActivity(offer: offer, businessId: _offerBranch(offer).id),
         ],
       ));
 
   int _detailTabFor(Discount offer) =>
       _detailTabOffer == offer.id ? _detailTab : 0;
 
-  Widget _picture(Discount offer, {bool hero = false}) {
+  Widget _picture(Discount offer) {
     final fallback = ColoredBox(
-      color: hero ? _navy : const Color(0xFFE5EDF8),
-      child: hero
-          ? const SizedBox.expand()
-          : const Icon(Icons.local_offer_outlined, color: _navy),
+      color: const Color(0xFFE5EDF8),
+      child: const Icon(Icons.local_offer_outlined, color: _navy),
     );
     final url = offer.imageUrl?.trim();
     return url == null || url.isEmpty
@@ -961,12 +1431,14 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
 
   Widget _badge(OfferDisplayState state) => DecoratedBox(
         decoration: BoxDecoration(
-            color: state.fill, borderRadius: BorderRadius.circular(20)),
+            color: state.fill, borderRadius: BorderRadius.circular(6)),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           child: Text(state.label,
               style: TextStyle(
-                  color: state.ink, fontSize: 11, fontWeight: FontWeight.w700)),
+                  color: state.ink,
+                  fontSize: _layout.captionSize,
+                  fontWeight: FontWeight.w700)),
         ),
       );
 
@@ -1014,7 +1486,11 @@ class _OfferOverview extends StatelessWidget {
     };
     final fundingBudget = offer.fundingBudget;
     final merchantBudget = fundingBudget?['merchant'];
-    String iqd(String key) => '${number.format(merchantBudget[key])} د.ع';
+    String iqd(String key) {
+      final value = merchantBudget is Map ? merchantBudget[key] : null;
+      return value is num ? '${number.format(value)} د.ع' : 'غير متاح';
+    }
+
     final limits = <(String, String)>[
       (
         'استخدامات العرض',
@@ -1049,9 +1525,7 @@ class _OfferOverview extends StatelessWidget {
         ),
     ];
     final fields = [
-      ('مرجع العرض', offer.id),
       ('الفرع', business.name),
-      ('مرجع المراجعة', offer.revision ?? 'غير متاح'),
       ('التمويل', _funding(offer)),
       ...limits,
     ];
@@ -1082,6 +1556,29 @@ class _OfferOverview extends StatelessWidget {
                 ],
               ),
             ),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('مراجع فنية للدعم'),
+            children: [
+              for (final (label, value) in [
+                ('مرجع العرض', offer.id),
+                if (offer.revision case final revision?)
+                  ('مرجع المراجعة', revision),
+              ])
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(label),
+                  subtitle:
+                      SelectableText(value, textDirection: TextDirection.ltr),
+                  trailing: IconButton(
+                    tooltip: 'نسخ $label',
+                    icon: const Icon(Icons.copy_outlined),
+                    onPressed: () =>
+                        Clipboard.setData(ClipboardData(text: value)),
+                  ),
+                ),
+            ],
+          ),
         ],
       ),
     );
@@ -1292,19 +1789,23 @@ class _OfferResultsState extends State<_OfferResults> {
             ),
             const SizedBox(height: 10),
             if (widget.offer.selfBudgetIqd != null ||
-                widget.offer.sharingLocked || widget.offer.requiresSharedFunding)
+                widget.offer.sharingLocked ||
+                widget.offer.requiresSharedFunding)
               Wrap(
                 spacing: 8,
                 children: [
                   if (widget.offer.selfBudgetIqd != null)
                     TextButton.icon(
-                      onPressed: () => _openBudgetMovements('self', 'حركات تمويل المطعم'),
+                      onPressed: () =>
+                          _openBudgetMovements('self', 'حركات تمويل المطعم'),
                       icon: const Icon(Icons.receipt_long_outlined),
                       label: const Text('حركات تمويل المطعم'),
                     ),
-                  if (widget.offer.sharingLocked || widget.offer.requiresSharedFunding)
+                  if (widget.offer.sharingLocked ||
+                      widget.offer.requiresSharedFunding)
                     TextButton.icon(
-                      onPressed: () => _openBudgetMovements('shared', 'حركات التمويل المشترك'),
+                      onPressed: () => _openBudgetMovements(
+                          'shared', 'حركات التمويل المشترك'),
                       icon: const Icon(Icons.receipt_long_outlined),
                       label: const Text('حركات التمويل المشترك'),
                     ),
@@ -1465,9 +1966,15 @@ class _OfferResultsState extends State<_OfferResults> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(entry.value, style: const TextStyle(color: _slate)),
-                          Text(NumberFormat.decimalPattern('ar').format(results[entry.key]),
-                              style: const TextStyle(color: _navy, fontSize: 24, fontWeight: FontWeight.w700)),
+                          Text(entry.value,
+                              style: const TextStyle(color: _slate)),
+                          Text(
+                              NumberFormat.decimalPattern('ar')
+                                  .format(results[entry.key]),
+                              style: const TextStyle(
+                                  color: _navy,
+                                  fontSize: 24,
+                                  fontWeight: FontWeight.w700)),
                         ],
                       ),
                     ),
@@ -1506,11 +2013,14 @@ class _OfferResultsState extends State<_OfferResults> {
                   subtitle: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (day['completed'] case final int count when maxCompleted > 0)
+                      if (day['completed'] case final int count
+                          when maxCompleted > 0)
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 5),
                           child: LinearProgressIndicator(
-                            value: (count / maxCompleted).clamp(0.0, 1.0).toDouble(),
+                            value: (count / maxCompleted)
+                                .clamp(0.0, 1.0)
+                                .toDouble(),
                             semanticsLabel: 'الطلبات المكتملة',
                             semanticsValue: count.toString(),
                             color: _navy,
@@ -1539,7 +2049,8 @@ class _OfferResultsState extends State<_OfferResults> {
 }
 
 class _OfferReportDay extends StatefulWidget {
-  const _OfferReportDay({required this.day, required this.businessId, required this.load});
+  const _OfferReportDay(
+      {required this.day, required this.businessId, required this.load});
 
   final String day;
   final String businessId;

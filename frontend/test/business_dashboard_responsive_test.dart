@@ -115,7 +115,6 @@ void main() {
       for (final icon in [
         Icons.notifications_none_rounded,
         Icons.account_balance_wallet_outlined,
-        Icons.tune_rounded,
         Icons.support_agent_outlined,
         Icons.settings_outlined,
         Icons.storefront_outlined,
@@ -124,19 +123,32 @@ void main() {
         expect(
             find
                 .descendant(
-                    of: header, matching: find.widgetWithIcon(TextButton, icon))
+                    of: header, matching: find.widgetWithIcon(IconButton, icon))
                 .hitTestable(),
             findsOneWidget);
       }
       final logo = find.byKey(const ValueKey('management-wordmark'));
       final tools = find.descendant(
         of: header,
-        matching: find.widgetWithIcon(TextButton, Icons.storefront_outlined),
+        matching: find.widgetWithText(TextButton, 'استقبال الطلبات'),
       );
-      expect(tester.getTopLeft(logo).dy, greaterThanOrEqualTo(54));
+      expect(tester.getTopLeft(logo).dy,
+          greaterThanOrEqualTo(tester.view.padding.top));
       expect(tester.getBottomRight(logo).dy,
           lessThan(tester.getTopLeft(tools).dy));
+      expect(tools.hitTestable(), findsOneWidget);
+      expect(tester.getCenter(logo).dx,
+          closeTo(tester.view.physicalSize.width / 2, 1));
+      final surface = find.byKey(const ValueKey('management-branch-surface'));
+      expect(tester.getTopLeft(surface).dx, 0);
+      expect(tester.getSize(surface).width, tester.view.physicalSize.width);
       expect(tester.widget<Image>(logo).color, isNull);
+      expect(
+          tester
+              .widget<AppBar>(
+                  find.descendant(of: header, matching: find.byType(AppBar)))
+              .backgroundColor,
+          const Color(0xFFFFCB25));
       expect(
           find.descendant(
               of: header, matching: find.byIcon(Icons.more_horiz_rounded)),
@@ -146,12 +158,38 @@ void main() {
     if (merchantDualModePreview) expectVisibleActions();
 
     for (final (size, usesRail) in [
+      (const Size(320, 700), false),
+      (const Size(390, 844), false),
+      (const Size(430, 932), false),
+      (const Size(600, 900), false),
+      (const Size(768, 1024), false),
+      (const Size(1024, 768), !merchantDualModePreview),
+      (const Size(1280, 900), !merchantDualModePreview),
       (const Size(852, 393), false),
-      (const Size(820, 1180), merchantDualModePreview),
-      (const Size(1180, 820), true),
-      (const Size(1440, 900), true),
+      (const Size(820, 1180), false),
+      (const Size(1180, 820), !merchantDualModePreview),
+      (const Size(1440, 900), !merchantDualModePreview),
+      if (merchantDualModePreview)
+        for (final width in [
+          320.0,
+          390.0,
+          430.0,
+          600.0,
+          768.0,
+          820.0,
+          1024.0,
+          1280.0,
+          1440.0
+        ]) ...[
+          (Size(width, width * 1.2), false),
+          (Size(width, width * .8), false)
+        ],
     ]) {
       tester.view.physicalSize = size;
+      // Simulate a phone rotated with the camera cutout on one side.
+      tester.view.padding = size.height < 500 && size.width >= 600
+          ? const FakeViewPadding(top: 0, left: 62, right: 21, bottom: 21)
+          : const FakeViewPadding(top: 54);
       await tester.pump();
       expect(
           find.descendant(
@@ -172,18 +210,40 @@ void main() {
               merchantDualModePreview ? NavigationBar : BottomNavigationBar),
           usesRail ? findsNothing : findsOneWidget);
       expect(tester.state(orderView), same(orderPage));
-      expect(tester.takeException(), isNull);
+      expect(tester.takeException(), isNull, reason: 'Viewport: $size');
     }
     if (merchantDualModePreview) {
-      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
-      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      for (final size in [const Size(320, 640), const Size(1180, 820)]) {
-        tester.view.physicalSize = size;
+      tester.view.physicalSize = const Size(820, 1180);
+      await tester.pump();
+      final bottom = find.byType(NavigationBar);
+      final bottomPosition = tester.getTopLeft(bottom);
+      final bottomSize = tester.getSize(bottom);
+      for (final (index, label) in [
+        (1, 'المنتجات'),
+        (2, 'العروض'),
+        (3, 'الإعدادات'),
+        (0, 'الطلبات')
+      ]) {
+        await tester
+            .tap(find.descendant(of: bottom, matching: find.text(label)));
         await tester.pump();
-        expectVisibleActions();
-        expect(find.text('مراقبة الطلبات'), findsOneWidget);
-        expect(tester.state(orderView), same(orderPage));
+        expect(tester.widget<NavigationBar>(bottom).selectedIndex, index);
+        expect(tester.getTopLeft(bottom), bottomPosition);
+        expect(tester.getSize(bottom), bottomSize);
+        expect(find.byType(NavigationRail), findsNothing);
         expect(tester.takeException(), isNull);
+      }
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      for (final scale in [1.3, 2.0]) {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        for (final size in [const Size(320, 700), const Size(1180, 820)]) {
+          tester.view.physicalSize = size;
+          await tester.pump();
+          expectVisibleActions();
+          expect(find.text('مراقبة الطلبات'), findsOneWidget);
+          expect(tester.state(orderView), same(orderPage));
+          expect(tester.takeException(), isNull);
+        }
       }
       tester.platformDispatcher.clearTextScaleFactorTestValue();
       tester.view.physicalSize = const Size(393, 852);
@@ -230,12 +290,13 @@ void main() {
         home: Scaffold(
             body: MerchantOrderMonitor(
           businessId: 'test-branch',
-          receptionAvailable: true,
-          onReceptionSettings: () {},
+          dashboardDesign: true,
         )),
       ),
     ));
     await tester.pumpAndSettle();
+    expect(find.text('0'), findsWidgets);
+    expect(find.text('الاستقبال متاح'), findsNothing);
     expect(find.text('#0001'), findsOneWidget);
     expect(find.text('#0099'), findsNothing);
     await tester.tap(find.text('قيد الانتظار'));
@@ -251,8 +312,13 @@ void main() {
     await tester.tap(find.byTooltip('إغلاق التفاصيل'));
     await tester.pumpAndSettle();
 
+    tester.view.physicalSize = const Size(820, 1180);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.text('0').first).style?.fontSize, 28);
+
     tester.view.physicalSize = const Size(1180, 820);
     await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.text('0').first).style?.fontSize, 30);
     await tester.tap(find.text('#0001'));
     await tester.pumpAndSettle();
     expect(find.byType(BottomSheet), findsNothing);

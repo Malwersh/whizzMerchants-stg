@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../config/app_config.dart';
 import '../core/theme/whizz_colors.dart';
+import '../services/api_service.dart';
 import '../services/app_state.dart';
 import '../services/branch_employee_access.dart';
 import '../services/order_reception_service.dart';
@@ -172,6 +174,75 @@ class _OrderReceptionSettingsPageState
         _error = pausing
             ? 'تعذّر تأكيد الإيقاف المؤقت. أعد التحميل للتحقق من حالة الفرع.'
             : 'تعذّر تأكيد الحفظ. أعد التحميل للتحقق من إعدادات الفرع.';
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _resume() async {
+    if (!_canEdit || !_paused) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final access = widget.access;
+      final Map<String, dynamic> result;
+      if (access != null) {
+        final status = await access.api.call(
+          access.token,
+          {'action': 'read_status'},
+          session: access.session,
+        );
+        if (!mounted) return;
+        if (status['acceptingOrders'] != true) {
+          if (status['businessId'] != widget.businessId ||
+              status['ordersPausedUntil'] != _data?['pausedUntil'] ||
+              status['revision'] is! String) {
+            throw StateError('Order reception state changed');
+          }
+          await access.api.call(
+            access.token,
+            {
+              'action': 'set_status',
+              'acceptingOrders': true,
+              'baseRevision': status['revision'],
+            },
+            session: access.session,
+          );
+        }
+        result = await _api.call({'action': 'read_order_reception'});
+        OrderReceptionService.changes.value++;
+      } else if (AppConfig.isProduction) {
+        result = await _api.call({
+          'action': 'set_online',
+          'online': true,
+          'baseRevision': _data!['revision'],
+        });
+      } else {
+        await ApiService()
+            .updateBusinessOnlineStatus(widget.businessId, '', true);
+        result = await _api.call({'action': 'read_order_reception'});
+        OrderReceptionService.changes.value++;
+      }
+      if (!mounted) return;
+      if (result['acceptingOrders'] != true || result['pausedUntil'] != null) {
+        throw StateError('Order reception was not confirmed');
+      }
+      setState(() => _data = result);
+      _syncDashboardStatus(result);
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(
+          content: Text('تم استئناف استقبال الطلبات.'),
+        ));
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _refreshRequired = true;
+        _error =
+            'تعذّر تأكيد استئناف الاستقبال. أعد التحميل للتحقق من حالة الفرع.';
       });
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -496,9 +567,12 @@ class _OrderReceptionSettingsPageState
         ],
         FilledButton.icon(
           style: _actionStyle(),
-          onPressed: canPause ? () => _save(pausing: true) : null,
-          icon: const Icon(Icons.pause_circle_outline),
-          label: const Text('إيقاف الاستقبال'),
+          onPressed: _paused
+              ? (_canEdit ? _resume : null)
+              : (canPause ? () => _save(pausing: true) : null),
+          icon: Icon(
+              _paused ? Icons.play_circle_outline : Icons.pause_circle_outline),
+          label: Text(_paused ? 'استئناف الاستقبال الآن' : 'إيقاف الاستقبال'),
         ),
         if (unavailable != null) ...[
           const SizedBox(height: 10),

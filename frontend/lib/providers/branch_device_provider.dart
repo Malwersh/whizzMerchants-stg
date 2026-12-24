@@ -11,7 +11,7 @@ final branchDeviceProvider = StateNotifierProvider<BranchDeviceNotifier,
 const merchantDualModePreview =
     bool.fromEnvironment('MERCHANT_DUAL_MODE_PREVIEW');
 
-enum MerchantEntryChoice { administration, activation, modeSelection }
+enum MerchantEntryChoice { administration, modeSelection }
 
 final merchantEntryChoiceProvider =
     StateProvider<MerchantEntryChoice?>((ref) => null);

@@ -49,6 +49,12 @@ class BranchDraftFailure implements Exception {
   const BranchDraftFailure(this.message);
 }
 
+class MerchantEntryRequestFailure implements Exception {
+  const MerchantEntryRequestFailure(this.endpoint, this.status);
+  final String endpoint;
+  final int status;
+}
+
 class PersonOnboardingService {
   final http.Client client;
   PersonOnboardingService({http.Client? client})
@@ -115,6 +121,13 @@ class PersonOnboardingService {
             ? client.get(uri, headers: headers)
             : client.post(uri, headers: headers, body: jsonEncode(body)))
         .timeout(const Duration(seconds: 20));
+    final query = uri.queryParameters;
+    final entryRequest =
+        (route == 'person-profile' && query['view'] == 'entry_roles') ||
+            (route == 'branch-staff' && query['administration'] == 'true');
+    if (entryRequest && response.statusCode != 200) {
+      throw MerchantEntryRequestFailure(route, response.statusCode);
+    }
     final branchRequest = const {
       'branch-drafts',
       'branch-drafts/config',

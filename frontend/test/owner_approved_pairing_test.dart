@@ -160,14 +160,6 @@ class KitchenPairingFixture extends PersonOnboardingService {
 }
 
 void main() {
-  test('owner approval is available in a production build when enabled', () {
-    expect(
-      ownerApprovedPairing,
-      const bool.fromEnvironment('MERCHANT_OWNER_APPROVED_PAIRING',
-          defaultValue: true),
-    );
-  }, skip: const String.fromEnvironment('ENVIRONMENT') != 'production');
-
   testWidgets('kitchen QR is reviewed once and requires owner confirmation',
       (tester) async {
     final previous = MobileScannerPlatform.instance;
@@ -410,6 +402,65 @@ void main() {
     expect(find.text('تأكيد اعتماد هذا الجهاز'), findsOneWidget);
     expect(find.text('هذا ليس فرعي'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('expired pairing stays readable on phone and tablet',
+      (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    FlutterSecureStorage.setMockInitialValues({});
+    final service = PairingFixture()
+      ..pendingStatus =
+          (Completer<Map<String, dynamic>>()..complete({'state': 'EXPIRED'}));
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        home: Directionality(
+          textDirection: TextDirection.rtl,
+          child: SharedPairingRequestScreen(service: service),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    final status = find.text('انتهت صلاحية الرمز.');
+    final action = find.widgetWithText(FilledButton, 'إنشاء رمز جديد');
+    expect(tester.widget<Text>(status).style?.fontSize, 17);
+    expect(action.hitTestable(), findsOneWidget);
+
+    await tester.binding.setSurfaceSize(const Size(1032, 1376));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(status).style?.fontSize, 22);
+    expect(tester.getSize(action).width, lessThanOrEqualTo(440));
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    expect(service.operations, ['create', 'status', 'create']);
+    expect(find.text('012 345'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('pending pairing can keep waiting or explicitly cancel',
+      (tester) async {
+    final service = PairingFixture();
+    FlutterSecureStorage.setMockInitialValues({});
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(home: SharedPairingRequestScreen(service: service)),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('إلغاء طلب الربط'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('متابعة الانتظار'));
+    await tester.pumpAndSettle();
+    expect(service.operations, ['create']);
+    await tester.tap(find.text('إلغاء طلب الربط'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('إلغاء الطلب'));
+    await tester.pumpAndSettle();
+    expect(service.operations, ['create', 'cancel']);
+    expect(find.text('بدء طلب الربط'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

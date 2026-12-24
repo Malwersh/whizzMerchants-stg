@@ -28,6 +28,43 @@ class ActivationApi extends PersonOnboardingService {
 }
 
 void main() {
+  testWidgets('mode choices remain usable at phone and tablet text scales',
+      (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var administrationTaps = 0;
+    var storeTaps = 0;
+    for (final size in [
+      const Size(320, 568),
+      const Size(820, 1180),
+      const Size(1024, 600),
+    ]) {
+      await tester.binding.setSurfaceSize(size);
+      await tester.pumpWidget(MaterialApp(
+        key: ValueKey(size),
+        home: MediaQuery(
+          data: MediaQueryData(size: size, textScaler: TextScaler.linear(1.5)),
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: MerchantModeEntry(
+              onAdministration: () => administrationTaps++,
+              onStore: () => storeTaps++,
+            ),
+          ),
+        ),
+      ));
+      for (final label in ['إدارة النشاط التجاري', 'تشغيل النشاط']) {
+        final choice = find.text(label);
+        await tester.ensureVisible(choice);
+        await tester.pumpAndSettle();
+        await tester.tap(choice);
+        await tester.pumpAndSettle();
+      }
+      expect(tester.takeException(), isNull);
+    }
+    expect(administrationTaps, 3);
+    expect(storeTaps, 3);
+  });
+
   testWidgets('management back control shares the white sign-in scaffold',
       (tester) async {
     var wentBack = false;
@@ -42,8 +79,9 @@ void main() {
     expect(appBar, findsOneWidget);
     final scaffold = find.ancestor(of: appBar, matching: find.byType(Scaffold));
     expect(tester.widget<Scaffold>(scaffold).backgroundColor, Colors.white);
-    await tester
-        .tap(find.descendant(of: appBar, matching: find.byType(BackButton)));
+    await tester.tap(find.descendant(
+        of: appBar,
+        matching: find.byKey(const ValueKey('merchant-start-back'))));
     expect(wentBack, true);
   });
 

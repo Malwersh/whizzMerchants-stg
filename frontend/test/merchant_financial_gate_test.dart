@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whizz_merchants/providers/auth_provider_riverpod.dart';
+import 'package:whizz_merchants/screens/commercial_agreements_screen.dart';
 import 'package:whizz_merchants/services/merchant_financial_session_state.dart';
 import 'package:whizz_merchants/widgets/merchant_financial_gate.dart';
 class OwnerAuth extends AuthNotifier {
@@ -14,6 +15,23 @@ void main() {
   final session = MerchantFinancialSessionState.instance;
   setUp(session.clear);
   tearDown(session.clear);
+  if (merchantFinancialLockEnabled) {
+    testWidgets('offer funding asks the owner for financial verification',
+        (tester) async {
+      await tester.pumpWidget(ProviderScope(
+        overrides: [authProviderRiverpod.overrideWith((ref) => OwnerAuth())],
+        child: const MaterialApp(
+          home: CommercialAgreementsScreen(
+            businessId: 'branch1',
+            merchantOfferId: 'offer1',
+            forSharing: true,
+          ),
+        ),
+      ));
+      expect(find.text('بياناتك المالية خاصة'), findsOneWidget);
+      expect(find.text('تمويل العرض'), findsNothing);
+    });
+  }
   testWidgets('financial data is absent until verified and is destroyed on background', (tester) async {
     final auth = OwnerAuth();
     await tester.pumpWidget(ProviderScope(overrides: [authProviderRiverpod.overrideWith((ref) => auth)], child: const MaterialApp(home: MerchantFinancialGate(branchId: 'branch1', child: Text('PRIVATE_AMOUNT')))));

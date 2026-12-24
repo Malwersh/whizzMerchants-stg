@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../core/design_system/merchant_management_theme.dart';
+
 class MerchantOrderBoard extends StatelessWidget {
   static const maxWidth = 1640.0;
   static const _minColumnWidth = 332.0;
@@ -8,26 +10,37 @@ class MerchantOrderBoard extends StatelessWidget {
   static const _horizontalPadding = 16.0;
 
   final int itemCount;
+  final double? managementGutter;
   final IndexedWidgetBuilder itemBuilder;
 
   const MerchantOrderBoard({
     super.key,
     required this.itemCount,
     required this.itemBuilder,
+    this.managementGutter,
   });
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
         builder: (context, constraints) {
-          final availableWidth = (constraints.maxWidth - 2 * _horizontalPadding)
+          final gutter = managementGutter ?? _horizontalPadding;
+          final availableWidth = (constraints.maxWidth - 2 * gutter)
               .clamp(0.0, maxWidth)
               .toDouble();
-          final columns =
+          final legacyColumns =
               ((availableWidth + _gutter) / (_minColumnWidth + _gutter))
                   .floor()
                   .clamp(1, 4)
                   .toInt();
-          final boardWidth = columns == 1
+          final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          final columns = managementGutter == null
+              ? legacyColumns
+              : constraints.maxWidth < MerchantManagementTheme.twoColumnWidth
+                  ? 1
+                  : ((availableWidth + _gutter) / (280 * scale + _gutter))
+                      .floor()
+                      .clamp(1, constraints.maxWidth >= 1024 ? 3 : 2);
+          final boardWidth = managementGutter == null && columns == 1
               ? availableWidth.clamp(0.0, _maxSingleColumnWidth).toDouble()
               : availableWidth;
           return ListView.builder(

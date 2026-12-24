@@ -16,6 +16,10 @@ import 'secure_token_storage.dart';
 import 'token_refresh_service.dart';
 import '../utils/token_validator.dart';
 
+class GiftStockUnavailable implements Exception {
+  const GiftStockUnavailable();
+}
+
 class ApiService {
   final String baseUrl = AppConfig.baseUrl;
   String get _discountsBaseUrl =>
@@ -666,6 +670,17 @@ class ApiService {
         throw Exception('Failed to create discount: ${data['message']}');
       }
     } else {
+      if (response.statusCode == 409) {
+        try {
+          final data = jsonDecode(response.body);
+          if (data is Map<String, dynamic> &&
+              (data['code'] ?? data['message']) == 'GIFT_STOCK_UNAVAILABLE') {
+            throw const GiftStockUnavailable();
+          }
+        } on FormatException {
+          // Keep the existing failure path for non-JSON responses.
+        }
+      }
       throw Exception('Failed to create discount: ${response.body}');
     }
   }
@@ -1044,7 +1059,7 @@ class ApiService {
             'Authorization': 'Bearer $token',
           },
           body: jsonEncode({
-            'userId': userId,
+            if (userId.isNotEmpty) 'userId': userId,
             'status': isOnline ? 'online' : 'offline',
             'source': 'flutter_app',
           }),

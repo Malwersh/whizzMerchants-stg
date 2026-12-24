@@ -12,16 +12,18 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../config/app_config.dart';
 import '../core/design_system/design_system.dart';
 import '../providers/branch_device_provider.dart';
+import '../providers/language_provider_riverpod.dart';
 import '../services/person_onboarding_service.dart';
 import '../services/app_auth_service.dart';
 import '../services/secure_token_storage.dart';
 import 'auth/auth_surface.dart';
+import 'merchant_start_header.dart';
 import '../utils/decimal_digits.dart';
 
-bool get ownerApprovedPairing =>
-    (AppConfig.isStaging || AppConfig.isProduction) &&
-    const bool.fromEnvironment('MERCHANT_OWNER_APPROVED_PAIRING',
-        defaultValue: true);
+const ownerApprovedPairing = bool.fromEnvironment(
+  'MERCHANT_OWNER_APPROVED_PAIRING',
+  defaultValue: AppConfig.environment == 'staging',
+);
 
 class SharedPairingRequestScreen extends ConsumerStatefulWidget {
   const SharedPairingRequestScreen({super.key, this.onBack, this.service});
@@ -44,6 +46,7 @@ class _RequestState extends ConsumerState<SharedPairingRequestScreen>
   bool active = true;
   bool busy = false;
   bool expired = false;
+  bool _cancelDialogOpen = false;
   int delay = 5;
   String? error;
 
@@ -144,7 +147,12 @@ class _RequestState extends ConsumerState<SharedPairingRequestScreen>
 
   void schedule() {
     poll?.cancel();
-    if (mounted && active && !busy && !expired && request != null) {
+    if (mounted &&
+        active &&
+        !busy &&
+        !expired &&
+        !_cancelDialogOpen &&
+        request != null) {
       poll = Timer(Duration(seconds: delay), refresh);
     }
   }
@@ -234,180 +242,386 @@ class _RequestState extends ConsumerState<SharedPairingRequestScreen>
     }
   }
 
+  Future<void> _leavePendingRequest() async {
+    if (busy || _cancelDialogOpen) return;
+    if (request != null && !expired && approval == null) {
+      _cancelDialogOpen = true;
+      poll?.cancel();
+      final cancel = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(_label('إلغاء طلب الربط؟', 'Cancel pairing?')),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(_label('إلغاء الطلب', 'Cancel request')),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFFFCA22),
+                foregroundColor: WhizzColors.secondary,
+              ),
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(_label('متابعة الانتظار', 'Keep waiting')),
+            ),
+          ],
+        ),
+      );
+      _cancelDialogOpen = false;
+      if (!mounted) return;
+      if (cancel != true) {
+        schedule();
+        return;
+      }
+      if (!expired) {
+        await finish(false);
+        if (!mounted || request != null) return;
+      }
+    }
+    final onBack = widget.onBack;
+    if (onBack != null) {
+      onBack();
+    } else {
+      await Navigator.maybePop(context);
+    }
+  }
+
+  String _label(String arabic, String english) =>
+      ref.read(languageProviderRiverpod).languageCode == 'en'
+          ? english
+          : arabic;
+
+  Widget _pairingCodes(BuildContext context, Map<String, dynamic> current) {
+    final title = Theme.of(context).textTheme.titleMedium?.copyWith(
+          fontSize: 18,
+          fontWeight: FontWeight.w700,
+          color: WhizzColors.secondary,
+        );
+    return LayoutBuilder(builder: (context, constraints) {
+      final wide = constraints.maxWidth >= 570;
+      final compact = MediaQuery.sizeOf(context).height <= 720;
+      final qrSize = compact
+          ? min(wide ? 270.0 : 225.0, MediaQuery.sizeOf(context).height * .32)
+          : (wide ? 270.0 : 225.0);
+      final qr = Column(mainAxisSize: MainAxisSize.min, children: [
+        Container(
+          decoration: wide
+              ? null
+              : BoxDecoration(
+                  border: Border.all(color: WhizzColors.borderPrimary),
+                  borderRadius: BorderRadius.circular(17),
+                ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              QrImageView(
+                data: current['qr'] as String,
+                size: qrSize,
+                padding: const EdgeInsets.all(16),
+                backgroundColor: Colors.white,
+                errorCorrectionLevel: QrErrorCorrectLevel.H,
+                eyeStyle: const QrEyeStyle(
+                  eyeShape: QrEyeShape.square,
+                  color: Color(0xFF062456),
+                ),
+                dataModuleStyle: const QrDataModuleStyle(
+                  dataModuleShape: QrDataModuleShape.square,
+                  color: Color(0xFF062456),
+                ),
+              ),
+              Container(
+                color: Colors.white,
+                padding: const EdgeInsets.all(3),
+                child: Image.asset(
+                  'assets/images/wizz-pairing-mark.png',
+                  width: qrSize * .089,
+                  height: qrSize * .089,
+                  excludeFromSemantics: true,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ]);
+      final digits = (current['manual'] as String).replaceFirstMapped(
+        RegExp(r'^([0-9]{3})([0-9]{3})$'),
+        (match) => '${match[1]} ${match[2]}',
+      );
+      final manual = Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(_label('أو أدخل الرمز يدويًا', 'Or enter the code manually'),
+            textAlign: TextAlign.center,
+            style: title?.copyWith(
+                fontSize: wide ? 20 : 16, fontWeight: FontWeight.w500)),
+        const SizedBox(height: 8),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 335),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF2F6FA),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Flexible(
+                  child: Text(
+                    digits,
+                    textDirection: TextDirection.ltr,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      letterSpacing: 2,
+                      fontWeight: FontWeight.w700,
+                      fontSize: wide ? 34 : 25,
+                    ),
+                  ),
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    textStyle: TextStyle(fontSize: wide ? 17 : 15),
+                  ),
+                  icon: const Icon(Icons.copy_outlined, size: 19),
+                  label: Text(_label('نسخ', 'Copy')),
+                  onPressed: () async {
+                    await Clipboard.setData(
+                      ClipboardData(text: current['manual'] as String),
+                    );
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('تم نسخ الرمز')),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          children: [
+            const Icon(Icons.circle, size: 9, color: Color(0xFFFFCA22)),
+            Text(_label('بانتظار موافقة المالك', 'Waiting for approval'),
+                style: TextStyle(
+                    fontSize: wide ? 18 : 15, fontWeight: FontWeight.w700)),
+            Text(
+              '${(secondsLeft ~/ 60).toString().padLeft(2, '0')}:'
+              '${(secondsLeft % 60).toString().padLeft(2, '0')}',
+              textDirection: TextDirection.ltr,
+              style: TextStyle(
+                  fontSize: wide ? 20 : 16,
+                  fontWeight: FontWeight.w700,
+                  color: WhizzColors.secondary),
+            ),
+          ],
+        ),
+      ]);
+      if (wide) {
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 22),
+          decoration: BoxDecoration(
+            border: Border.all(color: WhizzColors.borderPrimary),
+            borderRadius: BorderRadius.circular(24),
+          ),
+          child: Row(children: [
+            Expanded(child: qr),
+            Container(width: 1, height: 132, color: WhizzColors.borderPrimary),
+            Expanded(child: manual),
+          ]),
+        );
+      }
+      return Column(children: [qr, const SizedBox(height: 14), manual]);
+    });
+  }
+
   @override
   Widget build(BuildContext context) => AuthSurface(
-          child: Scaffold(
+      fontFamily: 'Noto Sans Arabic',
+      child: Scaffold(
         backgroundColor: Colors.white,
-        appBar: AppBar(
-          elevation: 0,
-          scrolledUnderElevation: 0,
-          surfaceTintColor: Colors.transparent,
-          leading: widget.onBack == null
-              ? null
-              : BackButton(onPressed: widget.onBack),
+        appBar: MerchantStartAppBar(
+          viewport: MediaQuery.sizeOf(context),
+          onBack:
+              widget.onBack != null || ModalRoute.of(context)?.canPop == true
+                  ? _leavePendingRequest
+                  : null,
+          onLanguage: () =>
+              ref.read(languageProviderRiverpod.notifier).toggleLanguage(),
         ),
         body: SafeArea(
           top: false,
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(24, 12, 24, 32),
-                children: [
-                  Text('تفعيل جهاز التشغيل',
-                      style: Theme.of(context).textTheme.headlineSmall),
-                  const SizedBox(height: 12),
-                  if (error != null) ...[
-                    Semantics(
-                        liveRegion: true,
-                        child: Text(error!,
-                            style: TextStyle(
-                                color: Theme.of(context).colorScheme.error))),
-                    const SizedBox(height: 16),
-                  ],
-                  if (expired) ...[
-                    const Text('انتهت صلاحية الرمز.'),
-                    const SizedBox(height: 24),
-                    FilledButton(
-                        onPressed: busy ? null : () => start(replace: true),
-                        child: const Text('إنشاء رمز جديد')),
-                  ] else if (approval case final details?) ...[
-                    Text('تمت موافقة المالك',
-                        style: Theme.of(context).textTheme.titleMedium),
-                    const SizedBox(height: 16),
-                    for (final (label, field) in [
-                      ('النشاط', 'businessName'),
-                      ('الفرع', 'branchName'),
-                      ('اسم الجهاز', 'name'),
-                    ]) ...[
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(label),
-                        subtitle: Text(details[field] as String? ?? ''),
-                      ),
-                      const Divider(height: 1, color: Color(0xFFE3E8EF)),
-                    ],
-                    const SizedBox(height: 24),
-                    FilledButton(
-                        onPressed: busy ? null : () => finish(true),
-                        child: const Text('تأكيد اعتماد هذا الجهاز')),
-                    TextButton(
-                        onPressed: busy ? null : () => finish(false),
-                        child: const Text('هذا ليس فرعي')),
-                  ] else if (request case final current?) ...[
-                    const Text(
-                      'على هاتف المالك، افتح إدارة النشاط التجاري ← أجهزة الفرع.',
-                    ),
-                    const SizedBox(height: 24),
-                    const Text('امسح رمز QR', textAlign: TextAlign.center),
-                    const SizedBox(height: 8),
-                    Center(
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          QrImageView(
-                            data: current['qr'] as String,
-                            size: 210,
-                            padding: const EdgeInsets.all(16),
-                            backgroundColor: Colors.white,
-                            errorCorrectionLevel: QrErrorCorrectLevel.H,
-                            eyeStyle: const QrEyeStyle(
-                              eyeShape: QrEyeShape.square,
-                              color: Color(0xFF062456),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final wide = constraints.maxWidth >= 640;
+              final viewport = constraints.maxHeight;
+              final messageStyle = TextStyle(
+                color: WhizzColors.onSurfaceVariant,
+                fontSize: wide ? 22 : 17,
+                fontWeight: FontWeight.w500,
+              );
+              final actionTextStyle = TextStyle(
+                fontSize: wide ? 20 : 16,
+                fontWeight: FontWeight.w700,
+              );
+              final primaryActionStyle = FilledButton.styleFrom(
+                minimumSize: Size(0, wide ? 58 : 48),
+                textStyle: actionTextStyle,
+              );
+              final secondaryActionStyle = TextButton.styleFrom(
+                textStyle: actionTextStyle,
+              );
+              return SingleChildScrollView(
+                padding: EdgeInsets.symmetric(
+                    horizontal: MerchantStartHeader.horizontalInset(
+                        constraints.maxWidth)),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: viewport),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: wide ? 805 : 480),
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 20, bottom: 60),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              _label(
+                                  'تفعيل جهاز التشغيل', 'Activate this device'),
+                              textAlign: TextAlign.center,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .headlineSmall
+                                  ?.copyWith(
+                                    color: WhizzColors.secondary,
+                                    fontSize: wide ? 38 : 25,
+                                    fontWeight: FontWeight.w800,
+                                  ),
                             ),
-                            dataModuleStyle: const QrDataModuleStyle(
-                              dataModuleShape: QrDataModuleShape.square,
-                              color: Color(0xFF062456),
-                            ),
-                          ),
-                          Container(
-                            color: Colors.white,
-                            padding: const EdgeInsets.all(3),
-                            child: Image.asset(
-                              'assets/images/wizz-pairing-mark.png',
-                              width: 20,
-                              height: 20,
-                              excludeFromSemantics: true,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Row(
-                      children: [
-                        Expanded(child: Divider(color: Color(0xFFE3E8EF))),
-                        Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 16),
-                          child: Text('أو'),
+                            const SizedBox(height: 12),
+                            if (error != null) ...[
+                              Semantics(
+                                  liveRegion: true,
+                                  child: Text(error!,
+                                      textAlign: TextAlign.center,
+                                      style: messageStyle.copyWith(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .error))),
+                              const SizedBox(height: 16),
+                            ],
+                            if (expired) ...[
+                              Semantics(
+                                liveRegion: true,
+                                child: Text(
+                                  _label(
+                                      'انتهت صلاحية الرمز.', 'Code expired.'),
+                                  textAlign: TextAlign.center,
+                                  style: messageStyle,
+                                ),
+                              ),
+                              const SizedBox(height: 24),
+                              Center(
+                                child: ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 440),
+                                  child: SizedBox(
+                                    width: double.infinity,
+                                    child: FilledButton(
+                                      style: primaryActionStyle,
+                                      onPressed: busy
+                                          ? null
+                                          : () => start(replace: true),
+                                      child: Text(
+                                        _label('إنشاء رمز جديد',
+                                            'Request a new code'),
+                                        textAlign: TextAlign.center,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ] else if (approval case final details?) ...[
+                              Text(
+                                  _label('تمت موافقة المالك',
+                                      'Approved by the owner'),
+                                  style: messageStyle),
+                              const SizedBox(height: 16),
+                              for (final (label, field) in [
+                                ('النشاط', 'businessName'),
+                                ('الفرع', 'branchName'),
+                                ('اسم الجهاز', 'name'),
+                              ]) ...[
+                                ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text(label, style: actionTextStyle),
+                                  subtitle: Text(
+                                      details[field] as String? ?? '',
+                                      style: messageStyle),
+                                ),
+                                const Divider(
+                                    height: 1, color: Color(0xFFE3E8EF)),
+                              ],
+                              const SizedBox(height: 24),
+                              FilledButton(
+                                  style: primaryActionStyle,
+                                  onPressed: busy ? null : () => finish(true),
+                                  child: Text(_label('تأكيد اعتماد هذا الجهاز',
+                                      'Confirm this device'))),
+                              TextButton(
+                                  style: secondaryActionStyle,
+                                  onPressed: busy ? null : () => finish(false),
+                                  child: Text(_label('هذا ليس فرعي',
+                                      'This is not my branch'))),
+                            ] else if (request case final current?) ...[
+                              Text(
+                                _label(
+                                  'من هاتف المالك، افتح «إدارة النشاط التجاري» ثم «أجهزة الفرع» وامسح الرمز.',
+                                  'On the owner’s phone, open Manage business, then Branch devices and scan the code.',
+                                ),
+                                textAlign: TextAlign.center,
+                                style: messageStyle,
+                              ),
+                              const SizedBox(height: 24),
+                              _pairingCodes(context, current),
+                              const SizedBox(height: 10),
+                              TextButton(
+                                style: secondaryActionStyle,
+                                onPressed: busy ? null : _leavePendingRequest,
+                                child: Text(_label(
+                                    'إلغاء طلب الربط', 'Cancel request')),
+                              ),
+                            ] else ...[
+                              Text(
+                                  _label(
+                                      'أنشئ طلب الربط ليوافق عليه مالك النشاط.',
+                                      'Create a pairing request for the owner to approve.'),
+                                  textAlign: TextAlign.center,
+                                  style: messageStyle),
+                              const SizedBox(height: 24),
+                              FilledButton(
+                                  style: primaryActionStyle,
+                                  onPressed: busy ? null : () => start(),
+                                  child: Text(_label(
+                                      'بدء طلب الربط', 'Start pairing'))),
+                            ],
+                            if (request == null && error != null)
+                              TextButton(
+                                  style: secondaryActionStyle,
+                                  onPressed:
+                                      busy ? null : () => start(replace: true),
+                                  child: Text(_label('إنشاء طلب بديل',
+                                      'Create a new request'))),
+                          ],
                         ),
-                        Expanded(child: Divider(color: Color(0xFFE3E8EF))),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    const Text('أدخل الرمز يدويًا',
-                        textAlign: TextAlign.center),
-                    Text(
-                      (current['manual'] as String).replaceFirstMapped(
-                          RegExp(r'^([0-9]{3})([0-9]{3})$'),
-                          (match) => '${match[1]} ${match[2]}'),
-                      textDirection: TextDirection.ltr,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.displaySmall?.copyWith(
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                        letterSpacing: 3,
                       ),
                     ),
-                    Center(
-                      child: TextButton.icon(
-                        icon: const Icon(Icons.copy_outlined, size: 18),
-                        label: const Text('نسخ الرمز'),
-                        onPressed: () async {
-                          await Clipboard.setData(
-                            ClipboardData(text: current['manual'] as String),
-                          );
-                          if (!context.mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('تم نسخ الرمز')),
-                          );
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    const Text('بانتظار موافقة المالك',
-                        textAlign: TextAlign.center),
-                    const SizedBox(height: 4),
-                    Text.rich(
-                      TextSpan(children: [
-                        const TextSpan(text: 'ينتهي خلال '),
-                        TextSpan(
-                          text: '\u200e'
-                              '${(secondsLeft ~/ 60).toString().padLeft(2, '0')}:'
-                              '${(secondsLeft % 60).toString().padLeft(2, '0')}'
-                              '\u200e',
-                        ),
-                      ]),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 8),
-                    TextButton(
-                      onPressed: busy ? null : () => finish(false),
-                      child: const Text('إلغاء طلب الربط'),
-                    ),
-                  ] else ...[
-                    const Text('أنشئ طلب الربط ليوافق عليه مالك النشاط.'),
-                    const SizedBox(height: 24),
-                    FilledButton(
-                        onPressed: busy ? null : () => start(),
-                        child: const Text('بدء طلب الربط')),
-                  ],
-                  if (request == null && error != null)
-                    TextButton(
-                        onPressed: busy ? null : () => start(replace: true),
-                        child: const Text('إنشاء طلب بديل')),
-                ],
-              ),
-            ),
+                  ),
+                ),
+              );
+            },
           ),
         ),
       ));

@@ -1,5 +1,6 @@
 import '../../utils/decimal_digits.dart';
 import 'auth_surface.dart';
+import '../merchant_start_header.dart';
 import '../delete_account_screen.dart';
 import '../../services/account_deletion_service.dart';
 import 'dart:async';
@@ -34,11 +35,9 @@ class AuthScreen extends ConsumerStatefulWidget {
 }
 
 class _AuthScreenState extends ConsumerState<AuthScreen>
-    with TickerProviderStateMixin, WidgetsBindingObserver {
+    with WidgetsBindingObserver {
   static const _actionRadius =
       BorderRadius.all(Radius.circular(AppDimensions.borderRadiusFull));
-
-  late TabController _tabController;
 
   // Phone OTP login
   final _loginFormKey = GlobalKey<FormState>();
@@ -56,7 +55,6 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _tabController = TabController(length: 2, vsync: this);
     _phoneController.text = widget.initialPhone ?? '';
 
     // Note: Token validation and clearing is handled by SessionProvider
@@ -67,7 +65,6 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     AppAuthService.cancelPhoneChallenge(_challengeRevision);
-    _tabController.dispose();
     _phoneController.dispose();
     _otpController.dispose();
     _resendTimer?.cancel();
@@ -89,159 +86,254 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     });
   }
 
+  void _changePhoneNumber() {
+    if (_isBusy) return;
+    AppAuthService.cancelPhoneChallenge(_challengeRevision);
+    _resendTimer?.cancel();
+    setState(() {
+      _codeSent = false;
+      _otpController.clear();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final goBack = _codeSent ? _changePhoneNumber : widget.onBack;
+    final canPop = ModalRoute.of(context)?.canPop == true;
+    final viewport = MediaQuery.sizeOf(context);
     return AuthSurface(
-        child: Scaffold(
-      backgroundColor: Colors.white,
-      appBar: widget.onBack == null
-          ? null
-          : AppBar(
-              automaticallyImplyLeading: false,
-              toolbarHeight: 48,
-              elevation: 0,
-              scrolledUnderElevation: 0,
-              surfaceTintColor: Colors.transparent,
-              leading: BackButton(onPressed: widget.onBack),
-            ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            // Header with logo and title
-            _buildModernHeader(),
-
-            // Tab bar
-            if (!widget.loginOnly) _buildModernTabBar(),
-            if (!widget.loginOnly)
-              FutureBuilder<bool>(
-                future: AccountDeletionService.hasSavedAccountReceipt(),
-                builder: (context, snapshot) => snapshot.data == true
-                    ? TextButton(
-                        onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                                builder: (_) => const DeleteAccountScreen(
-                                    scope: 'ACCOUNT'))),
-                        child: const Text('متابعة طلب حذف الحساب'))
-                    : const SizedBox.shrink(),
-              ),
-
-            // Tab views
-            Expanded(
-              child: widget.loginOnly
-                  ? _buildLoginTab()
-                  : TabBarView(
-                      controller: _tabController,
-                      children: [_buildLoginTab(), _buildSignupTab()],
+      fontFamily: 'Noto Sans Arabic',
+      child: Scaffold(
+        backgroundColor: Colors.white,
+        appBar: MerchantStartAppBar(
+          viewport: viewport,
+          onBack: goBack ?? (canPop ? () => Navigator.maybePop(context) : null),
+          onLanguage: () =>
+              ref.read(languageProviderRiverpod.notifier).toggleLanguage(),
+        ),
+        body: SafeArea(
+          top: false,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.maxWidth;
+              final wide = width >= 980;
+              final tablet = width >= 640;
+              final compact = constraints.maxHeight < 535;
+              final brand = _buildAuthBrand(
+                width: wide
+                    ? 304
+                    : tablet
+                        ? 220
+                        : compact
+                            ? 110
+                            : 122,
+                fontSize: wide
+                    ? 25
+                    : tablet
+                        ? 21
+                        : 14,
+              );
+              final form = Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildModernHeader(centered: !wide, large: tablet),
+                  if (!widget.loginOnly && !_codeSent) _buildAuthChoices(),
+                  if (!widget.loginOnly && !_codeSent)
+                    FutureBuilder<bool>(
+                      future: AccountDeletionService.hasSavedAccountReceipt(),
+                      builder: (context, snapshot) => snapshot.data == true
+                          ? TextButton(
+                              onPressed: () => Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                      builder: (_) => const DeleteAccountScreen(
+                                          scope: 'ACCOUNT'))),
+                              child: const Text('متابعة طلب حذف الحساب'))
+                          : const SizedBox.shrink(),
                     ),
-            ),
-          ],
+                  _buildLoginTab(),
+                ],
+              );
+              final inset = width <= 365
+                  ? 14.0
+                  : tablet
+                      ? width * .06
+                      : 18.0;
+              return SingleChildScrollView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: EdgeInsets.symmetric(horizontal: inset),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: Center(
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                          top: compact ? 12 : 24, bottom: compact ? 24 : 84),
+                      child: wide
+                          ? ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 1020),
+                              child: Row(
+                                children: [
+                                  Expanded(child: brand),
+                                  SizedBox(
+                                    width: (width - inset * 2)
+                                            .clamp(0.0, 1020.0)
+                                            .toDouble() *
+                                        .08,
+                                  ),
+                                  Expanded(
+                                      child: Center(
+                                          child: ConstrainedBox(
+                                    constraints:
+                                        const BoxConstraints(maxWidth: 430),
+                                    child: form,
+                                  ))),
+                                ],
+                              ),
+                            )
+                          : ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 430),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  if (MediaQuery.viewInsetsOf(context).bottom ==
+                                      0) ...[
+                                    brand,
+                                    SizedBox(height: compact ? 26 : 36),
+                                  ],
+                                  form,
+                                ],
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
         ),
       ),
-    ));
-  }
-
-  Widget _buildModernHeader() {
-    final localizations = AppLocalizations.of(context)!;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
-      child: Column(
-        children: [
-          Image.asset(
-            'assets/images/wizz-wordmark-blue.png',
-            width: 114,
-            height: 48,
-            fit: BoxFit.contain,
-            excludeFromSemantics: true,
-          ),
-          const SizedBox(height: 7),
-          Text(
-            'شركة الانطلاق الخاطف',
-            textAlign: TextAlign.center,
-            style: AppTypography.titleSmall.copyWith(
-              color: WhizzColors.secondary,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 18),
-          Text(
-            localizations.merchantAuthWelcome,
-            textAlign: TextAlign.center,
-            style: AppTypography.headlineSmall.copyWith(
-              color: WhizzColors.secondary,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 5),
-          Text(
-            localizations.merchantAuthSubtitle,
-            textAlign: TextAlign.center,
-            style: AppTypography.bodyMedium.copyWith(
-              color: WhizzColors.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
     );
   }
 
-  Widget _buildMerchantAppLabel() {
-    return Text(
-      AppLocalizations.of(context)!.merchantAppName,
-      textAlign: TextAlign.center,
-      style: AppTypography.labelLarge.copyWith(
-        color: WhizzColors.onSurfaceVariant,
-        fontWeight: FontWeight.w600,
-      ),
+  Widget _buildAuthBrand({required double width, required double fontSize}) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Image.asset(
+          'assets/images/wizz-wordmark-blue.png',
+          width: width,
+          fit: BoxFit.contain,
+          excludeFromSemantics: true,
+        ),
+        const SizedBox(height: 10),
+        Text(
+          'شركة الانطلاق الخاطف',
+          textAlign: TextAlign.center,
+          style: AppTypography.titleSmall.copyWith(
+            fontSize: fontSize,
+            color: WhizzColors.secondary,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ],
     );
   }
 
-  Widget _buildModernTabBar() {
+  Widget _buildModernHeader({required bool centered, required bool large}) {
+    final localizations = AppLocalizations.of(context)!;
+    final english = Localizations.localeOf(context).languageCode == 'en';
+    return Column(
+      crossAxisAlignment:
+          centered ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+      children: [
+        Text(
+          _codeSent
+              ? (english ? 'Verify your phone' : 'تحقّق من رقم هاتفك')
+              : localizations.merchantAuthWelcome,
+          textAlign: centered ? TextAlign.center : TextAlign.start,
+          style: AppTypography.headlineSmall.copyWith(
+            fontFamily: 'Noto Sans Arabic',
+            fontSize: large ? 34 : 21,
+            color: WhizzColors.secondary,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          _codeSent ? (_phoneE164 ?? '') : localizations.merchantAuthSubtitle,
+          textDirection: _codeSent ? TextDirection.ltr : null,
+          textAlign: centered ? TextAlign.center : TextAlign.start,
+          style: AppTypography.bodyMedium.copyWith(
+            fontSize: large ? 19 : 15,
+            color: WhizzColors.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAuthChoices() {
     final localizations = AppLocalizations.of(context)!;
 
+    final large = MediaQuery.sizeOf(context).width >= 640;
+    final labelSize = large ? 18.0 : 15.0;
+    const radius = BorderRadius.all(Radius.circular(14));
     return Container(
-      margin: EdgeInsets.symmetric(horizontal: AppSpacing.xl),
-      padding: EdgeInsets.all(AppSpacing.xxs),
-      decoration: BoxDecoration(
-        color: WhizzColors.surface,
-        borderRadius: _actionRadius,
-        border: Border.all(color: WhizzColors.borderPrimary, width: 1),
-        boxShadow: [
-          BoxShadow(
-            color: WhizzColors.shadow.withValues(alpha: 0.08),
-            blurRadius: AppSpacing.md,
-            offset: Offset(0, AppSpacing.xxs),
-          ),
-        ],
+      key: const ValueKey('merchant-auth-choices'),
+      margin: const EdgeInsets.only(top: 28, bottom: 2),
+      padding: const EdgeInsets.all(4),
+      decoration: const BoxDecoration(
+        color: Color(0xFFEFF3F8),
+        borderRadius: radius,
       ),
-      child: TabBar(
-        controller: _tabController,
-        onTap: (_) => FocusManager.instance.primaryFocus?.unfocus(),
-        indicator: BoxDecoration(
-          color: WhizzColors.primary,
-          borderRadius: _actionRadius,
-          boxShadow: WhizzColors.elevation(2),
-        ),
-        labelColor: WhizzColors.secondary,
-        unselectedLabelColor: WhizzColors.secondary,
-        labelStyle: AppTypography.labelLarge.copyWith(
-          fontWeight: FontWeight.bold,
-          fontSize: 16.0, // Increased for better readability
-        ),
-        unselectedLabelStyle: AppTypography.labelLarge.copyWith(
-          fontWeight: FontWeight.w500,
-          fontSize: 16.0, // Increased for better readability
-        ),
-        indicatorSize: TabBarIndicatorSize.tab,
-        dividerColor: Colors.transparent,
-        overlayColor: WidgetStateProperty.all(Colors.transparent),
-        tabs: [
-          Tab(
-            height: 56.0, // Material Design recommended height for tabs
-            text: localizations.login,
+      child: Row(
+        children: [
+          Expanded(
+            child: Semantics(
+              selected: true,
+              child: Container(
+                alignment: Alignment.center,
+                constraints: BoxConstraints(minHeight: large ? 50 : 44),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  boxShadow: WhizzColors.elevation(2),
+                  borderRadius: radius,
+                ),
+                child: Text(
+                  localizations.login,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: WhizzColors.secondary,
+                    fontSize: labelSize,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
           ),
-          Tab(
-            height: 56.0, // Material Design recommended height for tabs
-            text: 'إنشاء حساب',
+          Expanded(
+            child: TextButton(
+              style: TextButton.styleFrom(
+                foregroundColor: WhizzColors.secondary,
+                minimumSize: Size(0, large ? 50 : 44),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                textStyle: TextStyle(fontSize: labelSize),
+              ),
+              onPressed: _isBusy
+                  ? null
+                  : () {
+                      selectLoginIntent(ref, LoginIntent.owner);
+                      _openRegistration(
+                        phone: AppAuthService.normalizeIraqiPhone(
+                          _phoneController.text,
+                        ),
+                      );
+                    },
+              child: Text(localizations.createAccount,
+                  textAlign: TextAlign.center),
+            ),
           ),
         ],
       ),
@@ -377,241 +469,128 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
         ? Duration.zero
         : const Duration(milliseconds: 250);
 
-    return SingleChildScrollView(
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: EdgeInsets.all(AppSpacing.xl),
-      child: Form(
-        key: _loginFormKey,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (!widget.resolveRoleAfterSignIn)
-              _buildLoginRoleSelector(
-                  localizations, intent, transitionDuration),
-            if (!widget.resolveRoleAfterSignIn)
-              AnimatedCrossFade(
-                duration: transitionDuration,
-                sizeCurve: Curves.easeInOutCubic,
-                crossFadeState: intent == LoginIntent.employee
-                    ? CrossFadeState.showSecond
-                    : CrossFadeState.showFirst,
-                firstChild: const SizedBox(width: double.infinity),
-                secondChild: _buildEmployeeSignup(localizations),
-              ),
-            SizedBox(height: AppSpacing.lg),
-
-            if (!_codeSent) ...[
-              _buildModernTextField(
-                controller: _phoneController,
-                label: localizations.phoneNumber,
-                hint: '07XX XXX XXXX',
-                icon: Icons.phone_iphone,
-                keyboardType: TextInputType.phone,
-                onSubmitted: () => _sendCode(),
-                onChanged: (_) {
-                  if (!_isBusy || _codeSent) return;
-                  AppAuthService.cancelPhoneChallenge(_challengeRevision);
-                  _requestEpoch++;
-                  _challengeRevision = null;
-                  setState(() => _isBusy = false);
-                  widget.onBusyChanged?.call(false);
-                },
-                validator: (value) {
-                  if (value == null || value.trim().isEmpty) {
-                    return localizations.phoneRequired;
-                  }
-                  if (AppAuthService.normalizeIraqiPhone(value) == null) {
-                    return localizations.invalidIraqiPhone;
-                  }
-                  return null;
-                },
-              ),
-            ] else ...[
-              Text(
-                localizations.otpSentTo(_phoneE164 ?? ''),
-                textAlign: TextAlign.center,
-                style: AppTypography.bodyLarge.copyWith(
-                  color: WhizzColors.textSecondary,
-                ),
-              ),
-              SizedBox(height: AppSpacing.lg),
-              _buildModernTextField(
-                controller: _otpController,
-                label: localizations.verificationCode,
-                hint: '••••••',
-                icon: Icons.sms_outlined,
-                keyboardType: TextInputType.number,
-                onSubmitted: _verifyCode,
-                validator: (value) {
-                  if (value == null ||
-                      !RegExp(r'^\d{6}$')
-                          .hasMatch(asciiDecimalDigits(value).trim())) {
-                    return localizations.enterSixDigitCode;
-                  }
-                  return null;
-                },
-              ),
-              SizedBox(height: AppSpacing.sm),
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                children: [
-                  TextButton(
-                    onPressed: _isBusy
-                        ? null
-                        : () => setState(() {
-                              AppAuthService.cancelPhoneChallenge(
-                                  _challengeRevision);
-                              _codeSent = false;
-                              _otpController.clear();
-                              _resendTimer?.cancel();
-                            }),
-                    child: Text(localizations.changeNumber),
-                  ),
-                  TextButton(
-                    onPressed: (_resendSeconds > 0 || _isBusy)
-                        ? null
-                        : () => _sendCode(isResend: true),
-                    child: Text(
-                      _resendSeconds > 0
-                          ? localizations.resendCodeIn(_resendSeconds)
-                          : localizations.resendCode,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-
-            SizedBox(height: AppSpacing.xxl),
-
-            Container(
-              width: double.infinity,
-              decoration: BoxDecoration(
-                color: WhizzColors.secondary,
-                borderRadius: _actionRadius,
-                boxShadow: WhizzColors.elevation(3),
-              ),
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: _isBusy
-                      ? null
-                      : () => _codeSent ? _verifyCode() : _sendCode(),
-                  borderRadius: _actionRadius,
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(vertical: AppSpacing.lg),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        if (_isBusy)
-                          SizedBox(
-                            width: AppSpacing.lg,
-                            height: AppSpacing.lg,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: WhizzColors.primary,
-                            ),
-                          )
-                        else
-                          Icon(
-                            _codeSent ? Icons.verified_user : Icons.sms,
-                            color: WhizzColors.primary,
-                            size: AppSpacing.lg,
-                          ),
-                        SizedBox(width: AppSpacing.sm),
-                        Flexible(
-                          child: Text(
-                            _codeSent
-                                ? localizations.verifyAndSignIn
-                                : localizations.sendCode,
-                            textAlign: TextAlign.center,
-                            style: AppTypography.titleMedium.copyWith(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+    return Form(
+      key: _loginFormKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!widget.resolveRoleAfterSignIn)
+            _buildLoginRoleSelector(localizations, intent, transitionDuration),
+          if (!widget.resolveRoleAfterSignIn)
+            AnimatedCrossFade(
+              duration: transitionDuration,
+              sizeCurve: Curves.easeInOutCubic,
+              crossFadeState: intent == LoginIntent.employee
+                  ? CrossFadeState.showSecond
+                  : CrossFadeState.showFirst,
+              firstChild: const SizedBox(width: double.infinity),
+              secondChild: _buildEmployeeSignup(localizations),
             ),
-
-            SizedBox(height: AppSpacing.xl),
-
-            // Language Switcher
-            Consumer(
-              builder: (context, ref, child) {
-                final currentLocale = ref.watch(languageProviderRiverpod);
-                final languageNotifier = ref.read(
-                  languageProviderRiverpod.notifier,
-                );
-                final isEnglish = currentLocale.languageCode == 'en';
-
-                return Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    // English button
-                    GestureDetector(
-                      onTap: () {
-                        if (!isEnglish) {
-                          languageNotifier.toggleLanguage();
-                        }
-                      },
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          vertical: AppSpacing.sm,
-                          horizontal: AppSpacing.md,
-                        ),
-                        child: Text(
-                          'English',
-                          style: AppTypography.bodyMedium.copyWith(
-                            color: isEnglish
-                                ? WhizzColors.secondary
-                                : WhizzColors.textSecondary,
-                            fontWeight:
-                                isEnglish ? FontWeight.bold : FontWeight.normal,
-                          ),
-                        ),
-                      ),
-                    ),
-
-                    // Spacing between languages
-                    SizedBox(width: AppSpacing.xs),
-
-                    // Arabic button
-                    GestureDetector(
-                      onTap: () {
-                        if (isEnglish) {
-                          languageNotifier.toggleLanguage();
-                        }
-                      },
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          vertical: AppSpacing.sm,
-                          horizontal: AppSpacing.md,
-                        ),
-                        child: Text(
-                          'عربي',
-                          style: AppTypography.bodyMedium.copyWith(
-                            color: !isEnglish
-                                ? WhizzColors.secondary
-                                : WhizzColors.textSecondary,
-                            fontWeight: !isEnglish
-                                ? FontWeight.bold
-                                : FontWeight.normal,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                );
+          SizedBox(height: AppSpacing.lg),
+          if (!_codeSent) ...[
+            _buildModernTextField(
+              controller: _phoneController,
+              label: localizations.phoneNumber,
+              hint: '7XX XXX XXXX',
+              keyboardType: TextInputType.phone,
+              onSubmitted: () => _sendCode(),
+              onChanged: (_) {
+                if (!_isBusy || _codeSent) return;
+                AppAuthService.cancelPhoneChallenge(_challengeRevision);
+                _requestEpoch++;
+                _challengeRevision = null;
+                setState(() => _isBusy = false);
+                widget.onBusyChanged?.call(false);
+              },
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return localizations.phoneRequired;
+                }
+                if (AppAuthService.normalizeIraqiPhone(value) == null) {
+                  return localizations.invalidIraqiPhone;
+                }
+                return null;
               },
             ),
-            const SizedBox(height: AppSpacing.md),
-            _buildMerchantAppLabel(),
+          ] else ...[
+            _buildModernTextField(
+              controller: _otpController,
+              label: localizations.verificationCode,
+              hint: '••••••',
+              oneTimeCode: true,
+              keyboardType: TextInputType.number,
+              onSubmitted: _verifyCode,
+              validator: (value) {
+                if (value == null ||
+                    !RegExp(r'^\d{6}$')
+                        .hasMatch(asciiDecimalDigits(value).trim())) {
+                  return localizations.enterSixDigitCode;
+                }
+                return null;
+              },
+            ),
+            SizedBox(height: AppSpacing.sm),
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              children: [
+                TextButton(
+                  onPressed: _isBusy ? null : _changePhoneNumber,
+                  child: Text(localizations.changeNumber),
+                ),
+                TextButton(
+                  onPressed: (_resendSeconds > 0 || _isBusy)
+                      ? null
+                      : () => _sendCode(isResend: true),
+                  child: Text(
+                    _resendSeconds > 0
+                        ? localizations.resendCodeIn(_resendSeconds)
+                        : localizations.resendCode,
+                  ),
+                ),
+              ],
+            ),
           ],
-        ),
+          const SizedBox(height: 20),
+          _buildPrimaryAuthAction(
+            _codeSent ? localizations.verifyAndSignIn : localizations.sendCode,
+            _isBusy ? null : () => _codeSent ? _verifyCode() : _sendCode(),
+            busy: _isBusy,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPrimaryAuthAction(String label, VoidCallback? onPressed,
+      {bool busy = false}) {
+    return FilledButton(
+      style: FilledButton.styleFrom(
+        backgroundColor: WhizzColors.primary,
+        foregroundColor: WhizzColors.secondary,
+        minimumSize: const Size(0, 54),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      onPressed: onPressed,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Flexible(
+              child: Text(
+            label,
+            style: AppTypography.titleSmall.copyWith(
+              fontSize: MediaQuery.sizeOf(context).width >= 640 ? 19 : 16,
+              fontWeight: FontWeight.w700,
+            ),
+          )),
+          if (busy)
+            const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2))
+          else
+            const Icon(Icons.arrow_forward_rounded, size: 23),
+        ],
       ),
     );
   }
@@ -648,6 +627,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   }
 
   Future<void> _openRegistration({String? phone}) async {
+    FocusManager.instance.primaryFocus?.unfocus();
     final signInPhone = await Navigator.push<String>(
       context,
       MaterialPageRoute(
@@ -663,7 +643,6 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
       _resendSeconds = 0;
       _phoneE164 = null;
     });
-    _tabController.animateTo(0);
   }
 
   Future<void> _sendCode({bool isResend = false}) async {
@@ -736,7 +715,14 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
       if (response.success) {
         AppAuthService.commitPhoneChallenge(_challengeRevision);
         _resendTimer?.cancel();
-        ref.read(authProviderRiverpod.notifier).setAuthenticated();
+        final completed = await ref
+            .read(authProviderRiverpod.notifier)
+            .completePersonalSignIn();
+        if (!mounted) return;
+        if (!completed) {
+          _showError('تعذر استعادة الجلسة. أعد تسجيل الدخول.');
+          return;
+        }
         if (widget.resolveRoleAfterSignIn) {
           Navigator.of(context).popUntil((route) => route.isFirst);
         }
@@ -768,256 +754,103 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     }
   }
 
-  Widget _buildSignupTab() {
-    final localizations = AppLocalizations.of(context)!;
-
-    return SingleChildScrollView(
-      padding: EdgeInsets.all(AppSpacing.xl),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(height: AppSpacing.md),
-
-          // Features list - Compact version
-          const Text(
-              'سجّل حسابك الشخصي أولًا، ثم أضف نشاطك وفرعك وتابع مراجعته.',
-              style: TextStyle(color: Colors.black87)),
-          const SizedBox(height: 16),
-          _buildCompactFeaturesList(),
-
-          SizedBox(height: AppSpacing.md),
-
-          // Create account button
-          Container(
-            width: double.infinity,
-            decoration: BoxDecoration(
-              color: WhizzColors.secondary,
-              borderRadius: _actionRadius,
-              boxShadow: WhizzColors.elevation(3),
-            ),
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: () {
-                  selectLoginIntent(ref, LoginIntent.owner);
-                  _openRegistration();
-                },
-                borderRadius: _actionRadius,
-                child: Padding(
-                  padding: EdgeInsets.symmetric(vertical: AppSpacing.lg),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.business_center,
-                        color: Colors.white,
-                        size: AppSpacing.lg,
-                      ),
-                      SizedBox(width: AppSpacing.sm),
-                      Flexible(
-                        child: Text(
-                          'إنشاء حساب وتسجيل نشاط جديد',
-                          textAlign: TextAlign.center,
-                          style: AppTypography.titleMedium.copyWith(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-
-          SizedBox(height: AppSpacing.md),
-
-          // Terms and conditions - Compact
-          Container(
-            padding: EdgeInsets.all(AppSpacing.sm),
-            decoration: BoxDecoration(
-              color: WhizzColors.surface,
-              borderRadius: BorderRadius.circular(AppDimensions.borderRadiusMD),
-              border: Border.all(
-                color: WhizzColors.secondary.withValues(alpha: 0.1),
-                width: 1,
-              ),
-            ),
-            child: Text(
-              localizations
-                  .byCreatingAnAccountYouAgreeToOurTermsOfServiceAndPrivacyPolicy,
-              style: AppTypography.bodySmall.copyWith(
-                color: WhizzColors.onSurfaceVariant,
-                fontSize: 12,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ),
-
-          const SizedBox(height: AppSpacing.lg),
-          _buildMerchantAppLabel(),
-        ],
-      ),
-    );
-  }
-
   Widget _buildModernTextField({
     required TextEditingController controller,
     required String label,
     required String hint,
-    required IconData icon,
     TextInputType? keyboardType,
     VoidCallback? onSubmitted,
     ValueChanged<String>? onChanged,
     bool obscureText = false,
+    bool oneTimeCode = false,
     Widget? suffixIcon,
     String? Function(String?)? validator,
   }) {
-    return Container(
-      decoration: BoxDecoration(
-        color: WhizzColors.surface,
-        borderRadius: BorderRadius.circular(AppDimensions.borderRadiusLG),
-        border: Border.all(color: WhizzColors.borderPrimary, width: 1),
-        boxShadow: [
-          BoxShadow(
-            color: WhizzColors.shadow.withValues(alpha: 0.04),
-            blurRadius: AppSpacing.xs,
-            offset: Offset(0, AppSpacing.xxs),
-          ),
-        ],
+    final phone = keyboardType == TextInputType.phone;
+    final large = MediaQuery.sizeOf(context).width >= 640;
+    final input = TextFormField(
+      controller: controller,
+      keyboardType: keyboardType,
+      autofillHints: oneTimeCode ? const [AutofillHints.oneTimeCode] : null,
+      textAlign: oneTimeCode ? TextAlign.center : TextAlign.start,
+      textDirection: keyboardType == TextInputType.phone ||
+              keyboardType == TextInputType.number
+          ? TextDirection.ltr
+          : null,
+      inputFormatters: keyboardType == TextInputType.phone ||
+              keyboardType == TextInputType.number
+          ? [asciiDecimalInputFormatter]
+          : null,
+      textInputAction: TextInputAction.done,
+      onFieldSubmitted: (_) => onSubmitted?.call(),
+      onChanged: onChanged,
+      onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+      obscureText: obscureText,
+      validator: validator,
+      style: AppTypography.bodyLarge.copyWith(
+        color: WhizzColors.onSurface,
+        fontSize: oneTimeCode ? 25 : (large ? 21 : 18),
+        letterSpacing: oneTimeCode ? 4 : null,
       ),
-      child: TextFormField(
-        controller: controller,
-        keyboardType: keyboardType,
-        textDirection: keyboardType == TextInputType.phone ||
-                keyboardType == TextInputType.number
-            ? TextDirection.ltr
+      decoration: InputDecoration(
+        hintText: hint,
+        prefixIcon: phone
+            ? Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: const BoxDecoration(
+                  border: Border(right: BorderSide(color: Color(0xFFD2DCE6))),
+                ),
+                alignment: Alignment.center,
+                width: 72,
+                child: const Text('+964',
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              )
             : null,
-        inputFormatters: keyboardType == TextInputType.phone ||
-                keyboardType == TextInputType.number
-            ? [asciiDecimalInputFormatter]
-            : null,
-        textInputAction: TextInputAction.done,
-        onFieldSubmitted: (_) => onSubmitted?.call(),
-        onChanged: onChanged,
-        onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
-        obscureText: obscureText,
-        validator: validator,
-        style: AppTypography.bodyLarge.copyWith(color: WhizzColors.onSurface),
-        decoration: InputDecoration(
-          labelText: label,
-          hintText: hint,
-          prefixIcon: Container(
-            margin: EdgeInsets.all(AppSpacing.sm),
-            padding: EdgeInsets.all(AppSpacing.xs),
-            decoration: BoxDecoration(
-              color: WhizzColors.secondary.withValues(alpha: 0.06),
-              borderRadius: BorderRadius.circular(AppDimensions.borderRadiusMD),
-            ),
-            child: Icon(
-              icon,
-              color: WhizzColors.secondary,
-              size: AppSpacing.lg,
-            ),
-          ),
-          suffixIcon: suffixIcon,
-          filled: true,
-          fillColor: WhizzColors.surface,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(AppDimensions.borderRadiusLG),
-            borderSide: BorderSide.none,
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(AppDimensions.borderRadiusLG),
-            borderSide: BorderSide.none,
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(AppDimensions.borderRadiusLG),
-            borderSide: BorderSide(color: WhizzColors.secondary, width: 2),
-          ),
-          errorBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(AppDimensions.borderRadiusLG),
-            borderSide: BorderSide(color: WhizzColors.error, width: 2),
-          ),
-          focusedErrorBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(AppDimensions.borderRadiusLG),
-            borderSide: BorderSide(color: WhizzColors.error, width: 2),
-          ),
-          labelStyle: AppTypography.bodyMedium.copyWith(
-            color: WhizzColors.secondary,
-            fontWeight: FontWeight.w500,
-          ),
-          hintStyle: AppTypography.bodyMedium.copyWith(
-            color: WhizzColors.onSurfaceVariant,
-          ),
-          contentPadding: EdgeInsets.symmetric(
-            horizontal: AppSpacing.lg,
-            vertical: AppSpacing.md,
-          ),
+        suffixIcon: suffixIcon,
+        filled: true,
+        fillColor: WhizzColors.surface,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(13),
+          borderSide: const BorderSide(color: Color(0xFFB6C7D8)),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(13),
+          borderSide: const BorderSide(color: Color(0xFFB6C7D8)),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(13),
+          borderSide: const BorderSide(color: Color(0xFF0066AE), width: 2),
+        ),
+        errorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(AppDimensions.borderRadiusLG),
+          borderSide: BorderSide(color: WhizzColors.error, width: 2),
+        ),
+        focusedErrorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(AppDimensions.borderRadiusLG),
+          borderSide: BorderSide(color: WhizzColors.error, width: 2),
+        ),
+        labelStyle: AppTypography.bodyMedium.copyWith(
+          color: WhizzColors.secondary,
+          fontWeight: FontWeight.w500,
+        ),
+        hintStyle: AppTypography.bodyMedium.copyWith(
+          color: WhizzColors.onSurfaceVariant,
+        ),
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: AppSpacing.lg,
+          vertical: AppSpacing.md,
         ),
       ),
     );
-  }
-
-  Widget _buildCompactFeaturesList() {
-    final localizations = AppLocalizations.of(context)!;
-
-    return Container(
-      padding: EdgeInsets.all(AppSpacing.md),
-      decoration: BoxDecoration(
-        color: WhizzColors.surface,
-        borderRadius: BorderRadius.circular(AppDimensions.borderRadiusLG),
-        border: Border.all(
-          color: WhizzColors.secondary.withValues(alpha: 0.1),
-          width: 1,
-        ),
-      ),
-      child: Column(
-        children: [
-          _buildCompactFeatureItem(
-            Icons.store,
-            localizations.completeBusinessRegistration,
-            WhizzColors.secondary,
-          ),
-          SizedBox(height: AppSpacing.xs),
-          _buildCompactFeatureItem(
-            Icons.verified_user,
-            localizations.secureAndVerified,
-            WhizzColors.secondary,
-          ),
-          SizedBox(height: AppSpacing.xs),
-          _buildCompactFeatureItem(
-            Icons.dashboard,
-            localizations.fullDashboardAccess,
-            WhizzColors.secondary,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCompactFeatureItem(IconData icon, String title, Color color) {
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          padding: EdgeInsets.all(AppSpacing.xs),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(AppDimensions.borderRadiusMD),
-          ),
-          child: Icon(icon, color: color, size: AppSpacing.md),
-        ),
-        SizedBox(width: AppSpacing.sm),
-        Expanded(
-          child: Text(
-            title,
-            style: AppTypography.bodyMedium.copyWith(
-              color: color,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
+        Text(label,
+            style: TextStyle(
+                fontSize: large ? 17 : 14, fontWeight: FontWeight.w700)),
+        const SizedBox(height: 8),
+        Directionality(textDirection: TextDirection.ltr, child: input),
       ],
     );
   }

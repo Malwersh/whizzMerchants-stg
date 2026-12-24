@@ -1,7 +1,7 @@
+import 'services/person_onboarding_service.dart';
 import 'screens/branch_device_revoked_screen.dart';
 import 'services/merchant_order_notice_target.dart';
 import 'screens/merchant_mode_entry.dart';
-import 'screens/branch_device_activation_screen.dart';
 import 'services/commercial_notice_navigation.dart';
 import 'providers/branch_device_provider.dart';
 import 'screens/branch_device_home_screen.dart';
@@ -201,6 +201,13 @@ class _AuthGateState extends ConsumerState<AuthGate> {
       if (previous?.isAuthenticated == true && !next.isAuthenticated) {
         returnToLogin();
       }
+      if (previous?.isAuthenticated != true &&
+          next.isAuthenticated &&
+          ref.read(merchantEntryChoiceProvider) ==
+              MerchantEntryChoice.modeSelection) {
+        ref.read(merchantEntryChoiceProvider.notifier).state =
+            MerchantEntryChoice.administration;
+      }
     });
 
     // 🔧 Handle session expiration + trigger push token registration when logged-in
@@ -256,20 +263,47 @@ class _AuthGateState extends ConsumerState<AuthGate> {
         child: const Text('تعذر قراءة إعداد الجهاز. إعادة المحاولة'),
       )));
     }
+    Widget personalRecovery(String message, VoidCallback retry,
+        {required bool shared}) {
+      return Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(message, textAlign: TextAlign.center),
+                  const SizedBox(height: 12),
+                  TextButton(
+                      onPressed: retry, child: const Text('إعادة المحاولة')),
+                  TextButton(
+                    onPressed: () async {
+                      await ref.read(authProviderRiverpod.notifier).signOut();
+                      if (!context.mounted || shared) return;
+                      ref.read(merchantEntryChoiceProvider.notifier).state =
+                          MerchantEntryChoice.administration;
+                    },
+                    child: const Text('تسجيل الدخول من جديد'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     Widget personalWorkspace({required bool shared}) {
       if (auth.isLoading) {
         return const Scaffold(body: Center(child: CircularProgressIndicator()));
       }
 
       if (auth.restorePending) {
-        return Scaffold(
-          body: Center(
-            child: TextButton(
-              onPressed: () =>
-                  ref.read(authProviderRiverpod.notifier).initialize(),
-              child: const Text('تعذر التحقق من الجلسة. إعادة المحاولة'),
-            ),
-          ),
+        return personalRecovery(
+          'تعذّر التحقق من الجلسة.',
+          () => ref.read(authProviderRiverpod.notifier).initialize(),
+          shared: shared,
         );
       }
 
@@ -427,16 +461,25 @@ class _AuthGateState extends ConsumerState<AuthGate> {
               },
               loading: () => const Scaffold(
                   body: Center(child: CircularProgressIndicator())),
-              error: (_, __) => Scaffold(
-                  body: Center(
-                      child: TextButton(
-                onPressed: () {
+              error: (error, _) {
+                if (error is MerchantEntryRequestFailure) {
+                  debugPrint(
+                      'Merchant entry failed: ${error.endpoint} HTTP ${error.status}');
+                } else {
+                  debugPrint('Merchant entry failed: ${error.runtimeType}');
+                }
+                final message = switch (error) {
+                  MerchantEntryRequestFailure(status: 401) =>
+                    'تعذّر التحقق من جلسة الدخول. سجّل الدخول من جديد.',
+                  MerchantEntryRequestFailure(status: 403) =>
+                    'رفضت الخدمة الوصول إلى إدارة النشاط لهذا الحساب.',
+                  _ => 'تعذّر تحميل صلاحيات إدارة النشاط. أعد المحاولة.',
+                };
+                return personalRecovery(message, () {
                   ref.invalidate(merchantSessionRolesProvider);
                   ref.invalidate(merchantAdministrationContextsProvider);
-                },
-                child:
-                    const Text('تعذر التحقق من صلاحية الدخول. إعادة المحاولة'),
-              ))),
+                }, shared: shared);
+              },
             );
       }
       if (shared) {
@@ -453,8 +496,6 @@ class _AuthGateState extends ConsumerState<AuthGate> {
       }
       if (!merchantDualModePreview) return const AuthScreen();
       final choice = ref.watch(merchantEntryChoiceProvider);
-      void choose(MerchantEntryChoice? choice) =>
-          ref.read(merchantEntryChoiceProvider.notifier).state = choice;
       if (pairedDevice.valueOrNull?['personalOwnerSubject'] is String) {
         return const AuthScreen(resolveRoleAfterSignIn: true);
       }
@@ -463,13 +504,13 @@ class _AuthGateState extends ConsumerState<AuthGate> {
           resolveRoleAfterSignIn: true,
           onBack: () {
             MerchantOrderNoticeTarget.pending.value?.consume();
-            choose(null);
+            ref.read(merchantEntryChoiceProvider.notifier).state = null;
           },
         );
       }
       return MerchantModeEntry(
-        onAdministration: () => choose(MerchantEntryChoice.administration),
-        onStore: () => choose(MerchantEntryChoice.activation),
+        onLanguage: () =>
+            ref.read(languageProviderRiverpod.notifier).toggleLanguage(),
       );
     }
 
@@ -479,20 +520,13 @@ class _AuthGateState extends ConsumerState<AuthGate> {
       if (merchantDualModePreview &&
           choice == MerchantEntryChoice.modeSelection) {
         return MerchantModeEntry(
-          onAdministration: () => ref
-              .read(merchantEntryChoiceProvider.notifier)
-              .state = MerchantEntryChoice.administration,
-          onStore: () => ref.read(merchantEntryChoiceProvider.notifier).state =
-              MerchantEntryChoice.activation,
+          onLanguage: () =>
+              ref.read(languageProviderRiverpod.notifier).toggleLanguage(),
+          onAdministration: auth.isAuthenticated && !session.isExpired
+              ? () => ref.read(merchantEntryChoiceProvider.notifier).state =
+                  MerchantEntryChoice.administration
+              : null,
         );
-      }
-      if (merchantDualModePreview &&
-          !personalOrderTap &&
-          choice == MerchantEntryChoice.activation) {
-        return BranchDeviceActivationScreen(onBack: () {
-          ref.read(merchantEntryChoiceProvider.notifier).state =
-              auth.isAuthenticated ? MerchantEntryChoice.administration : null;
-        });
       }
       return personalWorkspace(shared: false);
     }

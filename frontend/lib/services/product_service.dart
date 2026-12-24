@@ -713,6 +713,30 @@ class ProductService {
     return {'success': true, 'job': Map<String, dynamic>.from(data['job'])};
   }
 
+  /// Public storefront photos from the branch's published menu snapshot.
+  static Future<List<Map<String, dynamic>>> getPublishedOfferProducts(
+      String businessId) async {
+    final storefrontUrl = AppConfig.isProduction
+        ? 'https://z3u67eqlm7.execute-api.us-east-1.amazonaws.com/production'
+        : 'https://4jut6787c8.execute-api.us-east-1.amazonaws.com/staging';
+    final scope = await MerchantBranchScope.capture(businessId: businessId);
+    final uri = Uri.parse(
+        '$storefrontUrl/business/${Uri.encodeComponent(scope.businessId)}/products');
+    final response = await http.get(uri).timeout(const Duration(seconds: 8));
+    final data = _safeDecode(response.body);
+    await scope.assertCurrent();
+    if (response.statusCode != 200 || data['success'] != true) {
+      throw StateError('تعذر تحميل المنيو المنشور.');
+    }
+    if (data['publishedVersion'] is! String &&
+        data['menuVersion'] is! num) return const [];
+    return (data['products'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .where((row) => row['businessId'] == scope.businessId &&
+            row['is_available'] == true && row['productId'] is String)
+        .toList();
+  }
+
   static Future<Map<String, dynamic>> getMenuVersions(String businessId) async {
     final scope = await MerchantBranchScope.capture(businessId: businessId);
     final response = await _resilientGet(scope.uri('$baseUrl/menu/versions'));

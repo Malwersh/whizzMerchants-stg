@@ -110,16 +110,21 @@ void main() {
               .copyWith(textScaler: TextScaler.linear(1.35)),
           child: child!,
         ),
-        home: PersonRegistrationScreen(service: api, legalService: legal),
+        home: Directionality(
+          textDirection: TextDirection.rtl,
+          child: PersonRegistrationScreen(service: api, legalService: legal),
+        ),
       ),
     ));
     await tester.pumpAndSettle();
 
     final fields = find.byType(TextFormField);
-    final consents = find.text('الموافقات والسياسات');
+    final consents = find.text('الموافقات');
     expect(tester.getTopLeft(consents).dy,
         greaterThan(tester.getBottomLeft(fields.last).dy));
-    final toggle = find.text('قراءة السياسات والشروط');
+    final toggle = find.text('قراءة السياسات');
+    expect(tester.getTopLeft(toggle).dy,
+        lessThan(tester.getTopLeft(find.byType(CheckboxListTile).first).dy));
     final firstDocument = find.text(documents.first['title'] as String);
     expect(firstDocument.hitTestable(), findsNothing);
     await tester.ensureVisible(toggle);
@@ -131,7 +136,7 @@ void main() {
     final documentTile = tester.widget<ListTile>(
       find.ancestor(of: firstDocument, matching: find.byType(ListTile)),
     );
-    expect((documentTile.trailing as Icon).icon, Icons.chevron_right);
+    expect((documentTile.trailing as Icon).icon, Icons.chevron_left);
     await tester.ensureVisible(firstDocument);
     await tester.tap(firstDocument);
     await tester.pumpAndSettle();
@@ -174,9 +179,9 @@ void main() {
       await tester.ensureVisible(find.byType(CheckboxListTile).at(i));
       await tester.tap(find.byType(CheckboxListTile).at(i));
     }
-    await tester.ensureVisible(find.text('إرسال رمز التحقق'));
+    await tester.ensureVisible(find.text('Send verification code'));
     await tester.pump();
-    await tester.tap(find.text('إرسال رمز التحقق'));
+    await tester.tap(find.text('Send verification code'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('تأكيد رقم الهاتف'), findsOneWidget);
@@ -228,9 +233,9 @@ void main() {
       await tester.ensureVisible(find.byType(CheckboxListTile).at(i));
       await tester.tap(find.byType(CheckboxListTile).at(i));
     }
-    await tester.ensureVisible(find.text('إرسال رمز التحقق'));
+    await tester.ensureVisible(find.text('Send verification code'));
     await tester.pump();
-    await tester.tap(find.text('إرسال رمز التحقق'));
+    await tester.tap(find.text('Send verification code'));
     await tester.pumpAndSettle();
     expect(api.calls, contains('SEND_OTP'));
     expect(api.calls, isNot(contains('person-profile:GET')));

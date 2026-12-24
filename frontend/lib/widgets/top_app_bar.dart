@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../core/design_system/merchant_management_theme.dart';
 import '../screens/support_chat_screen.dart';
 import 'merchant_offer_support_sheet.dart';
@@ -29,6 +31,8 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
   final VoidCallback? onEmployeeWallet;
   final VoidCallback? onSwitchMode;
   final bool storeOrdersDesign;
+  final String? branchArea;
+  final bool? receptionAvailable;
   final MerchantManagementTheme? managementLayout;
 
   const TopAppBar({
@@ -46,6 +50,8 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.onEmployeeWallet,
     this.onSwitchMode,
     this.storeOrdersDesign = false,
+    this.branchArea,
+    this.receptionAvailable,
     this.managementLayout,
   });
 
@@ -53,6 +59,9 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
   Widget build(BuildContext context) {
     if (storeOrdersDesign && employeeAccess != null) {
       return _storeOrdersHeader(context, employeeAccess!);
+    }
+    if (managementLayout case final layout? when employeeAccess == null) {
+      return _managementHeader(context, layout);
     }
     final photo = businessPhotoUrl?.trim();
     const placeholder = CircleAvatar(
@@ -137,162 +146,6 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
                 ),
             ])));
 
-    if (managementLayout case final layout? when access == null) {
-      final ar = Localizations.localeOf(context).languageCode == 'ar';
-      final shortcuts = _managementShortcuts(context);
-      final alerts = _hasManagementBranch ? shortcuts.first : null;
-      final tools = shortcuts.skip(alerts == null ? 0 : 1).toList();
-      final columns = _managementColumns;
-      final rowHeight = _managementRowHeight;
-      final bottomHeight = _managementBottomHeight;
-      return AppBar(
-        backgroundColor: MerchantManagementTheme.navy,
-        foregroundColor: Colors.white,
-        flexibleSpace: const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [Color(0xFF082644), Color(0xFF103960), Color(0xFF0A2C50)],
-            ),
-          ),
-        ),
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        systemOverlayStyle: SystemUiOverlayStyle.light,
-        automaticallyImplyLeading: false,
-        toolbarHeight: _managementHeaderHeight,
-        titleSpacing: layout.gutter,
-        title: Row(
-          children: [
-            Expanded(
-              child: Row(children: [
-                if (layout.width >= 365) ...[
-                  ClipOval(
-                    child: photo == null || photo.isEmpty
-                        ? placeholder
-                        : Image.network(photo,
-                            width: 38,
-                            height: 38,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) => placeholder),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                Flexible(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontSize: layout.tablet ? 16 : 13,
-                              fontWeight: FontWeight.w700)),
-                      Text(ar ? 'إدارة النشاط' : 'Business management',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: Color(0xFFCEDEEA), fontSize: 11)),
-                    ],
-                  ),
-                ),
-              ]),
-            ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                child: Image.asset('assets/images/wizz-wordmark-blue.png',
-                    key: const ValueKey('management-wordmark'),
-                    semanticLabel: 'Wizz',
-                    width: layout.tablet ? 96 : 72,
-                    height: layout.tablet ? 42 : 32,
-                    fit: BoxFit.contain),
-              ),
-            ),
-            Expanded(
-              child: Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: alerts == null
-                    ? null
-                    : TextButton(
-                        onPressed: alerts.$3,
-                        style: TextButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          backgroundColor: Colors.white.withValues(alpha: .08),
-                          minimumSize: const Size(44, 44),
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14)),
-                        ),
-                        child: Tooltip(
-                          message: alerts.$2,
-                          child: Row(mainAxisSize: MainAxisSize.min, children: [
-                            Icon(alerts.$1, size: 21),
-                            if (layout.width >= 660) ...[
-                              const SizedBox(width: 8),
-                              Text(alerts.$2),
-                            ],
-                          ]),
-                        ),
-                      ),
-              ),
-            ),
-          ],
-        ),
-        bottom: PreferredSize(
-          preferredSize: Size.fromHeight(bottomHeight),
-          child: SizedBox(
-            height: bottomHeight,
-            child: Material(
-              color: Colors.white,
-              child: SafeArea(
-                top: false,
-                bottom: false,
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 990),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (var start = 0;
-                            start < tools.length;
-                            start += columns)
-                          SizedBox(
-                            height: rowHeight,
-                            child: Row(children: [
-                              for (final (icon, label, action)
-                                  in tools.skip(start).take(columns))
-                                Expanded(
-                                  child: SizedBox.expand(
-                                    child: _managementShortcut(
-                                      context,
-                                      icon,
-                                      label,
-                                      action,
-                                      ar,
-                                      horizontal: layout.width >= 660 ||
-                                          _managementShortScreen,
-                                    ),
-                                  ),
-                                ),
-                            ]),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
     return AppBar(
       title: Row(
         textDirection: TextDirection.rtl,
@@ -356,73 +209,312 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
     );
   }
 
-  bool get _hasManagementBranch => businessId?.isNotEmpty == true;
-  int get _managementToolCount =>
-      3 +
-      (_hasManagementBranch ? 1 : 0) +
-      (onNavigate != null ? 1 : 0) +
-      (onSwitchMode != null ? 1 : 0);
-  int get _managementColumns {
-    final count = _managementToolCount;
-    return managementLayout!.width < count * 64 ? (count + 1) ~/ 2 : count;
+  double get _managementToolbarHeight => managementLayout!.headerHeight;
+
+  double get _managementBranchHeight => managementLayout!.branchHeight;
+  static const _managementHeaderYellow = Color(0xFFFFCB25);
+
+  Widget _managementHeader(
+      BuildContext context, MerchantManagementTheme layout) {
+    final ar = Localizations.localeOf(context).languageCode == 'ar';
+    final tools = {
+      for (final (icon, label, action) in _managementShortcuts(context))
+        icon: (label, action),
+    };
+    final insets = MediaQuery.paddingOf(context);
+    final sideInset = math.max(insets.left, insets.right);
+    final compact = layout.width - 2 * sideInset < 360;
+    final maxContentWidth = MerchantManagementTheme.maxContentWidth;
+    Widget shortcut(IconData icon) {
+      final tool = tools[icon];
+      if (tool == null) return const SizedBox.shrink();
+      return IconButton(
+        tooltip: tool.$1,
+        onPressed: tool.$2,
+        icon: Icon(icon),
+        iconSize: compact ? 20 : layout.headerIconSize,
+        color: MerchantManagementTheme.navy,
+      );
+    }
+
+    Widget shortcuts(
+        List<IconData> icons, MainAxisAlignment alignment, double size) {
+      return Row(
+        mainAxisAlignment: alignment,
+        children: [
+          for (final icon in icons)
+            if (tools.containsKey(icon))
+              Padding(
+                padding: EdgeInsetsDirectional.only(
+                    start: icon == icons.first ? 0 : layout.headerActionGap),
+                child: SizedBox(width: size, child: shortcut(icon)),
+              ),
+        ],
+      );
+    }
+
+    final photo = businessPhotoUrl?.trim();
+    final photoSize = layout.branchAvatarSize;
+    final placeholder = CircleAvatar(
+      radius: photoSize / 2,
+      backgroundColor: WhizzColors.grey100,
+      foregroundColor: MerchantManagementTheme.navy,
+      child: const Icon(Icons.storefront_outlined, size: 20),
+    );
+    final area = branchArea?.trim();
+    final switchBranch = tools[Icons.storefront_outlined]!;
+    final reception = tools[Icons.tune_rounded];
+    final navy = MerchantManagementTheme.navy;
+
+    // Let the background reach the screen edges. Keep the controls inset
+    // symmetrically so the wordmark stays centered around landscape cutouts.
+    final appBar = AppBar(
+      automaticallyImplyLeading: false,
+      backgroundColor: _managementHeaderYellow,
+      foregroundColor: navy,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      systemOverlayStyle: SystemUiOverlayStyle.dark,
+      toolbarHeight: _managementToolbarHeight,
+      titleSpacing: 0,
+      title: Padding(
+        padding: EdgeInsets.symmetric(horizontal: sideInset),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxContentWidth),
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: compact ? 2 : 12),
+              child: LayoutBuilder(builder: (_, constraints) {
+                final logoWidth = compact ? 52.0 : layout.logoWidth;
+                final buttonWidth = ((constraints.maxWidth -
+                            logoWidth -
+                            4 * layout.headerActionGap) /
+                        6)
+                    .clamp(0.0, layout.headerTargetSize);
+                return Row(
+                  children: [
+                    Expanded(
+                      child: shortcuts(
+                        [
+                          Icons.storefront_outlined,
+                          Icons.account_balance_wallet_outlined
+                        ],
+                        MainAxisAlignment.start,
+                        buttonWidth,
+                      ),
+                    ),
+                    Image.asset(
+                      'assets/images/wizz-wordmark-blue.png',
+                      key: const ValueKey('management-wordmark'),
+                      semanticLabel: 'Wizz',
+                      width: logoWidth,
+                      height: layout.logoHeight,
+                      fit: BoxFit.contain,
+                    ),
+                    Expanded(
+                      child: shortcuts(
+                        [
+                          Icons.settings_outlined,
+                          Icons.support_agent_outlined,
+                          Icons.notifications_none_rounded,
+                        ],
+                        MainAxisAlignment.end,
+                        buttonWidth,
+                      ),
+                    ),
+                  ],
+                );
+              }),
+            ),
+          ),
+        ),
+      ),
+      bottom: PreferredSize(
+        preferredSize: Size.fromHeight(_managementBranchHeight),
+        child: Material(
+          key: const ValueKey('management-branch-surface'),
+          color: Colors.white,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          clipBehavior: Clip.antiAlias,
+          child: SizedBox(
+            width: double.infinity,
+            height: _managementBranchHeight,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: sideInset),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: maxContentWidth),
+                  child: Padding(
+                    padding:
+                        EdgeInsets.symmetric(horizontal: compact ? 12 : 18),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Tooltip(
+                            message: switchBranch.$1,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: switchBranch.$2,
+                              child: Padding(
+                                padding: EdgeInsets.symmetric(
+                                    vertical:
+                                        layout.medium && layout.shortViewport
+                                            ? 0
+                                            : 6),
+                                child: Row(children: [
+                                  ClipOval(
+                                    child: photo == null || photo.isEmpty
+                                        ? placeholder
+                                        : Image.network(
+                                            photo,
+                                            width: photoSize,
+                                            height: photoSize,
+                                            fit: BoxFit.cover,
+                                            excludeFromSemantics: true,
+                                            errorBuilder: (_, __, ___) =>
+                                                placeholder,
+                                          ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                                color: navy,
+                                                fontSize:
+                                                    layout.branchTitleSize,
+                                                height: 1.25,
+                                                fontWeight: FontWeight.w800)),
+                                        Row(children: [
+                                          Flexible(
+                                            child: Text(
+                                              (area == null || area.isEmpty)
+                                                  ? (ar
+                                                      ? 'إدارة النشاط'
+                                                      : 'Business management')
+                                                  : area,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                  color:
+                                                      const Color(0xFF556B81),
+                                                  height: 1.25,
+                                                  fontSize:
+                                                      layout.branchCaptionSize),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 5),
+                                          const Icon(Icons.expand_more,
+                                              size: 16,
+                                              color: Color(0xFF556B81)),
+                                        ]),
+                                      ],
+                                    ),
+                                  ),
+                                ]),
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (onSwitchMode != null)
+                          SizedBox(
+                              width: 48, child: shortcut(Icons.swap_horiz)),
+                        if (reception != null)
+                          SizedBox(
+                            width: layout.medium ? 168 : (compact ? 116 : 132),
+                            child: _managementReceptionButton(
+                                ar, reception.$2, layout.receptionSize),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    return MediaQuery.removePadding(
+      context: context,
+      removeLeft: true,
+      removeRight: true,
+      child: appBar,
+    );
   }
 
-  bool get _managementShortScreen => managementLayout!.height < 500;
-  double get _managementHeaderHeight =>
-      _managementShortScreen ? 52 : (managementLayout!.tablet ? 78 : 64);
-  double get _managementRowHeight => _managementShortScreen ? 44 : 52;
-  double get _managementBottomHeight =>
-      ((_managementToolCount + _managementColumns - 1) ~/ _managementColumns) *
-      _managementRowHeight;
-
-  Widget _managementShortcut(
-    BuildContext context,
-    IconData icon,
-    String label,
-    VoidCallback action,
-    bool ar, {
-    required bool horizontal,
-  }) {
-    final shortLabel = switch (icon) {
-      Icons.account_balance_wallet_outlined => ar ? 'المحافظ' : 'Wallets',
-      Icons.tune_rounded => ar ? 'الاستقبال' : 'Reception',
-      Icons.storefront_outlined => ar ? 'مطاعمي' : 'Businesses',
-      Icons.swap_horiz => ar ? 'التشغيل' : 'Operate',
-      _ => label,
-    };
-    final glyph = icon == Icons.tune_rounded && !isLoading
-        ? Badge(
-            backgroundColor:
-                isOnline ? const Color(0xFF158263) : const Color(0xFFC16B22),
-            child: Icon(icon, size: 20),
-          )
-        : Icon(icon, size: 20);
-    final text = Text(shortLabel,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-            fontSize: horizontal ? 13 : 11, fontWeight: FontWeight.w700));
-    return Tooltip(
-      message: label,
-      child: TextButton(
-        onPressed: action,
-        style: TextButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 3),
-          foregroundColor: MerchantManagementTheme.navy,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+  Widget _managementReceptionButton(
+      bool ar, VoidCallback onPressed, double fontSize) {
+    final (status, color, background) = switch (receptionAvailable) {
+      true => (
+          ar ? 'مفتوح' : 'Open',
+          const Color(0xFF007155),
+          const Color(0xFFE5F6EF)
         ),
-        child: horizontal
-            ? Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                glyph,
-                const SizedBox(width: 5),
-                Flexible(child: text),
-              ])
-            : Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                glyph,
-                const SizedBox(height: 2),
-                text,
-              ]),
+      false => (
+          ar ? 'متوقف' : 'Paused',
+          const Color(0xFFA13C29),
+          const Color(0xFFFFF0EB)
+        ),
+      null => (
+          ar ? 'عرض الحالة' : 'View status',
+          const Color(0xFF556B81),
+          const Color(0xFFEDF2F7)
+        ),
+    };
+    return TextButton(
+      onPressed: onPressed,
+      style: TextButton.styleFrom(
+        foregroundColor: MerchantManagementTheme.navy,
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        minimumSize: const Size(96, 56),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(ar ? 'استقبال الطلبات' : 'Order reception',
+                maxLines: 1,
+                style: TextStyle(
+                    fontSize: fontSize,
+                    height: 1.25,
+                    fontWeight: FontWeight.w700)),
+          ),
+          const SizedBox(height: 3),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+                color: background, borderRadius: BorderRadius.circular(10)),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              if (receptionAvailable != null) ...[
+                Icon(Icons.circle, size: 7, color: color),
+                const SizedBox(width: 7),
+              ],
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(status,
+                      style: TextStyle(
+                          color: color,
+                          fontWeight: FontWeight.w800,
+                          height: 1.25,
+                          fontSize: fontSize)),
+                ),
+              ),
+              const SizedBox(width: 5),
+              Icon(Icons.expand_more, size: 16, color: color),
+            ]),
+          ),
+        ],
       ),
     );
   }
@@ -451,15 +543,7 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
       if (businessId case final id? when id.isNotEmpty)
         (
           Icons.tune_rounded,
-          isLoading
-              ? (ar ? 'استقبال الطلبات' : 'Order reception')
-              : isOnline
-                  ? (ar
-                      ? 'استقبال الطلبات · يستقبل الطلبات'
-                      : 'Order reception · Receiving orders')
-                  : (ar
-                      ? 'استقبال الطلبات · الاستقبال متوقف'
-                      : 'Order reception · Reception paused'),
+          ar ? 'استقبال الطلبات' : 'Order reception',
           () => open(OrderReceptionSettingsPage(businessId: id))
         ),
       (
@@ -626,7 +710,7 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Size get preferredSize => Size.fromHeight(managementLayout != null
-      ? _managementHeaderHeight + _managementBottomHeight
+      ? _managementToolbarHeight + _managementBranchHeight
       : storeOrdersDesign
           ? (compact ? 52 : 62)
           : (compact ? 60 : 120));

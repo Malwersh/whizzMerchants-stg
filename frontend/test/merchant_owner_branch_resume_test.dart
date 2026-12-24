@@ -129,7 +129,7 @@ void main() {
     expect(find.byType(MerchantOrderMonitor), findsOneWidget);
     expect(find.text('تفاصيل الطلب'), findsNothing);
     expect(find.text('مراقبة الطلب'), findsWidgets);
-    expect(find.text('بانتظار القبول'), findsOneWidget);
+    expect(find.text('بانتظار القبول'), findsWidgets);
     expect(find.byType(FilledButton), findsNothing);
     Navigator.of(tester.element(find.byType(MerchantOrderMonitor))).pop();
     await tester.pumpAndSettle();

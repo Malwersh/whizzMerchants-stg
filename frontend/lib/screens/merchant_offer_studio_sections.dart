@@ -213,8 +213,11 @@ class _MerchantOfferTemplatesState extends State<MerchantOfferTemplates> {
                                                         color:
                                                             MerchantManagementTheme
                                                                 .blue,
-                                                        fontSize: layout
-                                                            .captionSize)),
+                                                        fontSize: layout.width <
+                                                                500
+                                                            ? 14
+                                                            : layout
+                                                                .captionSize)),
                                               ),
                                             ],
                                           ),
@@ -223,15 +226,17 @@ class _MerchantOfferTemplatesState extends State<MerchantOfferTemplates> {
                                               style: TextStyle(
                                                   color: _ink,
                                                   fontWeight: FontWeight.w700,
-                                                  fontSize:
-                                                      layout.cardTitleSize)),
+                                                  fontSize: layout.width < 500
+                                                      ? 18
+                                                      : layout.cardTitleSize)),
                                           const SizedBox(height: 4),
                                           Text(description,
                                               style: TextStyle(
                                                   color: MerchantManagementTheme
                                                       .muted,
-                                                  fontSize:
-                                                      layout.captionSize)),
+                                                  fontSize: layout.width < 500
+                                                      ? 15
+                                                      : layout.captionSize)),
                                           if (goal == _Goal.delivery &&
                                               widget.onDeliveryOffers != null)
                                             TextButton(

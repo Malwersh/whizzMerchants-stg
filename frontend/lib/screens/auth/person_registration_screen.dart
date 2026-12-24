@@ -9,6 +9,8 @@ import '../../legal/application_legal_consent.dart';
 import 'auth_surface.dart';
 import 'dart:async';
 import '../../providers/login_intent_provider.dart';
+import '../../providers/language_provider_riverpod.dart';
+import '../merchant_start_header.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../services/person_onboarding_service.dart';
@@ -252,7 +254,13 @@ class _PersonRegistrationScreenState
       }
       await selectLoginIntent(ref, _role);
       if (!mounted) return;
-      ref.read(authProviderRiverpod.notifier).setAuthenticated();
+      final completed = await ref
+          .read(authProviderRiverpod.notifier)
+          .completePersonalSignIn();
+      if (!mounted) return;
+      if (!completed) {
+        throw Exception('تعذر استعادة الجلسة. أعد تسجيل الدخول.');
+      }
       Navigator.of(context).popUntil((route) => route.isFirst);
     } catch (e) {
       if (mounted && e is LegalRegistrationException)
@@ -318,19 +326,59 @@ class _PersonRegistrationScreenState
     required String autofillHint,
     TextInputType? keyboard,
     bool optional = false,
+    bool ownerLayout = false,
+    double ownerTextSize = 14,
   }) {
-    return TextFormField(
+    final phone = keyboard == TextInputType.phone;
+    final field = TextFormField(
       controller: controller,
+      style: ownerLayout ? TextStyle(fontSize: ownerTextSize + 2) : null,
       keyboardType: keyboard,
       textDirection: keyboard == null ? null : TextDirection.ltr,
       inputFormatters:
           keyboard == TextInputType.phone ? [asciiDecimalInputFormatter] : null,
-      textAlign: TextAlign.right,
+      textAlign: ownerLayout ? TextAlign.start : TextAlign.right,
       textInputAction: TextInputAction.next,
       autofillHints: [autofillHint],
       textCapitalization:
           keyboard == null ? TextCapitalization.words : TextCapitalization.none,
-      decoration: _inputDecoration(label, icon),
+      decoration: ownerLayout
+          ? InputDecoration(
+              hintText: phone
+                  ? '7XX XXX XXXX'
+                  : optional
+                      ? 'name@example.com'
+                      : null,
+              prefixIcon: phone
+                  ? Padding(
+                      padding:
+                          const EdgeInsetsDirectional.fromSTEB(12, 0, 10, 0),
+                      child: Center(
+                        widthFactor: 1,
+                        child: Text('+964',
+                            style: TextStyle(
+                                fontSize: ownerTextSize + 2,
+                                fontWeight: FontWeight.w700)),
+                      ),
+                    )
+                  : null,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+              constraints:
+                  BoxConstraints(minHeight: 49 + (ownerTextSize - 14) * 2),
+              border:
+                  OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFB6C7D8)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide:
+                    const BorderSide(color: Color(0xFF0066AE), width: 2),
+              ),
+            )
+          : _inputDecoration(label, icon),
       validator: (value) {
         final text = (value ?? '').trim();
         if (!optional && text.isEmpty) return 'هذا الحقل مطلوب';
@@ -346,6 +394,112 @@ class _PersonRegistrationScreenState
         return null;
       },
     );
+    if (!ownerLayout) return field;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(label,
+            style: TextStyle(
+                fontSize: ownerTextSize, fontWeight: FontWeight.w700)),
+        const SizedBox(height: 5),
+        Semantics(
+          label: label,
+          child: keyboard == null
+              ? field
+              : Directionality(textDirection: TextDirection.ltr, child: field),
+        ),
+      ],
+    );
+  }
+
+  Widget _ownerDetails(
+      BuildContext context, double viewportWidth, double textSize) {
+    final english = Localizations.localeOf(context).languageCode == 'en';
+    final theme = Theme.of(context);
+    return LayoutBuilder(builder: (context, constraints) {
+      final first = _field(
+          _first, english ? 'First name' : 'الاسم الأول', Icons.person_outline,
+          autofillHint: AutofillHints.givenName,
+          ownerLayout: true,
+          ownerTextSize: textSize);
+      final last = _field(
+          _last, english ? 'Last name' : 'اسم العائلة', Icons.person_outline,
+          autofillHint: AutofillHints.familyName,
+          ownerLayout: true,
+          ownerTextSize: textSize);
+      final phone = _field(
+          _phone, english ? 'Phone number' : 'رقم الهاتف', Icons.phone_outlined,
+          autofillHint: AutofillHints.telephoneNumber,
+          keyboard: TextInputType.phone,
+          ownerLayout: true,
+          ownerTextSize: textSize);
+      final email = _field(
+          _email,
+          english ? 'Email (optional)' : 'البريد الإلكتروني (اختياري)',
+          Icons.mail_outline,
+          autofillHint: AutofillHints.email,
+          keyboard: TextInputType.emailAddress,
+          optional: true,
+          ownerLayout: true,
+          ownerTextSize: textSize);
+      final gap = textSize >= 17 ? 18.0 : 12.0;
+      Widget pair(Widget first, Widget second, {required bool sideBySide}) =>
+          sideBySide
+              ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Expanded(child: first),
+                  SizedBox(width: gap),
+                  Expanded(child: second),
+                ])
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                      first,
+                      SizedBox(height: gap),
+                      second,
+                    ]);
+      final compact = MediaQuery.sizeOf(context).height <= 800;
+      final smallScreen = viewportWidth < 640;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(
+            child: Image.asset('assets/images/wizz-wordmark-blue.png',
+                width: smallScreen ? (compact ? 100 : 116) : textSize * 9,
+                excludeFromSemantics: true),
+          ),
+          const SizedBox(height: 5),
+          Text(
+              english ? 'Al Intilaq Al Khatif Company' : 'شركة الانطلاق الخاطف',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                  fontSize: smallScreen ? 13 : textSize,
+                  color: WhizzColors.secondary,
+                  fontWeight: FontWeight.w700)),
+          SizedBox(height: compact ? 14 : 22),
+          Text(english ? 'Create owner account' : 'إنشاء حساب المالك',
+              style: theme.textTheme.headlineSmall?.copyWith(
+                  color: WhizzColors.secondary,
+                  fontSize: viewportWidth < 360
+                      ? 22
+                      : (textSize >= 17 ? textSize + 14 : 25),
+                  fontWeight: FontWeight.w700)),
+          const SizedBox(height: 5),
+          Text(
+            english
+                ? 'Set up a personal account to manage your branches.'
+                : 'أنشئ حسابك الشخصي لإدارة أنشطتك وفروعك.',
+            style: theme.textTheme.bodyMedium?.copyWith(fontSize: textSize),
+          ),
+          SizedBox(height: compact ? 14 : 20),
+          pair(first, last, sideBySide: constraints.maxWidth >= 320),
+          SizedBox(height: gap),
+          if (!AppConfig.isProduction)
+            pair(phone, email, sideBySide: constraints.maxWidth >= 560)
+          else
+            phone,
+        ],
+      );
+    });
   }
 
   Widget _details(BuildContext context, {required bool employee}) {
@@ -434,8 +588,10 @@ class _PersonRegistrationScreenState
     );
   }
 
-  Widget _consentsAndActions(BuildContext context) {
+  Widget _consentsAndActions(BuildContext context,
+      {bool ownerLayout = false, double ownerTextSize = 14}) {
     final theme = Theme.of(context);
+    final rtl = Directionality.of(context) == TextDirection.rtl;
     final canSend =
         !_busy && _accepted && _ack != null && _legalConsent != null;
     final String buttonLabel;
@@ -446,7 +602,9 @@ class _PersonRegistrationScreenState
               ? 'متابعة'
               : 'تأكيد الهاتف ومتابعة';
     } else {
-      buttonLabel = _busy ? 'جارٍ إرسال الرمز…' : 'إرسال رمز التحقق';
+      buttonLabel = ownerLayout && !rtl
+          ? (_busy ? 'Sending code…' : 'Send verification code')
+          : (_busy ? 'جارٍ إرسال الرمز…' : 'إرسال رمز التحقق');
     }
 
     return Column(
@@ -454,39 +612,58 @@ class _PersonRegistrationScreenState
       children: [
         DecoratedBox(
           decoration: BoxDecoration(
-            color: const Color(0xFFF1F5FA),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFFD8E1EF)),
+            color: ownerLayout ? null : const Color(0xFFF1F5FA),
+            borderRadius: ownerLayout ? null : BorderRadius.circular(16),
+            border: ownerLayout
+                ? const Border(top: BorderSide(color: Color(0xFFDDE7F1)))
+                : Border.all(color: const Color(0xFFD8E1EF)),
           ),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+            padding: ownerLayout
+                ? const EdgeInsets.only(top: 10)
+                : const EdgeInsets.fromLTRB(14, 12, 14, 4),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  'الموافقات والسياسات',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    color: WhizzColors.secondary,
-                    fontWeight: FontWeight.bold,
+                if (!ownerLayout)
+                  Text(
+                    'الموافقات والسياسات',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: WhizzColors.secondary,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
-                ),
                 ApplicationLegalConsent(
                   key: ValueKey('merchant-legal-$_legalEpoch'),
                   service: _legalService,
                   enabled: !_busy,
                   collapsibleDocuments: true,
+                  sectionTitle:
+                      ownerLayout ? (rtl ? 'الموافقات' : 'Consents') : null,
+                  textSize: ownerTextSize,
                   onChanged: (bundle) => setState(() => _legalConsent = bundle),
                 ),
                 if (!_sent && _ack != null) ...[
-                  const Divider(height: 1),
+                  if (!ownerLayout) const Divider(height: 1),
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
+                    controlAffinity: ownerLayout
+                        ? ListTileControlAffinity.leading
+                        : ListTileControlAffinity.platform,
+                    titleAlignment:
+                        ownerLayout ? ListTileTitleAlignment.top : null,
+                    activeColor: ownerLayout ? const Color(0xFF06579C) : null,
                     value: _accepted,
                     onChanged: _busy
                         ? null
                         : (value) => setState(() => _accepted = value ?? false),
                     title: Text(_ack!['acknowledgementText'] as String,
-                        style: theme.textTheme.bodyMedium),
+                        style: ownerLayout
+                            ? theme.textTheme.bodyMedium?.copyWith(
+                                fontSize: ownerTextSize,
+                                height: 1.75,
+                                color: WhizzColors.secondary)
+                            : theme.textTheme.bodyMedium),
                   ),
                 ],
                 if (!_sent && _ack == null)
@@ -498,21 +675,48 @@ class _PersonRegistrationScreenState
             ),
           ),
         ),
-        const SizedBox(height: 16),
+        SizedBox(height: ownerLayout ? 12 : 16),
         if (_error != null) ...[
           Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
           const SizedBox(height: 12),
         ],
-        FilledButton.icon(
-          onPressed:
-              _sent ? (_busy ? null : _verify) : (canSend ? _send : null),
-          style: FilledButton.styleFrom(
-            minimumSize: const Size.fromHeight(52),
-            shape: const StadiumBorder(),
+        if (ownerLayout)
+          FilledButton(
+            onPressed: canSend ? _send : null,
+            style: FilledButton.styleFrom(
+              minimumSize: Size.fromHeight(ownerTextSize >= 17 ? 56 : 52),
+              textStyle: TextStyle(
+                  fontSize: ownerTextSize, fontWeight: FontWeight.w700),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              backgroundColor: const Color(0xFFFFCA22),
+              foregroundColor: WhizzColors.secondary,
+              disabledBackgroundColor: const Color(0xFFEDF1F6),
+              disabledForegroundColor: const Color(0xFF637488),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(13)),
+            ),
+            child: Row(
+              children: [
+                Expanded(child: Text(buttonLabel)),
+                const SizedBox(width: 8),
+                Icon(rtl ? Icons.arrow_back : Icons.arrow_forward, size: 20),
+              ],
+            ),
+          )
+        else
+          FilledButton.icon(
+            onPressed:
+                _sent ? (_busy ? null : _verify) : (canSend ? _send : null),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(52),
+              shape: const StadiumBorder(),
+            ),
+            label: Text(buttonLabel),
+            icon: Icon(
+              _sent ? Icons.check : Icons.sms_outlined,
+              size: 20,
+            ),
           ),
-          label: Text(buttonLabel),
-          icon: Icon(_sent ? Icons.check : Icons.sms_outlined, size: 20),
-        ),
         if (_sent && !_verified)
           TextButton(
             onPressed: _busy || _seconds > 0 ? null : () => _send(resend: true),
@@ -528,18 +732,37 @@ class _PersonRegistrationScreenState
   Widget build(BuildContext context) {
     final employee = widget.forBranchActivation ||
         ref.watch(loginIntentProvider) == LoginIntent.employee;
+    final ownerLayout = !employee && !_sent;
+    final viewport = MediaQuery.sizeOf(context);
+    final ownerTextSize =
+        viewport.width >= 900 ? 19.0 : (viewport.width >= 640 ? 17.0 : 14.0);
     final surface = AuthSurface(
+      fontFamily: ownerLayout ? 'Noto Sans Arabic' : null,
       child: Directionality(
-        textDirection: TextDirection.rtl,
+        textDirection:
+            ownerLayout ? Directionality.of(context) : TextDirection.rtl,
         child: Scaffold(
-          appBar: AppBar(
-            centerTitle: true,
-            title: Text(_sent
-                ? 'تأكيد رقم الهاتف'
-                : employee
-                    ? 'إنشاء حساب موظف'
-                    : 'إنشاء حساب المالك'),
-          ),
+          backgroundColor: ownerLayout ? Colors.white : null,
+          appBar: ownerLayout
+              ? MerchantStartAppBar(
+                  viewport: viewport,
+                  toolbarHeight:
+                      viewport.width >= 640 && viewport.height > 720 ? 68 : 52,
+                  onBack: ModalRoute.of(context)?.canPop == true
+                      ? () => Navigator.maybePop(context)
+                      : null,
+                  onLanguage: () => ref
+                      .read(languageProviderRiverpod.notifier)
+                      .toggleLanguage(),
+                )
+              : AppBar(
+                  centerTitle: true,
+                  title: Text(_sent
+                      ? 'تأكيد رقم الهاتف'
+                      : employee
+                          ? 'إنشاء حساب موظف'
+                          : 'إنشاء حساب المالك'),
+                ),
           body: SafeArea(
             top: false,
             child: LayoutBuilder(
@@ -554,19 +777,34 @@ class _PersonRegistrationScreenState
                     constraints: BoxConstraints(
                       minHeight: (constraints.maxHeight - 32)
                           .clamp(0.0, double.infinity),
-                      maxWidth: 480,
+                      maxWidth: ownerLayout
+                          ? (viewport.width >= 900
+                              ? 740
+                              : (viewport.width >= 640 ? 600 : 540))
+                          : 480,
                     ),
                     child: Form(
                       key: _form,
                       child: AutofillGroup(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          mainAxisAlignment: ownerLayout
+                              ? MainAxisAlignment.center
+                              : MainAxisAlignment.spaceBetween,
                           children: [
-                            _details(context, employee: employee),
+                            if (ownerLayout)
+                              _ownerDetails(
+                                  context, viewport.width, ownerTextSize)
+                            else
+                              _details(context, employee: employee),
                             Padding(
-                              padding: const EdgeInsets.only(top: 24),
-                              child: _consentsAndActions(context),
+                              padding: EdgeInsets.only(
+                                  top: ownerLayout && ownerTextSize < 17
+                                      ? 18
+                                      : 24),
+                              child: _consentsAndActions(context,
+                                  ownerLayout: ownerLayout,
+                                  ownerTextSize: ownerTextSize),
                             ),
                           ],
                         ),

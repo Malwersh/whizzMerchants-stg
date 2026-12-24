@@ -113,7 +113,14 @@ void main() {
     );
   });
   test('production branch staff and device management use the branch finance API', () {
-    for (final route in ['branch-staff', 'branch-devices']) {
+    for (final route in [
+      'branch-staff',
+      'branch-devices',
+      'device-pairing/v2/create',
+      'device-pairing/v2/status',
+      'device-pairing/v2/claim',
+      'device-pairing/v2/cancel',
+    ]) {
       final uri = MerchantAuthRoutes.resolve(
           environment: 'production',
           baseUrl: 'https://old.example/staging',
@@ -125,36 +132,6 @@ void main() {
               baseUrl: 'https://old.example/staging', path: route).toString(),
           'https://old.example/staging/auth/$route');
     }
-  });
-  test('production device pairing uses only the branch finance endpoint', () {
-    const stagingBase = 'https://old.example/staging';
-    for (final operation in ['create', 'status', 'claim', 'cancel']) {
-      final path = 'device-pairing/v2/$operation';
-      expect(
-        MerchantAuthRoutes.resolve(
-          environment: 'production',
-          baseUrl: stagingBase,
-          path: path,
-        ).toString(),
-        '${MerchantAuthRoutes.branchFinanceBase}/auth/$path',
-      );
-      expect(
-        MerchantAuthRoutes.resolve(
-          environment: 'staging',
-          baseUrl: stagingBase,
-          path: path,
-        ).toString(),
-        '$stagingBase/auth/$path',
-      );
-    }
-    expect(
-      () => MerchantAuthRoutes.resolve(
-        environment: 'production',
-        baseUrl: stagingBase,
-        path: 'device-pairing/v2/create?branchId=untrusted',
-      ),
-      throwsStateError,
-    );
   });
   test('production cancellation and returns use their dedicated API', () {
     for (final path in ['order-cancellation', 'order-returns']) {

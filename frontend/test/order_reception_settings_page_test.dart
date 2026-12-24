@@ -158,15 +158,36 @@ void main() {
           find.textContaining(
               RegExp(r'مهلة قبول الطلب · دقيقة و(?:30|٣٠) ثانية')),
           findsOneWidget);
+      final resume = find.text('استئناف الاستقبال الآن');
+      await tester.ensureVisible(resume);
+      await tester.pumpAndSettle();
+      await tester.tap(resume);
+      await tester.pumpAndSettle();
+      expect(writes, ['set_order_reception', 'pause_orders', 'set_online']);
+      expect(AppState().isOnline, isTrue);
+      expect(resume, findsNothing);
       expect(tester.takeException(), isNull);
     },
         () => MockClient((request) async {
+              final body = request.method == 'GET'
+                  ? <String, dynamic>{}
+                  : jsonDecode(request.body) as Map<String, dynamic>;
+              if (!AppConfig.isProduction && body['status'] == 'online') {
+                expect(request.method, 'PUT');
+                expect(
+                    request.url.path, endsWith('/businesses/$branch/status'));
+                writes.add('set_online');
+                return http.Response('{}', 200);
+              }
               checkRoute(request);
               if (request.method == 'GET') {
                 return http.Response(
-                    jsonEncode(response(accepting: true)), 200);
+                    jsonEncode(response(
+                      accepting: true,
+                      revision: writes.contains('set_online') ? 'v4' : 'v1',
+                    )),
+                    200);
               }
-              final body = jsonDecode(request.body) as Map<String, dynamic>;
               final action = body['action'] as String;
               final revision = AppConfig.isProduction
                   ? body['version']
@@ -192,6 +213,12 @@ void main() {
                   )),
                   200,
                 );
+              }
+              if (action == 'set_online') {
+                expect(revision, 'v3');
+                expect(data['online'], isTrue);
+                return http.Response(
+                    jsonEncode(response(accepting: true, revision: 'v4')), 200);
               }
               expect(action, 'pause_orders');
               expect(revision, 'v2');

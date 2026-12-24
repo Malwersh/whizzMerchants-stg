@@ -18,16 +18,12 @@ class MerchantOfferReviewSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const navy = Color(0xFF082D57);
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      color: Colors.white,
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: Color(0xFFDBE4ED)),
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        border: Border(bottom: BorderSide(color: Color(0xFFDBE4ED))),
       ),
       child: Padding(
-        padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 16, 14),
+        padding: const EdgeInsetsDirectional.fromSTEB(0, 8, 0, 14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -48,8 +44,14 @@ class MerchantOfferReviewSection extends StatelessWidget {
                   icon: const Icon(Icons.edit_outlined, color: navy, size: 19),
                 ),
             ]),
-            const Divider(color: Color(0xFFDBE4ED)),
-            ...children,
+            const SizedBox(height: 5),
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 29),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: children,
+              ),
+            ),
           ],
         ),
       ),

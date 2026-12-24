@@ -49,7 +49,12 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({});
     sdk = _Sdk();
-    auth = AuthNotifier();
+    auth = AuthNotifier(restoreUser: () async {
+      final token = await SecureTokenStorage.getAccessToken();
+      return token == 'fixture-a' || token == 'fixture-b'
+          ? {'sub': token}
+          : null;
+    });
   });
 
   tearDown(() {

@@ -33,14 +33,21 @@ void main() {
       });
     }
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final claims = base64Url.encode(utf8.encode(jsonEncode({
+    final claims = {
       'sub': 'owner-fixture',
       'exp':
           DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/
               1000,
-    })));
+    };
+    String token(String use) {
+      final payload = base64Url.encode(
+        utf8.encode(jsonEncode({...claims, 'token_use': use})),
+      );
+      return 'header.$payload.signature';
+    }
     FlutterSecureStorage.setMockInitialValues({
-      'secure_id_token': 'header.$claims.signature',
+      'secure_id_token': token('id'),
+      'secure_access_token': token('access'),
       'secure_user_id': 'owner-fixture',
     });
     SharedPreferences.setMockInitialValues({'business_id': 'test-branch'});
@@ -74,6 +81,8 @@ void main() {
             ),
           )));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('القوالب'));
+      await tester.pumpAndSettle();
       final winBackCard = find.ancestor(
         of: find.text('عودة بطعم أحلى'),
         matching: find.byType(Card),
@@ -86,7 +95,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(preset);
       await tester.pumpAndSettle();
-      expect(find.text('العرض'), findsOneWidget);
+      final stepTitle = find.byKey(const ValueKey('offer-current-step-title'));
+      expect(tester.widget<Text>(stepTitle).data, 'العرض');
       final amount = find.byKey(const ValueKey('discount-fixed-amount'));
       expect(tester.widget<TextFormField>(amount).controller!.text, '3000');
       final title = find.byType(TextFormField).first;
@@ -99,7 +109,7 @@ void main() {
         await tester.ensureVisible(action);
         await tester.tap(action);
         await tester.pumpAndSettle();
-        expect(find.text(label), findsOneWidget);
+        expect(tester.widget<Text>(stepTitle).data, label);
       }
 
       await next('متابعة', 'الجمهور والفروع');
@@ -107,7 +117,7 @@ void main() {
       await next('متابعة', 'الميزانية');
       await next('مراجعة العرض', 'المراجعة');
       expect(find.text('عرض الاستوديو'), findsOneWidget);
-      for (final width in [320.0, 390.0, 820.0, 1024.0, 1280.0]) {
+      for (final width in [320.0, 360.0, 390.0, 430.0, 600.0, 768.0, 820.0, 839.0, 840.0, 940.0, 1024.0, 1280.0, 1366.0]) {
         await tester.binding.setSurfaceSize(Size(width, 844));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
@@ -296,9 +306,29 @@ void main() {
         await tapVisible(find.byType(CloseButton));
         await tapVisible(find.text('عروضي').first);
         final offerTitle = publications.single['title'] as String;
+        await tapVisible(find.text('التمويل المشترك').first);
+        final fundingOffer = find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.widgetWithText(ListTile, offerTitle),
+        );
+        await tapVisible(fundingOffer);
+        expect(find.text('تمويل العرض'), findsOneWidget);
+        expect(find.text('طلب مساهمة من وزز'), findsOneWidget);
+        Navigator.of(tester.element(find.text('تمويل العرض'))).pop();
+        await tester.pumpAndSettle();
         await tapVisible(find.text(offerTitle).first);
         final edit = find.byTooltip('تعديل الخصم');
-        await tester.scrollUntilVisible(edit, 240, scrollable: find.byType(Scrollable).last);
+        final detail = find.byKey(const PageStorageKey(
+          'offer-detail-published-buy-get',
+        ));
+        await tester.scrollUntilVisible(
+          edit,
+          240,
+          scrollable: find.descendant(
+            of: detail,
+            matching: find.byType(Scrollable),
+          ).first,
+        );
         await tapVisible(edit);
         expect(tester.widget<TextFormField>(limit).initialValue, '3');
         expect(find.text('ميزانية المطعم بالدينار'), findsNothing);
@@ -342,6 +372,22 @@ void main() {
                     'success': true,
                     'draft': {'version': 1}
                   };
+                }
+              } else if (path.endsWith('/commercial-agreements')) {
+                final params = request.url.queryParameters;
+                expect(params['businessId'], 'test-branch');
+                data = switch (params['view']) {
+                  'offer-funding' => {
+                      'items': [],
+                      'canSubmitFundingProposal': true,
+                    },
+                  'goods-funding-proposal' => {
+                      'eligible': {'maximumMerchantIqd': 2000},
+                    },
+                  _ => {'items': []},
+                };
+                if (params.containsKey('view')) {
+                  expect(params['campaignId'], 'published-buy-get');
                 }
               } else if (path.endsWith('/discounts/validate-discount')) {
                 final body = jsonDecode(request.body) as Map<String, dynamic>;

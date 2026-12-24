@@ -153,6 +153,162 @@ void main() {
     expect(supportOpens, 3);
     expect(tester.takeException(), isNull);
   });
+  testWidgets('orders owner controls and filters offers by branch',
+      (tester) async {
+    final home = Business(
+        id: 'current',
+        name: 'الكرادة',
+        email: '',
+        businessType: BusinessType.restaurant);
+    final other = Business(
+        id: 'other',
+        name: 'المنصور',
+        email: '',
+        businessType: BusinessType.restaurant);
+    var campaignsOpened = false;
+    await tester.pumpWidget(MaterialApp(
+      home: Directionality(
+        textDirection: TextDirection.rtl,
+        child: MerchantOffersStudio(
+          business: home,
+          offers: [offer('first', 'عرض الكرادة')],
+          loading: false,
+          unavailable: false,
+          onRefresh: () {},
+          onCreate: () {},
+          onFunding: () {},
+          onCampaigns: () => campaignsOpened = true,
+          showOwnerInsights: true,
+          loadOtherBranchOffers: () async => {
+            other: [offer('second', 'عرض المنصور')],
+          },
+          buildDetails: (_) => const SizedBox.shrink(),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    double y(Finder finder) => tester.getTopLeft(finder).dy;
+    expect(y(find.text('العروض')), lessThan(y(find.text('عروضي'))));
+    expect(y(find.text('عروضي')), lessThan(y(find.text('جميع الفروع'))));
+    expect(y(find.text('جميع الفروع')), lessThan(y(find.text('حملات الفروع'))));
+    expect(y(find.text('حملات الفروع')), lessThan(y(find.byType(TextField))));
+    expect(find.text('عرض الكرادة'), findsOneWidget);
+    expect(find.text('عرض المنصور'), findsOneWidget);
+    final filter = find.byTooltip('فلترة العروض');
+    expect(y(filter), closeTo(y(find.byTooltip('تحديث العروض')), 1));
+
+    await tester.tap(filter);
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    await tester.tap(find.textContaining('موقوف').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('عرض المنصور'), findsNothing);
+    await tester.tap(find.byTooltip('فلترة العروض · موقوف'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('كل العروض (').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('عرض المنصور'), findsOneWidget);
+
+    await tester.tap(find.text('جميع الفروع'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('المنصور').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(find.text('عرض الكرادة'), findsNothing);
+    expect(find.text('عرض المنصور'), findsOneWidget);
+
+    await tester.tap(find.text('التمويل المشترك'));
+    await tester.pumpAndSettle();
+    expect(find.text('عرض المنصور'), findsNothing);
+    expect(find.text('طلب مساهمة وزز'), findsOneWidget);
+    await tester.tap(find.text('حملات الفروع'));
+    expect(campaignsOpened, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'offers remain usable at narrow widths and preserve queue position',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 760);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final offers = List.generate(
+      35,
+      (index) => offer('offer-$index', 'عرض باسم طويل متعدد الكلمات $index'),
+    );
+    var textScale = 1.0;
+    Future<void> mount() => tester.pumpWidget(MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(textScale)),
+            child: child!,
+          ),
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: MerchantOffersStudio(
+              business: Business(
+                  id: 'queue',
+                  name: 'اسم فرع طويل لمراجعة التفاف النص',
+                  email: '',
+                  businessType: BusinessType.restaurant),
+              offers: offers,
+              loading: false,
+              unavailable: false,
+              onRefresh: () {},
+              onCreate: () {},
+              onCampaigns: () {},
+              onFunding: () {},
+              showOwnerInsights: true,
+              buildDetails: (item) => Text('تفاصيل ${item.id}'),
+            ),
+          ),
+        ));
+
+    await mount();
+    final queue = find.byType(ListView);
+    final scrollable =
+        find.descendant(of: queue, matching: find.byType(Scrollable)).first;
+    ScrollPosition queuePosition() =>
+        tester.state<ScrollableState>(scrollable).position;
+    queuePosition().jumpTo(580);
+    await tester.pumpAndSettle();
+    final previousOffset = queuePosition().pixels;
+    expect(previousOffset, greaterThan(0));
+    final visibleRow = find
+        .byWidgetPredicate((widget) =>
+            widget is InkWell &&
+            widget.key is ValueKey<String> &&
+            (widget.key! as ValueKey<String>).value.startsWith('offer-'))
+        .hitTestable()
+        .first;
+    await tester.tap(visibleRow);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('كل العروض'));
+    await tester.pumpAndSettle();
+    expect(queuePosition().pixels, closeTo(previousOffset, 1));
+
+    textScale = 1.6;
+    await mount();
+    for (final size in [
+      const Size(320, 700),
+      const Size(360, 780),
+      const Size(430, 932),
+      const Size(600, 960),
+      const Size(768, 1024),
+      const Size(820, 1180),
+      const Size(852, 225),
+      const Size(940, 520),
+      const Size(1024, 768),
+      const Size(1366, 1024),
+    ]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      expect(find.text('عروضي'), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: 'viewport $size');
+    }
+  });
+
   testWidgets('offer type and basket preset remain usable at both widths',
       (tester) async {
     var perItem = false;
@@ -398,9 +554,11 @@ void main() {
             onCreate: () {},
             onFunding: null,
             onUsePreset: picked.add,
-            onDeliveryOffers: () => Navigator.of(boundary.currentContext!)
-                .push(MaterialPageRoute<void>(
-                    builder: (_) => Scaffold(appBar: AppBar(), body: const Text('مراجعة دعم الفرع')))),
+            onDeliveryOffers: () => Navigator.of(boundary.currentContext!).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => Scaffold(
+                        appBar: AppBar(),
+                        body: const Text('مراجعة دعم الفرع')))),
             showOwnerInsights: true,
             buildDetails: (_) => const SizedBox(),
           ),
@@ -447,8 +605,8 @@ void main() {
     await tester.tap(find.widgetWithText(ChoiceChip, 'استقطاب وولاء'));
     await tester.pumpAndSettle();
     expect(find.text('ترحيب بأول طلب'), findsOneWidget);
-    expect(find.text('استخدام القالب'), findsNWidgets(2));
-    expect(find.text('النشر غير متاح'), findsOneWidget);
+    expect(find.text('مكافأة الزبائن المتكررين'), findsOneWidget);
+    expect(find.text('استخدام القالب'), findsNWidgets(3));
     await tester.tap(find.widgetWithText(ChoiceChip, 'توفير التوصيل'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('مراجعة عروض التوصيل'));
@@ -527,7 +685,9 @@ void main() {
         find.text('العرض موقوف. تغيير بياناته يحفظه موقوفًا.'), findsOneWidget);
     expect(find.text('الميزانية المتبقية'), findsOneWidget);
     expect(find.text('غير متاح'), findsWidgets);
-    expect(find.text('offer-test-01'), findsOneWidget);
+    expect(find.text('offer-test-01'), findsNothing);
+    expect(find.text('مرجع العرض'), findsNothing);
+    expect(find.text('مرجع المراجعة'), findsNothing);
     final number = NumberFormat.decimalPattern('ar');
     expect(find.text('${number.format(2)} من ${number.format(10)}'),
         findsOneWidget);

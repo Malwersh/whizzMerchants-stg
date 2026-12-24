@@ -2,10 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:whizz_merchants/core/design_system/design_system.dart';
 import 'package:whizz_merchants/l10n/app_localizations.dart';
 import 'package:whizz_merchants/providers/login_intent_provider.dart';
 import 'package:whizz_merchants/screens/auth/auth_screen.dart';
+import 'package:whizz_merchants/screens/auth/person_registration_screen.dart';
 
 void main() {
   testWidgets('merchant welcome shows the configured branding around the form',
@@ -31,7 +31,6 @@ void main() {
     final company = find.text('شركة الانطلاق الخاطف');
     final welcome = find.text('مرحبًا بك');
     final subtitle = find.text('ادخل إلى حسابك أو ابدأ بتسجيل نشاطك');
-    final footer = find.text('تطبيق التاجر');
 
     expect(
         tester.getBottomLeft(logo).dy, lessThan(tester.getTopLeft(company).dy));
@@ -39,36 +38,22 @@ void main() {
         lessThan(tester.getTopLeft(welcome).dy));
     expect(tester.getBottomLeft(welcome).dy,
         lessThan(tester.getTopLeft(subtitle).dy));
-    expect(tester.getBottomLeft(find.byType(TextFormField)).dy,
-        lessThan(tester.getTopLeft(footer).dy));
-    final tabs = tester.widget<TabBar>(find.byType(TabBar));
-    final indicator = tabs.indicator! as BoxDecoration;
-    expect(indicator.borderRadius, AppDimensions.borderRadiusFullValue);
     expect(find.byType(SegmentedButton<LoginIntent>), findsNothing);
-    void expectRoundedAction(String label) {
-      final action = find.ancestor(
-        of: find.text(label),
-        matching: find.byType(InkWell),
-      );
-      expect(tester.widget<InkWell>(action).borderRadius,
-          AppDimensions.borderRadiusFullValue);
-    }
 
-    expectRoundedAction('إرسال الرمز');
-    await tester.tap(find.text('إنشاء حساب'));
+    await tester.enterText(find.byType(TextFormField), '7701234567');
+    final context = tester.element(find.byType(AuthScreen));
+    await tester.tap(find.text(AppLocalizations.of(context)!.createAccount));
     await tester.pumpAndSettle();
-    expect(footer, findsOneWidget);
-    expectRoundedAction('إنشاء حساب وتسجيل نشاط جديد');
-    final localizations =
-        AppLocalizations.of(tester.element(find.byType(AuthScreen)))!;
-    for (final feature in [
-      localizations.completeBusinessRegistration,
-      localizations.secureAndVerified,
-      localizations.fullDashboardAccess,
-    ]) {
-      expect(tester.widget<Text>(find.text(feature)).style?.color,
-          WhizzColors.secondary);
-    }
+
+    expect(find.byType(PersonRegistrationScreen), findsOneWidget);
+    expect(find.text('الاسم الأول'), findsOneWidget);
+    expect(find.text('اسم العائلة'), findsOneWidget);
+    expect(find.text('+9647701234567'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(AuthScreen), findsOneWidget);
+    expect(find.byType(PersonRegistrationScreen), findsNothing);
+    expect(find.text('7701234567'), findsOneWidget);
   });
 }

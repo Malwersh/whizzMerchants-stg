@@ -5,17 +5,22 @@ class DiscountFundingNotice extends StatelessWidget {
   final bool editing;
   final bool delivery;
   final bool compact;
+  final bool offerSpecific;
   final VoidCallback? onReview;
   const DiscountFundingNotice(
       {super.key,
       this.editing = false,
       this.delivery = false,
       this.compact = false,
+      this.offerSpecific = false,
       this.onReview});
 
   @override
   Widget build(BuildContext context) {
     final ar = Localizations.localeOf(context).languageCode == 'ar';
+    final reviewLabel = offerSpecific
+        ? (ar ? 'مراجعة تمويل هذا العرض' : 'Review this offer’s funding')
+        : (ar ? 'مراجعة الاتفاقيات التجارية' : 'Review commercial agreements');
     final summary = delivery
         ? (ar
             ? 'التوصيل المجاني يتطلب سياسة تمويل توصيل معتمدة وميزانية متاحة. حفظ القسيمة لا ينشئ هذا التمويل.'
@@ -57,9 +62,7 @@ class DiscountFundingNotice extends StatelessWidget {
             if (onReview != null)
               TextButton(
                   onPressed: onReview,
-                  child: Text(ar
-                      ? 'مراجعة الاتفاقيات التجارية'
-                      : 'Review commercial agreements')),
+                  child: Text(reviewLabel)),
           ],
         ),
       );
@@ -81,9 +84,7 @@ class DiscountFundingNotice extends StatelessWidget {
         if (onReview != null)
           TextButton(
               onPressed: onReview,
-              child: Text(ar
-                  ? 'مراجعة الاتفاقيات التجارية'
-                  : 'Review commercial agreements')),
+              child: Text(reviewLabel)),
       ]),
     );
   }

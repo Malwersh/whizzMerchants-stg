@@ -8,6 +8,69 @@ import '../lib/services/order_service.dart';
 import '../lib/core/exceptions/auth_exceptions.dart';
 
 void main() {
+  test('active monitoring uses one request on the updated server', () async {
+    final service = OrderService(
+      tokenProvider: () async => 'test-access',
+      orderTokenProvider: () async => 'test-id',
+    );
+    var requests = 0;
+    await http.runWithClient(() async {
+      final page = await service.getMerchantOrdersPage(
+        'branch',
+        status: OrderService.activeMonitorOverview,
+        reportFailure: true,
+        administration: true,
+      );
+      expect(page.orders.single.status.name, 'reassigning');
+      expect(page.nextOffset, isNull);
+    }, () => MockClient((request) async {
+      requests++;
+      expect(request.url.queryParameters, {
+        'businessId': 'branch',
+        'administration': 'true',
+        'view': 'monitor-active',
+      });
+      return http.Response(
+        '{"view":"monitor-active","orders":[{"orderId":"o","businessId":"branch","status":"reassigning"}]}',
+        200,
+      );
+    }));
+    expect(requests, 1);
+  });
+
+  test('active monitoring retains the older server reassigning fallback',
+      () async {
+    final service = OrderService(
+      tokenProvider: () async => 'test-access',
+      orderTokenProvider: () async => 'test-id',
+    );
+    final queries = <Map<String, String>>[];
+    await http.runWithClient(() async {
+      final page = await service.getMerchantOrdersPage(
+        'branch',
+        status: OrderService.activeMonitorOverview,
+        reportFailure: true,
+        administration: true,
+      );
+      expect(page.orders, isEmpty);
+    }, () => MockClient((request) async {
+      queries.add(request.url.queryParameters);
+      return http.Response('{"orders":[]}', 200);
+    }));
+    expect(queries, [
+      {
+        'businessId': 'branch',
+        'administration': 'true',
+        'view': 'monitor-active',
+      },
+      {
+        'businessId': 'branch',
+        'administration': 'true',
+        'status': 'reassigning',
+      },
+    ]);
+  });
+
   test('archive sends the selected branch, status and page offset', () async {
     final service = OrderService(
       tokenProvider: () async => 'test-access',

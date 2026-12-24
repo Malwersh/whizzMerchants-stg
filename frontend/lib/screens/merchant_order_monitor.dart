@@ -58,8 +58,7 @@ class MerchantOrderMonitor extends ConsumerStatefulWidget {
   final String? orderId, branchName;
   final BranchAdministrativeAccess? administration;
   final bool visible;
-  final bool? receptionAvailable;
-  final VoidCallback? onReceptionSettings;
+  final bool dashboardDesign;
   final _MonitorCategory? _category;
 
   const MerchantOrderMonitor({
@@ -69,8 +68,7 @@ class MerchantOrderMonitor extends ConsumerStatefulWidget {
     this.branchName,
     this.administration,
     this.visible = true,
-    this.receptionAvailable,
-    this.onReceptionSettings,
+    this.dashboardDesign = false,
   }) : _category = null;
 
   const MerchantOrderMonitor._categoryPage({
@@ -81,8 +79,7 @@ class MerchantOrderMonitor extends ConsumerStatefulWidget {
   })  : _category = category,
         orderId = null,
         visible = true,
-        receptionAvailable = null,
-        onReceptionSettings = null;
+        dashboardDesign = false;
 
   @override
   ConsumerState<MerchantOrderMonitor> createState() =>
@@ -215,10 +212,8 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
     final category = widget._category;
     final archive = _overview && _archive;
     // Dashboard cards render totals and items, which the status-only view omits.
-    final activeOverview = _overview &&
-        !archive &&
-        admission == null &&
-        widget.onReceptionSettings == null;
+    final activeOverview =
+        _overview && !archive && admission == null && !widget.dashboardDesign;
     final status =
         activeOverview ? OrderService.activeMonitorOverview : category?.query;
     final previousPages = reset || offset != null ? null : _nextOffset;
@@ -459,89 +454,62 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
           ? a.createdAt.compareTo(b.createdAt)
           : b.createdAt.compareTo(a.createdAt));
     final selected = _selectedOrderId;
-    final reception = widget.receptionAvailable;
-    final receptionColor = switch (reception) {
-      true => const Color(0xFF17643B),
-      false => const Color(0xFF9A471B),
-      null => const Color(0xFF536580),
-    };
-    final heading = Wrap(
-      spacing: 12,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Text('مراقبة الطلبات',
-            style: Theme.of(context)
-                .textTheme
-                .titleLarge
-                ?.copyWith(color: _monitorNavy, fontWeight: FontWeight.w800)),
-        TextButton.icon(
-          onPressed: widget.onReceptionSettings,
-          icon: Icon(Icons.circle, size: 8, color: receptionColor),
-          label: Text(switch (reception) {
-            true => 'الاستقبال متاح',
-            false => 'الاستقبال متوقف',
-            null => 'حالة الاستقبال',
-          }),
-          style: TextButton.styleFrom(
-            foregroundColor: receptionColor,
-            backgroundColor: receptionColor.withValues(alpha: .08),
-            padding: const EdgeInsets.symmetric(horizontal: 10),
+    final heading = Text(
+      'مراقبة الطلبات',
+      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+            color: _monitorNavy,
           ),
-        ),
-      ],
     );
-    final tabs = DecoratedBox(
-      decoration: BoxDecoration(
-          color: const Color(0xFFE9EEF5),
-          borderRadius: BorderRadius.circular(15)),
-      child: Padding(
-        padding: const EdgeInsets.all(4),
-        child: Row(children: [
-          for (final (archive, label) in [
-            (false, 'الطلبات النشطة'),
-            (true, 'سجل الطلبات')
-          ])
-            Expanded(
-              child: Semantics(
-                selected: _archive == archive,
-                child: TextButton(
-                  style: TextButton.styleFrom(
-                    foregroundColor: _monitorNavy,
-                    backgroundColor: _archive == archive
-                        ? const Color(0xFFFFC629)
-                        : Colors.transparent,
-                    minimumSize: const Size(0, 42),
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(11)),
-                  ),
-                  onPressed: () {
-                    _searchFocus.unfocus();
-                    if (_archive == archive) return;
-                    _searchController.clear();
-                    setState(() {
-                      _archive = archive;
-                      _dashboardCategory = null;
-                      _selectedOrderId = null;
-                      _query = '';
-                    });
-                    unawaited(_load(reset: true));
-                  },
-                  child: Text(label,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontWeight: FontWeight.w700)),
+    final tabs = Row(children: [
+      for (final (archive, label) in [
+        (false, 'الطلبات النشطة'),
+        (true, 'سجل الطلبات')
+      ])
+        Expanded(
+          child: Semantics(
+            selected: _archive == archive,
+            child: DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                border: Border(
+                    bottom: BorderSide(
+                  width: _archive == archive ? 3 : 1,
+                  color: _archive == archive
+                      ? MerchantManagementTheme.yellow
+                      : MerchantManagementTheme.line,
+                )),
+              ),
+              child: TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: _archive == archive
+                      ? _monitorNavy
+                      : MerchantManagementTheme.muted,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
                 ),
+                onPressed: () {
+                  _searchFocus.unfocus();
+                  if (_archive == archive) return;
+                  _searchController.clear();
+                  setState(() {
+                    _archive = archive;
+                    _dashboardCategory = null;
+                    _selectedOrderId = null;
+                    _query = '';
+                  });
+                  unawaited(_load(reset: true));
+                },
+                child: Text(label, textAlign: TextAlign.center),
               ),
             ),
-        ]),
-      ),
-    );
+          ),
+        ),
+    ]);
 
     return ColoredBox(
       color: background,
       child: LayoutBuilder(builder: (context, constraints) {
-        final wide = constraints.maxWidth >= 940;
+        final wide = constraints.maxWidth >= 1024 &&
+            MediaQuery.textScalerOf(context).scale(14) <= 18.2;
         final list = _buildDashboardOrderList(filtered, selected, wide);
         return RefreshIndicator(
           onRefresh: _load,
@@ -549,19 +517,13 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
             physics: const AlwaysScrollableScrollPhysics(),
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: EdgeInsets.symmetric(
-              horizontal: constraints.maxWidth > 1236
-                  ? (constraints.maxWidth - 1236) / 2 + 24
-                  : (wide ? 24 : 12),
+              horizontal: MerchantManagementTheme.of(context).gutter,
               vertical: 14,
             ),
             children: [
-              if (constraints.maxWidth >= 720)
-                Row(children: [
-                  Expanded(child: heading),
-                  const SizedBox(width: 12),
-                  SizedBox(width: 300, child: tabs),
-                ])
-              else ...[heading, const SizedBox(height: 8), tabs],
+              heading,
+              const SizedBox(height: 8),
+              tabs,
               const SizedBox(height: 12),
               if (!_loading || _orders.isNotEmpty)
                 _CategoryGrid(
@@ -794,7 +756,7 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
             (order.storeOrderNumber?.contains(_query) ?? false) ||
             order.id.toLowerCase().contains(_query))
         .toList();
-    if (_overview && widget.onReceptionSettings != null) {
+    if (_overview && widget.dashboardDesign) {
       return _buildDashboardMonitor(context, results);
     }
     return ColoredBox(
@@ -1042,12 +1004,17 @@ class _CategoryGrid extends StatelessWidget {
               style: TextStyle(color: Color(0xFF536580))),
         ),
       LayoutBuilder(builder: (context, bounds) {
+        final layout = MerchantManagementTheme.of(context);
+        final textScale =
+            layout.textScaler.scale(layout.captionSize) / layout.captionSize;
         final columns = dashboardDesign
-            ? (bounds.maxWidth >= 940
+            ? (bounds.maxWidth >= 976 * textScale
                 ? (archived ? 4 : 6)
-                : archived || bounds.maxWidth < 345
-                    ? 2
-                    : 3)
+                : bounds.maxWidth >= 280 * textScale
+                    ? (archived ? 2 : 3)
+                    : bounds.maxWidth >= 185 * textScale
+                        ? 2
+                        : 1)
             : bounds.maxWidth >= 660
                 ? 4
                 : bounds.maxWidth >= 430
@@ -1092,41 +1059,70 @@ class _CategoryTile extends StatelessWidget {
     final color = dashboardDesign
         ? _dashboardStatusColor(group)
         : _monitorStatusColor(group.statuses.first);
-    final shape =
-        RoundedRectangleBorder(borderRadius: BorderRadius.circular(15));
+    final layout = MerchantManagementTheme.of(context);
+    final labels = Theme.of(context).textTheme;
+    final shape = RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(dashboardDesign ? 12 : 15));
     return Material(
-      color: selected ? const Color(0xFFFFFAEB) : color.withValues(alpha: .075),
+      color: selected
+          ? const Color(0xFFFFF4D2)
+          : dashboardDesign
+              ? Colors.white
+              : color.withValues(alpha: .075),
       shape: selected
           ? shape.copyWith(side: const BorderSide(color: Color(0xFFE8B223)))
-          : shape,
+          : dashboardDesign
+              ? shape.copyWith(
+                  side: const BorderSide(color: MerchantManagementTheme.line))
+              : shape,
       child: InkWell(
         customBorder: shape,
         onTap: onOpen,
-        child: Padding(
-          padding: EdgeInsets.all(dashboardDesign ? 10 : 14),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Icon(group.icon, size: 20, color: color),
-              const SizedBox(width: 8),
-              Expanded(
-                  child: Text(arabicProductDigits('$count'),
-                      style: TextStyle(
-                          fontSize: 24,
-                          height: 1.1,
-                          fontWeight: FontWeight.w700,
-                          color: color))),
-              if (!dashboardDesign)
-                const Icon(Icons.chevron_right_rounded,
-                    size: 17, color: Color(0xFF536580)),
-            ]),
-            const SizedBox(height: 8),
-            Text(group.label,
-                style: TextStyle(
-                    fontSize: dashboardDesign ? 12 : 15,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+              minHeight: dashboardDesign ? layout.statusTileHeight : 0),
+          child: Padding(
+            padding: EdgeInsets.all(
+                dashboardDesign ? (layout.medium ? 14 : 10) : 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  Icon(group.icon,
+                      size: dashboardDesign ? layout.statusIconSize : 20,
+                      color: color),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      dashboardDesign
+                          ? '$count'
+                          : arabicProductDigits('$count'),
+                      textAlign:
+                          dashboardDesign ? TextAlign.end : TextAlign.start,
+                      style: labels.titleLarge?.copyWith(
+                        fontSize: dashboardDesign ? layout.statusCountSize : 24,
+                        height: 1.15,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                        color: dashboardDesign ? _monitorNavy : color,
+                      ),
+                    ),
+                  ),
+                  if (!dashboardDesign)
+                    const Icon(Icons.chevron_right_rounded,
+                        size: 17, color: Color(0xFF536580)),
+                ]),
+                const SizedBox(height: 6),
+                Text(
+                  group.label,
+                  style: labels.labelMedium?.copyWith(
+                    fontSize: dashboardDesign ? layout.captionSize : 15,
                     color: _monitorNavy,
-                    fontWeight: FontWeight.w700)),
-          ]),
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

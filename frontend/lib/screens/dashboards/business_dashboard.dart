@@ -1,4 +1,3 @@
-import '../order_reception_settings_page.dart';
 import '../../core/design_system/merchant_management_theme.dart';
 import '../../services/auth_navigation.dart';
 import '../../providers/auth_provider_riverpod.dart';
@@ -373,13 +372,7 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
               businessId: business.id,
               branchName: business.name,
               visible: tab == 0,
-              receptionAvailable: _appState.statusKnown ? _isOnline : null,
-              onReceptionSettings: () => Navigator.of(context).push<void>(
-                MaterialPageRoute(
-                  builder: (_) =>
-                      OrderReceptionSettingsPage(businessId: business.id),
-                ),
-              ),
+              dashboardDesign: true,
             ),
           ),
         ),
@@ -390,7 +383,8 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
 
   Widget _buildBranchLayout(Business business, {BranchEmployeeAccess? access}) {
     return LayoutBuilder(builder: (context, limits) {
-      final layout = MerchantManagementTheme(limits.maxWidth, limits.maxHeight);
+      final layout = MerchantManagementTheme(limits.maxWidth, limits.maxHeight,
+          textScaler: MediaQuery.textScalerOf(context));
       final management = access == null && merchantDualModePreview;
       final dashboard = _branchScaffold(business, access, layout);
       return management
@@ -410,9 +404,8 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
         ? 'المنتجات'
         : loc.products;
     final managementDesign = access == null && merchantDualModePreview;
-    final useRail = managementDesign
-        ? layout.tablet
-        : layout.width >= 1000 && layout.height >= 550;
+    final useRail =
+        !managementDesign && layout.width >= 1000 && layout.height >= 550;
     final capabilities = access?.capabilities ?? {};
     final destinations = [
       if (access == null || access.canOrders)
@@ -458,6 +451,11 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
         businessId: business.id,
         title: business.name,
         businessPhotoUrl: business.businessPhotoUrl,
+        branchArea: [business.district, business.regionName, business.city]
+            .whereType<String>()
+            .where((value) => value.trim().isNotEmpty)
+            .firstOrNull,
+        receptionAvailable: _appState.statusKnown ? _isOnline : null,
         compact: useRail || (layout.height < 500 && layout.width >= 640),
         isOnline: _isOnline,
         onToggleStatus:
@@ -500,20 +498,14 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
             if (showRail && destinations.length > 1)
               NavigationRail(
                 backgroundColor: WhizzColors.white,
-                extended: managementDesign,
-                minExtendedWidth: managementDesign ? layout.railWidth : null,
-                indicatorColor: managementDesign
-                    ? MerchantManagementTheme.yellow
-                    : WhizzColors.primary,
+                indicatorColor: WhizzColors.primary,
                 selectedIconTheme:
                     const IconThemeData(color: WhizzColors.secondary),
                 selectedLabelTextStyle: const TextStyle(
                   color: WhizzColors.secondary,
                   fontWeight: FontWeight.w700,
                 ),
-                labelType: managementDesign
-                    ? NavigationRailLabelType.none
-                    : NavigationRailLabelType.all,
+                labelType: NavigationRailLabelType.all,
                 selectedIndex: index,
                 onDestinationSelected: navigate,
                 destinations: [
@@ -525,9 +517,6 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
                     ),
                 ],
               ),
-            if (showRail && managementDesign && destinations.length > 1)
-              const VerticalDivider(
-                  width: 1, color: MerchantManagementTheme.line),
             Expanded(
               child: Column(children: [
                 if (access == null)
@@ -545,7 +534,15 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
                                 .join(',')
                           )),
                     child: managementDesign
-                        ? _buildManagementBody(business, destinations[index].$1)
+                        ? Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                  maxWidth:
+                                      MerchantManagementTheme.maxContentWidth),
+                              child: _buildManagementBody(
+                                  business, destinations[index].$1),
+                            ),
+                          )
                         : _buildDashboardBody(
                             business, destinations[index].$1, access),
                   ),
@@ -558,27 +555,40 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
       bottomNavigationBar: showRail || destinations.length < 2
           ? null
           : storeOrders || managementDesign
-              ? NavigationBar(
-                  height: compactStore ? 50 : 64,
-                  backgroundColor: Colors.white,
-                  elevation: 0,
-                  indicatorColor: managementDesign
-                      ? const Color(0xFFFFC629)
-                      : StoreOrderColors.accept,
-                  surfaceTintColor: Colors.transparent,
-                  selectedIndex: index,
-                  onDestinationSelected: navigate,
-                  destinations: [
-                    for (final (_, icon, activeIcon, label) in destinations)
-                      NavigationDestination(
-                        icon:
-                            Icon(icon, color: StoreOrderColors.muted, size: 22),
-                        selectedIcon: Icon(activeIcon,
-                            color: StoreOrderColors.navy, size: 22),
-                        label: label,
-                      ),
-                  ],
-                )
+              ? _dashboardNavigation(
+                  layout: layout,
+                  management: managementDesign,
+                  child: NavigationBar(
+                    height: managementDesign
+                        ? layout.navigationHeight
+                        : (compactStore ? 50 : 64),
+                    labelBehavior:
+                        NavigationDestinationLabelBehavior.alwaysShow,
+                    backgroundColor: Colors.white,
+                    elevation: 0,
+                    indicatorColor: managementDesign
+                        ? const Color(0xFFFFC629)
+                        : StoreOrderColors.accept,
+                    surfaceTintColor: Colors.transparent,
+                    selectedIndex: index,
+                    onDestinationSelected: navigate,
+                    destinations: [
+                      for (final (_, icon, activeIcon, label) in destinations)
+                        NavigationDestination(
+                          icon: Icon(icon,
+                              color: StoreOrderColors.muted,
+                              size: managementDesign
+                                  ? layout.navigationIconSize
+                                  : 22),
+                          selectedIcon: Icon(activeIcon,
+                              color: StoreOrderColors.navy,
+                              size: managementDesign
+                                  ? layout.navigationIconSize
+                                  : 22),
+                          label: label,
+                        ),
+                    ],
+                  ))
               : Container(
                   decoration: BoxDecoration(
                     color: WhizzColors.white,
@@ -612,6 +622,41 @@ class _BusinessDashboardState extends ConsumerState<BusinessDashboard>
                     ],
                   ),
                 ),
+    );
+  }
+
+  Widget _dashboardNavigation({
+    required MerchantManagementTheme layout,
+    required bool management,
+    required Widget child,
+  }) {
+    if (!management) return child;
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(top: BorderSide(color: MerchantManagementTheme.line)),
+      ),
+      child: Align(
+        heightFactor: 1,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: layout.navigationMaxWidth),
+          child: NavigationBarTheme(
+            data: NavigationBarThemeData(
+              labelTextStyle: WidgetStateProperty.resolveWith((states) {
+                final selected = states.contains(WidgetState.selected);
+                return TextStyle(
+                  fontSize: layout.navigationLabelSize,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected
+                      ? MerchantManagementTheme.navy
+                      : MerchantManagementTheme.muted,
+                );
+              }),
+            ),
+            child: child,
+          ),
+        ),
+      ),
     );
   }
 
