@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:whizz_merchants/core/design_system/merchant_management_theme.dart';
 import 'package:whizz_merchants/l10n/app_localizations.dart';
 import 'package:whizz_merchants/models/business.dart';
 import 'package:whizz_merchants/providers/business_provider.dart';
@@ -116,7 +117,6 @@ void main() {
         Icons.notifications_none_rounded,
         Icons.account_balance_wallet_outlined,
         Icons.support_agent_outlined,
-        Icons.settings_outlined,
         Icons.storefront_outlined,
         Icons.swap_horiz,
       ]) {
@@ -144,11 +144,22 @@ void main() {
       expect(tester.getSize(surface).width, tester.view.physicalSize.width);
       expect(tester.widget<Image>(logo).color, isNull);
       expect(
+        (tester.widget<Image>(logo).image as AssetImage).assetName,
+        MerchantManagementTheme.whiteWordmarkAsset,
+      );
+      expect(
+        find.descendant(
+          of: header,
+          matching: find.widgetWithIcon(IconButton, Icons.settings_outlined),
+        ),
+        findsNothing,
+      );
+      expect(
           tester
               .widget<AppBar>(
                   find.descendant(of: header, matching: find.byType(AppBar)))
               .backgroundColor,
-          const Color(0xFFFFCB25));
+          MerchantManagementTheme.navy);
       expect(
           find.descendant(
               of: header, matching: find.byIcon(Icons.more_horiz_rounded)),
@@ -295,7 +306,7 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('0'), findsWidgets);
+    expect(find.text('٠'), findsWidgets);
     expect(find.text('الاستقبال متاح'), findsNothing);
     expect(find.text('#0001'), findsOneWidget);
     expect(find.text('#0099'), findsNothing);
@@ -314,11 +325,11 @@ void main() {
 
     tester.view.physicalSize = const Size(820, 1180);
     await tester.pumpAndSettle();
-    expect(tester.widget<Text>(find.text('0').first).style?.fontSize, 28);
+    expect(tester.widget<Text>(find.text('٠').first).style?.fontSize, 28);
 
     tester.view.physicalSize = const Size(1180, 820);
     await tester.pumpAndSettle();
-    expect(tester.widget<Text>(find.text('0').first).style?.fontSize, 30);
+    expect(tester.widget<Text>(find.text('٠').first).style?.fontSize, 30);
     await tester.tap(find.text('#0001'));
     await tester.pumpAndSettle();
     expect(find.byType(BottomSheet), findsNothing);

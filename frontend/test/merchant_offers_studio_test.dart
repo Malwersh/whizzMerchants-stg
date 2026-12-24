@@ -688,9 +688,7 @@ void main() {
     expect(find.text('offer-test-01'), findsNothing);
     expect(find.text('مرجع العرض'), findsNothing);
     expect(find.text('مرجع المراجعة'), findsNothing);
-    final number = NumberFormat.decimalPattern('ar');
-    expect(find.text('${number.format(2)} من ${number.format(10)}'),
-        findsOneWidget);
+    expect(find.text('٢ من ١٠'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     Future<void> capture(String size) async {

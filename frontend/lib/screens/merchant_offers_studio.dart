@@ -97,7 +97,7 @@ String _funding(Discount offer) {
 
 String _benefit(Discount offer) {
   if (offer.buyGet != null) return 'اشترِ اثنين والثالث مجانًا';
-  final value = NumberFormat.decimalPattern('ar').format(offer.value);
+  final value = NumberFormat.decimalPattern('ar_EG').format(offer.value);
   final unit = offer.calculationMode == 'perItem' ? 'لكل قطعة' : 'على الطلب';
   return switch (offer.type) {
     DiscountType.percentage => 'خصم $value٪ $unit',
@@ -628,13 +628,12 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
                     ),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
-                      child: Image.asset('assets/images/wizz-wordmark-blue.png',
+                      child: Image.asset(
+                          MerchantManagementTheme.whiteWordmarkAsset,
                           semanticLabel: 'وزز',
                           width: 70,
                           height: 32,
-                          fit: BoxFit.contain,
-                          color: Colors.white,
-                          colorBlendMode: BlendMode.srcIn),
+                          fit: BoxFit.contain),
                     ),
                     Expanded(
                       child: Align(
@@ -1046,7 +1045,7 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
     final count = filter == null
         ? counts.values.fold(0, (a, b) => a + b)
         : (counts[filter] ?? 0);
-    return '$label (${NumberFormat.decimalPattern('ar').format(count)})';
+    return '$label (${NumberFormat.decimalPattern('ar_EG').format(count)})';
   }
 
   Widget _buildEmpty() {
@@ -1139,8 +1138,9 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
 
   Widget _buildOfferRow(
       Discount offer, OfferDisplayState state, bool selected) {
+    final locale = Localizations.localeOf(context);
     final number = NumberFormat.decimalPattern(
-        Localizations.localeOf(context).toLanguageTag());
+        locale.languageCode == 'ar' ? 'ar_EG' : locale.toLanguageTag());
     final usage = offer.maxUsage != null && offer.maxUsage! > 0
         ? '${number.format(offer.currentUsage)} من ${number.format(offer.maxUsage)}'
         : number.format(offer.currentUsage);
@@ -1171,10 +1171,11 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
         if (widget.showOwnerInsights) Text(_funding(offer), style: metaStyle),
       ],
     );
+    final dates = offerPeriodInBaghdad(offer.validFrom, offer.validTo);
     final period = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(offerPeriodInBaghdad(offer.validFrom, offer.validTo),
+        Text(locale.languageCode == 'ar' ? arabicProductDigits(dates) : dates,
             style: metaStyle),
         Text('الاستخدام · $usage', style: metaStyle),
       ],
@@ -1466,7 +1467,7 @@ class _OfferOverview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final number = NumberFormat.decimalPattern('ar');
+    final number = NumberFormat.decimalPattern('ar_EG');
     final detail = switch (state) {
       OfferDisplayState.active => 'العرض متاح وفق شروطه الحالية.',
       OfferDisplayState.scheduled => 'يبدأ العرض في الموعد المعروض.',
@@ -1969,7 +1970,7 @@ class _OfferResultsState extends State<_OfferResults> {
                           Text(entry.value,
                               style: const TextStyle(color: _slate)),
                           Text(
-                              NumberFormat.decimalPattern('ar')
+                              NumberFormat.decimalPattern('ar_EG')
                                   .format(results[entry.key]),
                               style: const TextStyle(
                                   color: _navy,

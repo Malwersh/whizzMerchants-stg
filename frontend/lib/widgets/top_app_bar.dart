@@ -212,7 +212,6 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
   double get _managementToolbarHeight => managementLayout!.headerHeight;
 
   double get _managementBranchHeight => managementLayout!.branchHeight;
-  static const _managementHeaderYellow = Color(0xFFFFCB25);
 
   Widget _managementHeader(
       BuildContext context, MerchantManagementTheme layout) {
@@ -225,15 +224,15 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
     final sideInset = math.max(insets.left, insets.right);
     final compact = layout.width - 2 * sideInset < 360;
     final maxContentWidth = MerchantManagementTheme.maxContentWidth;
-    Widget shortcut(IconData icon) {
+    Widget shortcut(IconData icon, {Color color = Colors.white}) {
       final tool = tools[icon];
       if (tool == null) return const SizedBox.shrink();
       return IconButton(
         tooltip: tool.$1,
         onPressed: tool.$2,
         icon: Icon(icon),
-        iconSize: compact ? 20 : layout.headerIconSize,
-        color: MerchantManagementTheme.navy,
+        iconSize: compact ? 23 : layout.headerIconSize,
+        color: color,
       );
     }
 
@@ -270,12 +269,12 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
     // symmetrically so the wordmark stays centered around landscape cutouts.
     final appBar = AppBar(
       automaticallyImplyLeading: false,
-      backgroundColor: _managementHeaderYellow,
-      foregroundColor: navy,
+      backgroundColor: navy,
+      foregroundColor: Colors.white,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       scrolledUnderElevation: 0,
-      systemOverlayStyle: SystemUiOverlayStyle.dark,
+      systemOverlayStyle: SystemUiOverlayStyle.light,
       toolbarHeight: _managementToolbarHeight,
       titleSpacing: 0,
       title: Padding(
@@ -289,8 +288,8 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
                 final logoWidth = compact ? 52.0 : layout.logoWidth;
                 final buttonWidth = ((constraints.maxWidth -
                             logoWidth -
-                            4 * layout.headerActionGap) /
-                        6)
+                            2 * layout.headerActionGap) /
+                        4)
                     .clamp(0.0, layout.headerTargetSize);
                 return Row(
                   children: [
@@ -305,7 +304,7 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
                       ),
                     ),
                     Image.asset(
-                      'assets/images/wizz-wordmark-blue.png',
+                      MerchantManagementTheme.whiteWordmarkAsset,
                       key: const ValueKey('management-wordmark'),
                       semanticLabel: 'Wizz',
                       width: logoWidth,
@@ -315,7 +314,6 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
                     Expanded(
                       child: shortcuts(
                         [
-                          Icons.settings_outlined,
                           Icons.support_agent_outlined,
                           Icons.notifications_none_rounded,
                         ],
@@ -425,7 +423,8 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
                         ),
                         if (onSwitchMode != null)
                           SizedBox(
-                              width: 48, child: shortcut(Icons.swap_horiz)),
+                              width: 48,
+                              child: shortcut(Icons.swap_horiz, color: navy)),
                         if (reception != null)
                           SizedBox(
                             width: layout.medium ? 168 : (compact ? 116 : 132),
@@ -556,12 +555,6 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
           }
         }
       ),
-      if (onNavigate != null)
-        (
-          Icons.settings_outlined,
-          ar ? 'الإعدادات' : 'Settings',
-          () => onNavigate!(3)
-        ),
       (
         Icons.storefront_outlined,
         ar ? 'مطاعمي وأنشطتي' : 'My businesses',

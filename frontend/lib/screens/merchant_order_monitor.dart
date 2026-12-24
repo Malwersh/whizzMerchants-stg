@@ -977,7 +977,7 @@ class _MerchantOrderMonitorState extends ConsumerState<MerchantOrderMonitor>
   }
 }
 
-const _monitorNavy = Color(0xFF062456);
+const _monitorNavy = MerchantManagementTheme.navy;
 
 class _CategoryGrid extends StatelessWidget {
   const _CategoryGrid(
@@ -1094,9 +1094,9 @@ class _CategoryTile extends StatelessWidget {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      dashboardDesign
-                          ? '$count'
-                          : arabicProductDigits('$count'),
+                      Localizations.localeOf(context).languageCode == 'ar'
+                          ? arabicProductDigits('$count')
+                          : '$count',
                       textAlign:
                           dashboardDesign ? TextAlign.end : TextAlign.start,
                       style: labels.titleLarge?.copyWith(

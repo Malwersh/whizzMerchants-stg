@@ -1,18 +1,21 @@
 import 'package:flutter/material.dart';
 
+import '../theme/whizz_colors.dart';
+
 /// Layout and component values for the owner workspace.
 class MerchantManagementTheme {
   const MerchantManagementTheme(this.width, this.height,
       {this.textScaler = TextScaler.noScaling});
 
   static const arabicFont = 'Noto Sans Arabic';
-  static const navy = Color(0xFF102F51);
+  static const navy = WhizzColors.secondary;
+  static const whiteWordmarkAsset = 'assets/images/wizz-wordmark-white.png';
   static const ink = Color(0xFF122E4D);
   static const muted = Color(0xFF536579);
   static const line = Color(0xFFDCE3EB);
   static const light = Color(0xFFEDF4FB);
   static const background = Color(0xFFF4F6F9);
-  static const yellow = Color(0xFFFFCA24);
+  static const yellow = WhizzColors.primary;
   static const blue = Color(0xFF125FA8);
 
   final double width;
@@ -35,9 +38,9 @@ class MerchantManagementTheme {
       shortViewport ? 48 : (wide ? 76 : (medium ? 68 : 54));
   double get logoWidth => wide ? 112 : (medium ? 100 : (width < 360 ? 52 : 72));
   double get logoHeight => medium ? headerHeight - 8 : 36;
-  double get headerIconSize => wide ? 30 : (medium ? 27 : 22);
-  double get headerTargetSize => wide ? 56 : (medium ? 52 : 48);
-  double get headerActionGap => wide ? 8 : (medium ? 6 : 0);
+  double get headerIconSize => wide ? 32 : (medium ? 29 : 25);
+  double get headerTargetSize => wide ? 52 : 48;
+  double get headerActionGap => medium ? 3 : 0;
   double get branchAvatarSize => wide ? 54 : (medium ? 48 : 36);
   double get branchTitleSize => wide ? 21 : (medium ? 19 : 15);
   double get branchCaptionSize => wide ? 16 : (medium ? 15 : captionSize);

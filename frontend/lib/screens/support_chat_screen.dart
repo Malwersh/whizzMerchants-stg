@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/design_system/merchant_management_theme.dart';
@@ -254,47 +255,51 @@ class _SupportChatScreenState extends ConsumerState<SupportChatScreen>
 
   Widget _header(MerchantSupportTheme sizes) {
     final iconStyle = IconButton.styleFrom(
-      foregroundColor: MerchantManagementTheme.navy,
+      foregroundColor: Colors.white,
       minimumSize: Size.square(sizes.target),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
     );
-    return ColoredBox(
-      color: MerchantManagementTheme.yellow,
-      child: SafeArea(
-        bottom: false,
-        child: Center(
-          child: Container(
-            constraints: BoxConstraints(
-              maxWidth: 1024,
-              minHeight: sizes.header,
-            ),
-            padding:
-                EdgeInsets.symmetric(horizontal: sizes.gutter, vertical: 5),
-            child: Row(children: [
-              IconButton(
-                tooltip: _label('رجوع', 'Back'),
-                style: iconStyle,
-                onPressed: _back,
-                icon: Icon(Icons.arrow_back_ios_new_rounded, size: sizes.icon),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: ColoredBox(
+        color: MerchantManagementTheme.navy,
+        child: SafeArea(
+          bottom: false,
+          child: Center(
+            child: Container(
+              constraints: BoxConstraints(
+                maxWidth: 1024,
+                minHeight: sizes.header,
               ),
-              Expanded(
-                child: Center(
-                  child: Image.asset(
-                    'assets/images/wizz-wordmark-blue.png',
-                    width: sizes.logoWidth,
-                    height: sizes.logoHeight,
-                    semanticLabel: 'Wizz',
-                    fit: BoxFit.contain,
+              padding:
+                  EdgeInsets.symmetric(horizontal: sizes.gutter, vertical: 5),
+              child: Row(children: [
+                IconButton(
+                  tooltip: _label('رجوع', 'Back'),
+                  style: iconStyle,
+                  onPressed: _back,
+                  icon:
+                      Icon(Icons.arrow_back_ios_new_rounded, size: sizes.icon),
+                ),
+                Expanded(
+                  child: Center(
+                    child: Image.asset(
+                      MerchantManagementTheme.whiteWordmarkAsset,
+                      width: sizes.logoWidth,
+                      height: sizes.logoHeight,
+                      semanticLabel: 'Wizz',
+                      fit: BoxFit.contain,
+                    ),
                   ),
                 ),
-              ),
-              IconButton(
-                tooltip: _label('تصغير المحادثة', 'Minimize conversation'),
-                style: iconStyle,
-                onPressed: _minimize,
-                icon: Icon(Icons.remove, size: sizes.icon),
-              ),
-            ]),
+                IconButton(
+                  tooltip: _label('تصغير المحادثة', 'Minimize conversation'),
+                  style: iconStyle,
+                  onPressed: _minimize,
+                  icon: Icon(Icons.remove, size: sizes.icon),
+                ),
+              ]),
+            ),
           ),
         ),
       ),
