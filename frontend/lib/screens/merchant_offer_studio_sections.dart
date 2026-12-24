@@ -10,6 +10,14 @@ const _ink = MerchantManagementTheme.navy;
 const _line = MerchantManagementTheme.line;
 const _accent = MerchantManagementTheme.yellow;
 
+bool canUseCentralOfferBenefit(Object? kind) => switch (kind) {
+  'percentage' || 'fixed' || 'cappedUnit' => true,
+  'buyGet' => const bool.fromEnvironment('OFFERS_BUY_GET_ENABLED'),
+  'gift' => const bool.fromEnvironment('OFFERS_MERCHANT_GIFT_ENABLED'),
+  'mealBundle' => const bool.fromEnvironment('OFFERS_MEAL_BUNDLE_ENABLED'),
+  _ => false,
+};
+
 enum _Goal {
   all('الكل'),
   acquisition('استقطاب وولاء'),
@@ -25,11 +33,15 @@ class MerchantOfferTemplates extends StatefulWidget {
     super.key,
     required this.enabled,
     this.onUsePreset,
+    this.loadTemplates,
+    this.onUseTemplate,
     this.onDeliveryOffers,
   });
 
   final bool enabled;
   final ValueChanged<MerchantOfferPreset>? onUsePreset;
+  final ValueChanged<Map<String, dynamic>>? onUseTemplate;
+  final Future<List<Map<String, dynamic>>> Function()? loadTemplates;
   final VoidCallback? onDeliveryOffers;
 
   @override
@@ -38,6 +50,15 @@ class MerchantOfferTemplates extends StatefulWidget {
 
 class _MerchantOfferTemplatesState extends State<MerchantOfferTemplates> {
   _Goal _goal = _Goal.all;
+  String _search = '';
+
+  Future<List<Map<String, dynamic>>>? _centralTemplates;
+
+  @override
+  void initState() {
+    super.initState();
+    _centralTemplates = widget.loadTemplates?.call();
+  }
 
   static const _templates = [
     (
@@ -123,7 +144,60 @@ class _MerchantOfferTemplatesState extends State<MerchantOfferTemplates> {
   ];
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
+  Widget build(BuildContext context) {
+    final loadTemplates = widget.loadTemplates;
+    if (loadTemplates == null) return _buildCatalog(_templates.map((entry) => (entry, null)).toList());
+    return FutureBuilder<List<Map<String, dynamic>>>(
+      future: _centralTemplates,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) {
+          return Center(
+            child: TextButton.icon(
+              onPressed: () =>
+                  setState(() {
+                    _centralTemplates = loadTemplates();
+                  }),
+              icon: const Icon(Icons.refresh),
+              label: const Text('تعذّر تحميل القوالب. أعد المحاولة'),
+            ),
+          );
+        }
+        final templates = snapshot.requireData
+            .where(
+          (entry) =>
+              entry['available'] == true &&
+              entry['title'] is String &&
+              entry['description'] is String,
+        )
+            .map((entry) {
+          final goal = _Goal.values.firstWhere(
+            (goal) => goal.name == entry['goalId'],
+            orElse: () => _Goal.all,
+          );
+          return (
+            (entry['title'] as String,
+            entry['description'] as String,
+            goal,
+            Icons.local_offer_outlined,
+            null,
+            null),
+            entry,
+          );
+        }).toList();
+        return _buildCatalog(templates, central: true);
+      },
+    );
+  }
+
+  Widget _buildCatalog(
+    List<((String, String, _Goal, IconData, MerchantOfferPreset?, int?), Map<String, dynamic>?)>
+        templates, {
+    bool central = false,
+  }) =>
+      LayoutBuilder(
         builder: (context, constraints) {
           final layout = MerchantManagementTheme.of(context);
           final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
@@ -155,6 +229,12 @@ class _MerchantOfferTemplatesState extends State<MerchantOfferTemplates> {
                 ),
             ],
           );
+          final visibleTemplates = templates.where((entry) {
+            final ((title, description, goal, _, _, _), _) = entry;
+            return (_goal == _Goal.all || _goal == goal) &&
+                (title.toLowerCase().contains(_search) ||
+                    description.toLowerCase().contains(_search));
+          }).toList();
           return Align(
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
@@ -170,124 +250,167 @@ class _MerchantOfferTemplatesState extends State<MerchantOfferTemplates> {
                       ],
                     )
                   else ...[heading, const SizedBox(height: 12), filters],
+                  if (central) ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      onChanged: (value) =>
+                          setState(() => _search = value.trim().toLowerCase()),
+                      decoration: const InputDecoration(
+                        hintText: 'ابحث عن قالب',
+                        prefixIcon: Icon(Icons.search),
+                      ),
+                    ),
+                  ],
                   SizedBox(height: layout.height < 500 ? 8 : 16),
+                  if (central && visibleTemplates.isEmpty)
+                    const Center(child: Text('لا توجد قوالب متاحة')),
                   Wrap(
                     spacing: gap,
                     runSpacing: gap,
                     children: [
-                      for (final (title, description, goal, icon, preset, photo)
-                          in _templates)
-                        if (_goal == _Goal.all || _goal == goal)
-                          SizedBox(
-                            width: width,
-                            child: Card(
-                              margin: EdgeInsets.zero,
-                              elevation: 0,
-                              color: Colors.white,
-                              shape: RoundedRectangleBorder(
-                                side: const BorderSide(color: _line),
-                                borderRadius: BorderRadius.circular(16),
-                              ),
-                              clipBehavior: Clip.antiAlias,
-                              child: Padding(
-                                padding:
-                                    EdgeInsets.all(layout.tablet ? 16 : 12),
-                                child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.center,
-                                  children: [
-                                    _TemplatePhoto(
-                                        index: photo, size: photoWidth),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Row(
-                                            children: [
-                                              Icon(icon, size: 16, color: _ink),
-                                              const SizedBox(width: 5),
-                                              Flexible(
-                                                child: Text(goal.title,
-                                                    style: TextStyle(
-                                                        color:
-                                                            MerchantManagementTheme
-                                                                .blue,
-                                                        fontSize: layout.width <
-                                                                500
-                                                            ? 14
-                                                            : layout
-                                                                .captionSize)),
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 4),
-                                          Text(title,
-                                              style: TextStyle(
-                                                  color: _ink,
-                                                  fontWeight: FontWeight.w700,
-                                                  fontSize: layout.width < 500
-                                                      ? 18
-                                                      : layout.cardTitleSize)),
-                                          const SizedBox(height: 4),
-                                          Text(description,
-                                              style: TextStyle(
-                                                  color: MerchantManagementTheme
-                                                      .muted,
-                                                  fontSize: layout.width < 500
-                                                      ? 15
-                                                      : layout.captionSize)),
-                                          if (goal == _Goal.delivery &&
-                                              widget.onDeliveryOffers != null)
-                                            TextButton(
-                                              onPressed: widget.enabled
-                                                  ? widget.onDeliveryOffers
-                                                  : null,
-                                              child: const Text(
-                                                  'مراجعة عروض التوصيل'),
-                                            )
-                                          else if (preset != null)
-                                            TextButton.icon(
-                                              onPressed: widget.enabled &&
-                                                      widget.onUsePreset != null
-                                                  ? () => widget
-                                                      .onUsePreset!(preset)
-                                                  : null,
-                                              style: TextButton.styleFrom(
-                                                  foregroundColor:
-                                                      MerchantManagementTheme
-                                                          .blue,
-                                                  minimumSize:
-                                                      const Size(48, 48),
-                                                  padding: EdgeInsets.zero),
-                                              icon: const Icon(
-                                                  Icons.add_rounded,
-                                                  size: 16),
-                                              label:
-                                                  const Text('استخدام القالب'),
-                                            )
-                                          else
-                                            const Padding(
-                                              padding: EdgeInsets.only(top: 6),
-                                              child: Tooltip(
-                                                message:
-                                                    'يتطلب خصم القطعة لشريحة المتكررين مع كود خاص.',
-                                                child: Text('النشر غير متاح',
-                                                    style: TextStyle(
-                                                        color:
-                                                            Color(0xFF614817),
-                                                        fontWeight:
-                                                            FontWeight.w700)),
-                                              ),
-                                            ),
-                                        ],
+                      for (final ((title, description, goal, icon, preset, photo), remote)
+                          in visibleTemplates)
+                        SizedBox(
+                          width: width,
+                          child: Card(
+                            margin: EdgeInsets.zero,
+                            elevation: 0,
+                            color: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              side: const BorderSide(color: _line),
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: Padding(
+                              padding: EdgeInsets.all(layout.tablet ? 16 : 12),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  if (remote?['coverUrl'] case final String url)
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: Image.network(
+                                        url,
+                                        width: photoWidth,
+                                        height: photoWidth,
+                                        fit: BoxFit.cover,
+                                        excludeFromSemantics: true,
+                                        errorBuilder: (_, __, ___) => SizedBox(
+                                          width: photoWidth,
+                                          height: photoWidth,
+                                          child: Icon(icon, color: _ink, size: 28),
+                                        ),
                                       ),
+                                    )
+                                  else if (photo != null)
+                                    _TemplatePhoto(
+                                        index: photo, size: photoWidth)
+                                  else
+                                    SizedBox(
+                                      width: photoWidth,
+                                      child: Icon(icon, color: _ink, size: 28),
                                     ),
-                                  ],
-                                ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Icon(icon, size: 16, color: _ink),
+                                            const SizedBox(width: 5),
+                                            Flexible(
+                                              child: Text(goal.title,
+                                                  style: TextStyle(
+                                                      color:
+                                                          MerchantManagementTheme
+                                                              .blue,
+                                                      fontSize: layout.width <
+                                                              500
+                                                          ? 14
+                                                          : layout
+                                                              .captionSize)),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(title,
+                                            style: TextStyle(
+                                                color: _ink,
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: layout.width < 500
+                                                    ? 18
+                                                    : layout.cardTitleSize)),
+                                        const SizedBox(height: 4),
+                                        Text(description,
+                                            style: TextStyle(
+                                                color: MerchantManagementTheme
+                                                    .muted,
+                                                fontSize: layout.width < 500
+                                                    ? 15
+                                                    : layout.captionSize)),
+                                        if (central)
+                                          TextButton(
+                                            onPressed: widget.enabled &&
+                                                    remote != null &&
+                                                    canUseCentralOfferBenefit(remote['benefitKind']) &&
+                                                    widget.onUseTemplate != null
+                                                ? () => widget.onUseTemplate!(remote)
+                                                : null,
+                                            child: Text(remote != null &&
+                                                    canUseCentralOfferBenefit(remote['benefitKind']) &&
+                                                    widget.onUseTemplate != null
+                                                ? 'استخدام القالب'
+                                                : 'القالب غير متاح للاستخدام'),
+                                          )
+                                        else if (goal == _Goal.delivery &&
+                                            widget.onDeliveryOffers != null)
+                                          TextButton(
+                                            onPressed: widget.enabled
+                                                ? widget.onDeliveryOffers
+                                                : null,
+                                            child: const Text(
+                                                'مراجعة عروض التوصيل'),
+                                          )
+                                        else if (preset != null)
+                                          TextButton.icon(
+                                            onPressed: widget.enabled &&
+                                                    widget.onUsePreset != null
+                                                ? () =>
+                                                    widget.onUsePreset!(preset)
+                                                : null,
+                                            style: TextButton.styleFrom(
+                                                foregroundColor:
+                                                    MerchantManagementTheme
+                                                        .blue,
+                                                minimumSize: const Size(48, 48),
+                                                padding: EdgeInsets.zero),
+                                            icon: const Icon(Icons.add_rounded,
+                                                size: 16),
+                                            label: const Text('استخدام القالب'),
+                                          )
+                                        else
+                                          const Padding(
+                                            padding: EdgeInsets.only(top: 6),
+                                            child: Tooltip(
+                                              message:
+                                                  'يتطلب خصم القطعة لشريحة المتكررين مع كود خاص.',
+                                              child: Text('النشر غير متاح',
+                                                  style: TextStyle(
+                                                      color: Color(0xFF614817),
+                                                      fontWeight:
+                                                          FontWeight.w700)),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
+                        ),
                     ],
                   ),
                 ],

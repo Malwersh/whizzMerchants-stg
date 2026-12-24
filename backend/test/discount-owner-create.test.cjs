@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const engine = require('../functions/shared/discount-engine');
 
 // Exercise the real handler functions without AWS credentials or installed SDKs.
-function fixture(env = {}, actor, legacyCodes = []) {
+function fixture(env = {}, actor, legacyCodes = [], template) {
     class TransactWriteCommand { constructor(input) { this.input = input; } }
     class PutCommand { constructor(input) { this.input = input; } }
     class GetCommand { constructor(input) { this.input = input; } }
@@ -23,10 +23,11 @@ function fixture(env = {}, actor, legacyCodes = []) {
         './published-buy-get': require('../functions/discounts/published-buy-get'),
         './merchant_offer_codes': require('../functions/discounts/merchant_offer_codes'),
         './owner_offer_drafts': require('../functions/discounts/owner_offer_drafts'),
+        './merchant_offer_templates': require('../functions/discounts/merchant_offer_templates'),
         './merchant_offer_regions': require('../functions/discounts/merchant_offer_regions'),
         '../shared/shared-discount-lock': require('../functions/shared/shared-discount-lock'),
         '../shared/goods-campaign-budget': require('../functions/shared/goods-campaign-budget'),
-        '../shared/merchant-lifecycle': {merchantRequestContext: {getStore: () => actor}},
+        '../shared/merchant-lifecycle': {merchantRequestContext: {getStore: () => actor}, merchantLifecycleClient: db => db},
         '@aws-sdk/client-dynamodb': {},
         '@aws-sdk/lib-dynamodb': { PutCommand, GetCommand, ScanCommand, QueryCommand, UpdateCommand, TransactWriteCommand },
         '@aws-sdk/client-cognito-identity-provider': {},
@@ -35,7 +36,7 @@ function fixture(env = {}, actor, legacyCodes = []) {
     const exports = {};
     const source = fs.readFileSync(require.resolve('../functions/discounts/discount_management_handler'), 'utf8');
     vm.runInNewContext(source.split('module.exports.handler=merchantHandler')[0] +
-        '\nexports.create = handleCreateDiscount; exports.edit = handleUpdateDiscount; exports.validate = handleValidateDiscount; exports.list = handleGetDiscounts; exports.stats = handleGetDiscountStats;', {
+        '\nexports.create = handleCreateDiscount; exports.edit = handleUpdateDiscount; exports.validate = handleValidateDiscount; exports.list = handleGetDiscounts; exports.stats = handleGetDiscountStats; exports.templates = handleOfferTemplates; exports.toggle = handleToggleDiscountStatus;', {
         exports, require: name => { assert.ok(name in modules, name); return modules[name]; },
         process: { env }, console: { log() {}, error() {} }, Buffer,
     });
@@ -44,6 +45,11 @@ function fixture(env = {}, actor, legacyCodes = []) {
     const claims = new Map();
     return {
         writes,
+        toggle: (row, send) => exports.toggle({send}, 'branch', row.discountId),
+        templates: (query, send) => exports.authorizedHandler({ send }, {
+            httpMethod: 'GET', path: '/discounts', queryStringParameters: {view: 'offer-templates', ...query},
+        }),
+        legacyTemplates: (query, send) => exports.templates({send}, 'GET', query),
         edit: (row, patch) => exports.edit({ async send(command) {
             if (!command.input.UpdateExpression) {
                 return command.input.Key.discountId === row.discountId ? { Item: row } : {};
@@ -90,6 +96,10 @@ function fixture(env = {}, actor, legacyCodes = []) {
             items: [{ id: 'product', price: 10007, quantity: 1 }], deliveryFee: 0, ...patch,
         }),
         create: data => exports.create({ async send(command) {
+            if (command.input.TableName === 'catalog') {
+                if (command.input.Key.sk.startsWith('TEMPLATE#')) return { Item: template };
+                return { Item: { definition: template.definition } };
+            }
             if (command.input.TableName === 'WizzCentral_Platform_Discounts') return {Items: legacyCodes.map(code => ({code}))};
             if (env.OFFERS_BUY_GET_ENABLED === 'true') {
                 const product = {productId: 'product', businessId: 'branch',
@@ -111,7 +121,7 @@ function fixture(env = {}, actor, legacyCodes = []) {
                 claims.set(claim.Key.pk,{offerId});
             }
             writes.push(command.input);
-            const item = command.input.Item ?? command.input.TransactItems[0].Put.Item;
+            const item = command.input.Item ?? command.input.TransactItems.find(operation => operation.Put).Put.Item;
             saved.set(item.discountId, item);
             return {};
         } }, 'branch', {
@@ -580,7 +590,22 @@ test('owner gift preview checks the paid base, priced gift and remaining stock w
     const noStock = await preview([{id:'meal',quantity:1},{id:'gift',quantity:2}],exactCatalog);
     assert.equal(noStock.message,'GIFT_STOCK_UNAVAILABLE');
     const untracked = await preview([{id:'meal',quantity:1}],{...exactCatalog,gift:makeProduct('gift',2500)});
-    assert.equal(untracked.message,'GIFT_STOCK_UNAVAILABLE');
+    assert.equal(untracked.status,200);
+    const configuredCatalog = {...exactCatalog, gift:makeProduct('gift',2500,{
+        optionGroups:[{id:'size',title:'الحجم',required:true,maxSelections:1,
+            options:[{id:'large',name:'كبير',extraPrice:1500,isAvailable:true}]}],
+    })};
+    const configured = {...terms, gift:{...terms.gift,selectedOptions:{size:['large']}}};
+    const priced = await preview([{id:'meal',quantity:1}],configuredCatalog,configured);
+    assert.equal(priced.status,200,JSON.stringify(priced));
+    assert.equal(priced.customerGoodsMinor,20000000);
+    assert.equal(priced.discountMinor,4000000);
+    assert.deepEqual(priced.giftPreview.optionSummary,['الحجم: كبير']);
+    const missing = await preview([{id:'meal',quantity:1}],configuredCatalog);
+    assert.equal(missing.message,'GIFT_PRODUCT_UNAVAILABLE');
+    const unavailable = await preview([{id:'meal',quantity:1}],configuredCatalog,
+        {...configured,gift:{...configured.gift,selectedOptions:{size:['removed']}}});
+    assert.equal(unavailable.message,'GIFT_PRODUCT_UNAVAILABLE');
     const noMenu = await f.validate(row,{catalogProduct:{price:20000},previewTerms:terms});
     assert.equal(JSON.parse(noMenu.body).message,'GIFT_PUBLISHED_MENU_REQUIRED');
     const create = await f.create({gift:terms.gift});
@@ -613,4 +638,234 @@ test('owner previews the complete meal bundle at published prices and cannot pub
     assert.equal(full.eligible,true);
     assert.equal((await preview([{id:'main',quantity:2}])).eligible,false);
     assert.equal((await f.create({mealBundle})).statusCode,409);
+});
+
+test('owner offer template route exposes the current supported version for its authorized branch', async () => {
+    const env = {OFFERS_TEMPLATE_CATALOG_ENABLED: 'true', OFFER_TEMPLATE_CATALOG_TABLE: 'platform'};
+    const actor = {sub: 'owner', ownerId: 'owner', businessId: 'branch'};
+    const row = {templateId: 'welcome', state: 'published', publishedVersion: 2};
+    const definition = {schemaVersion: 1, title: 'ترحيب', goalId: 'acquisition', benefitKind: 'percentage',
+        fields: {value: {mode: 'editable', default: 15}, items: {mode: 'requiredSelection'}}};
+    const send = async ({input}) => {
+        assert.equal(input.TableName, 'platform');
+        assert.equal(input.ConsistentRead, true);
+        if (!input.Key) return {Items: [row, {...row, templateId: 'draft', state: 'draft'}]};
+        if (input.Key.sk === 'TEMPLATE#welcome') return {Item: row};
+        assert.deepEqual(input.Key, {pk: 'OFFER_TEMPLATE#welcome', sk: 'VERSION#2'});
+        return {Item: {definition}};
+    };
+    const route = fixture(env, actor).templates;
+    const list = await route({goalId: 'acquisition', search: 'ترحيب'}, send);
+    assert.equal(list.statusCode, 200);
+    assert.deepEqual(JSON.parse(list.body).templates.map(item => item.templateId), ['welcome']);
+    const details = await route({templateId: 'welcome', version: '2'}, send);
+    assert.equal(details.statusCode, 200);
+    assert.deepEqual(JSON.parse(details.body).editor, {
+        businessId: 'branch', defaults: {value: 15}, requiredSelections: ['items'],
+    });
+    assert.equal((await route({templateId: 'welcome', version: '1'}, send)).statusCode, 409);
+    const legacy = fixture(env, {sub: 'owner', businessId: 'branch'}).legacyTemplates;
+    assert.equal((await legacy({templateId: 'welcome'}, send)).statusCode, 200);
+    const gift = async ({input}) => input.Key ? {Item: {definition: {...definition, benefitKind: 'gift'}}}
+        : {Items: [row]};
+    const noBudget = fixture({...env, ENVIRONMENT: 'staging', OFFERS_MERCHANT_GIFT_ENABLED: 'true',
+        OFFERS_PRIVATE_CODES_ENABLED: 'true'}, actor).templates;
+    assert.deepEqual(JSON.parse((await noBudget({}, gift)).body).templates, []);
+    const deniedRead = async () => assert.fail('unexpected catalog access');
+    assert.equal((await route({businessId: 'other'}, deniedRead)).statusCode, 403);
+    assert.equal((await fixture(env, {...actor, sub: 'manager'}).templates({}, deniedRead)).statusCode, 403);
+    assert.equal((await fixture({}, actor).templates({}, deniedRead)).statusCode, 404);
+});
+
+test('template gallery signs only the cover from the published version in its own namespace', async t => {
+    const credentials = {
+        AWS_REGION: 'us-east-1', AWS_ACCESS_KEY_ID: 'test-key', AWS_SECRET_ACCESS_KEY: 'test-secret',
+    };
+    const previous = Object.fromEntries(Object.keys(credentials).map(key => [key, process.env[key]]));
+    Object.assign(process.env, credentials);
+    t.after(() => {
+        for (const [key, value] of Object.entries(previous)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
+    });
+    const env = {OFFERS_TEMPLATE_CATALOG_ENABLED: 'true', OFFER_TEMPLATE_CATALOG_TABLE: 'platform',
+        OFFER_TEMPLATE_COVER_BUCKET: 'test-template-covers'};
+    const actor = {sub: 'owner', ownerId: 'owner', businessId: 'branch'};
+    const filename = '00000000-0000-4000-8000-000000000001.jpg';
+    const publishedKey = 'offer-template-covers/welcome/' + filename;
+    const draftKey = publishedKey.replace('0001.jpg', '0002.jpg');
+    const route = fixture(env, actor).templates;
+    const list = async coverKey => JSON.parse((await route({}, async ({input}) => {
+        if (!input.Key) return {Items: [{templateId: 'welcome', state: 'published',
+            publishedVersion: 2, draft: {coverKey: draftKey}}]};
+        assert.equal(input.Key.sk, 'VERSION#2');
+        return {Item: {definition: {schemaVersion: 1, title: 'Welcome', goalId: 'acquisition',
+            benefitKind: 'percentage', coverKey}}};
+    })).body).templates[0];
+    const signedUrl = new URL((await list(publishedKey)).coverUrl);
+    assert.equal(signedUrl.pathname, '/' + publishedKey);
+    assert.equal(signedUrl.searchParams.get('X-Amz-Expires'), '3600');
+    assert.equal((await list('offer-template-covers/other/' + filename)).coverUrl, undefined);
+});
+
+test('central offer creation pins the published definition and checks it in the write transaction', async () => {
+    const template = {
+        state: 'published', templateId: 'welcome', publishedVersion: 2,
+        definition: { schemaVersion: 1, benefitKind: 'percentage', title: 'Welcome',
+            fields: { value: { mode: 'bounded', min: 5, max: 20 }, customerUses: { mode: 'fixed', default: 1 } } },
+    };
+    const env = { OFFERS_TEMPLATE_CATALOG_ENABLED: 'true', OFFER_TEMPLATE_CATALOG_TABLE: 'catalog' };
+    const actor = { sub: 'owner', businessId: 'branch' };
+    const f = fixture(env, actor, [], template);
+    const templateRef = { schemaVersion: 1, templateId: 'welcome', version: 2 };
+    const terms = { templateRef, perCustomerLimit: 1, clientRequestId: '00000000-0000-4000-8000-000000000001' };
+    assert.equal((await f.create({ ...terms, value: 21 })).statusCode, 400);
+    assert.equal((await f.create({ ...terms, perCustomerLimit: 2 })).statusCode, 400);
+    assert.equal((await f.create({ ...terms, templateRef: { ...templateRef, version: 1 } })).statusCode, 409);
+    assert.equal(f.writes.length, 0);
+    const created = await f.create(terms);
+    assert.equal(created.statusCode, 201, created.body);
+    const [guard, put] = f.writes[0].TransactItems;
+    assert.equal(guard.ConditionCheck.ExpressionAttributeValues[':version'], 2);
+    assert.equal(put.Put.Item.templateSnapshot.title, 'Welcome');
+    assert.ok(put.Put.Item.templatePublishedAt);
+    template.state = 'suspended';
+    assert.equal((await f.create(terms)).statusCode, 201);
+    assert.equal((await f.create({ ...terms, clientRequestId: '00000000-0000-4000-8000-000000000002' })).statusCode, 404);
+    assert.equal(f.writes.length, 1);
+});
+
+test('central buy-get publication enforces its repetition bounds and pins the menu and template', async () => {
+    const template = {
+        state: 'published', templateId: 'buy-get', publishedVersion: 2,
+        definition: { schemaVersion: 1, benefitKind: 'buyGet', title: 'Buy two, get one',
+            fields: { items: { mode: 'requiredSelection' },
+                buyQuantity: { mode: 'fixed', default: 2 },
+                freeQuantity: { mode: 'fixed', default: 1 },
+                repetitions: { mode: 'bounded', default: 1, min: 1, max: 2 },
+                privateCodeRequired: { mode: 'fixed', default: true } } },
+    };
+    const f = fixture({ENVIRONMENT:'staging', OFFERS_TEMPLATE_CATALOG_ENABLED:'true',
+        OFFER_TEMPLATE_CATALOG_TABLE:'catalog', OFFERS_BUY_GET_ENABLED:'true',
+        OFFERS_PRIVATE_CODES_ENABLED:'true', OFFERS_GOODS_CAMPAIGN_BUDGET_ENABLED:'true'},
+    {sub:'owner', ownerId:'owner', businessId:'branch'}, [], template);
+    const benefit = {version:1, productId:'product', lineId:'product', buyQuantity:2,
+        freeQuantity:1, maxGroups:2};
+    const terms = {type:'fixedAmount', value:250, applicability:'specificItems',
+        applicableItemIds:['product'], buyGet:benefit, privateCode:'BUYGET',
+        selfBudgetIqd:3000, clientRequestId:'12345678-1234-4234-8234-123456789abc',
+        templateRef:{schemaVersion:1, templateId:'buy-get', version:2}};
+    const rejected = await f.create({...terms, buyGet:{...benefit, maxGroups:3}});
+    assert.equal(rejected.statusCode, 400, rejected.body);
+    assert.equal(JSON.parse(rejected.body).code, 'TEMPLATE_FIELD_INVALID');
+    assert.equal(f.writes.length, 0);
+    const result = await f.create(terms);
+    assert.equal(result.statusCode, 201, result.body);
+    const operations = f.writes[0].TransactItems;
+    assert.ok(operations.some(op => op.ConditionCheck?.Key.sk === 'TEMPLATE#buy-get'));
+    assert.ok(operations.some(op => op.ConditionCheck?.Key.sk === 'MENU_VERSION#ACTIVE'));
+    assert.equal(operations.find(op => op.Put?.Item.templateRef).Put.Item.templateRef.version, 2);
+});
+
+test('central capped-unit offer pins the template and enforces piece and order limits', async () => {
+    const template = {
+        state: 'published', templateId: 'unit', publishedVersion: 2,
+        definition: { schemaVersion: 1, benefitKind: 'cappedUnit', title: 'Per piece',
+            fields: { items: { mode: 'requiredSelection' }, value: { mode: 'fixed', default: 1000 },
+                repetitions: { mode: 'bounded', default: 2, min: 1, max: 2 },
+                discountCap: { mode: 'fixed', default: 1500 } } },
+    };
+    const env = { ENVIRONMENT: 'staging', OFFERS_TEMPLATE_CATALOG_ENABLED: 'true',
+        OFFER_TEMPLATE_CATALOG_TABLE: 'catalog', OFFERS_GOODS_CAMPAIGN_BUDGET_ENABLED: 'true' };
+    const owner = { sub: 'owner', ownerId: 'owner', businessId: 'branch' };
+    const f = fixture(env, owner, [], template);
+    const terms = { type: 'fixedAmount', value: 1000, calculationMode: 'perItem',
+        applicability: 'specificItems', applicableItemIds: ['product'],
+        unitDiscount: { version: 1, maxUnits: 2 }, maxDiscountAmount: 1500,
+        requiresSharedFunding: true, usageLimit: 5, status: 'inactive',
+        clientRequestId: '12345678-1234-4234-8234-123456789abc',
+        templateRef: { schemaVersion: 1, templateId: 'unit', version: 2 } };
+    for (const changes of [{ unitDiscount: { version: 1, maxUnits: 3 } }, { maxDiscountAmount: 2000 }]) {
+        const rejected = await f.create({ ...terms, ...changes });
+        assert.equal(rejected.statusCode, 400, rejected.body);
+        assert.equal(JSON.parse(rejected.body).code, 'TEMPLATE_FIELD_INVALID');
+    }
+    assert.equal(f.writes.length, 0);
+    const result = await f.create(terms);
+    assert.equal(result.statusCode, 201, result.body);
+    assert.ok(f.writes[0].TransactItems.some(op => op.ConditionCheck?.Key.sk === 'TEMPLATE#unit'));
+    assert.equal(JSON.parse(result.body).discount.templateRef.version, 2);
+});
+
+test('first activation of an inactive central offer rechecks its template version', async () => {
+    const ref = {schemaVersion: 1, templateId: 'welcome', version: 2};
+    const row = {discountId: 'offer', businessId: 'branch', status: 'inactive',
+        type: 'percentage', value: 10, templateRef: ref};
+    const env = { OFFERS_TEMPLATE_CATALOG_ENABLED: 'true', OFFER_TEMPLATE_CATALOG_TABLE: 'catalog' };
+    const f = fixture(env, { sub: 'owner', businessId: 'branch' });
+    let currentVersion = 3;
+    let write;
+    const send = async ({input}) => {
+        if (input.Key?.discountId === 'offer') return {Item: row};
+        if (input.Key?.sk === 'TEMPLATE#welcome') {
+            return {Item: {state:'published', templateId:'welcome', publishedVersion:currentVersion}};
+        }
+        if (input.Key?.sk?.startsWith('VERSION#')) {
+            return {Item: {definition: {schemaVersion: 1, benefitKind: 'percentage',
+                fields: {value: {mode:'fixed', default:10}}}}};
+        }
+        write = input;
+        return {};
+    };
+    assert.equal((await f.toggle(row, send)).statusCode, 409);
+    assert.equal(write, undefined);
+    currentVersion = 2;
+    assert.equal((await f.toggle(row, send)).statusCode, 200);
+    assert.equal(write.TransactItems[0].ConditionCheck.ExpressionAttributeValues[':version'], 2);
+    assert.ok(write.TransactItems[1].Update.ExpressionAttributeValues[':publishedAt']);
+});
+
+test('campaign creates discounts with their own customer-facing branch covers', async () => {
+    const {createCampaignService} = require('../functions/discounts/multi_branch_campaigns');
+    const writes = [];
+    const db = {
+        async send({input}) {
+            if (input.Key?.businessId) {
+                return {Item: {
+                    businessId: input.Key.businessId,
+                    ownerId: 'owner',
+                    cognitoUserId: 'owner',
+                    organizationId: 'org',
+                    status: 'approved',
+                }};
+            }
+            if (input.TransactItems) writes.push(input.TransactItems);
+            return {};
+        },
+    };
+    const service = await createCampaignService(db, 'owner', 'k', () => Date.UTC(2026, 0, 1));
+    const branches = ['k', 'm'].map(businessId => ({
+        businessId, itemIds: [], merchantIqd: 1000, platformIqd: 0,
+        imageUrl: `https://cdn.example.com/${businessId}.png`,
+    }));
+    const input = {
+        action: 'CREATE', requestId: '00000000-0000-4000-8000-000000000001',
+        title: 'Campaign', type: 'percentage', value: 10, merchantCapIqd: 2000,
+        platformCapIqd: 0, validFrom: '2026-01-01', validTo: '2026-02-01', branches,
+    };
+    await assert.rejects(service.act({...input, branches: [
+        {...branches[0], imageUrl: 'https://cdn.example.com/private.png?X-Amz-Signature=expired'},
+        branches[1],
+    ]}), {message: 'INVALID_CAMPAIGN_IMAGE'});
+    assert.equal(writes.length, 0);
+    await service.act(input);
+    assert.equal(writes.length, 1);
+    const rows = writes[0].flatMap(operation => operation.Put?.Item ? [operation.Put.Item] : []);
+    const campaign = rows.find(row => Array.isArray(row.branches));
+    assert.deepEqual(campaign.branches.map(row => row.imageUrl), branches.map(row => row.imageUrl));
+    for (const branch of branches) {
+        const discount = rows.find(row => row.campaignGroupId === campaign.id && row.businessId === branch.businessId);
+        assert.equal(discount.imageUrl, branch.imageUrl);
+    }
 });

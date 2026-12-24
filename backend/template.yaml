@@ -3,6 +3,14 @@ Transform: AWS::Serverless-2016-10-31
 Description: Wizz Merchants API - Complete Backend Stack v3.0
 
 Parameters:
+  OfferTemplateCoverBucket:
+    Type: String
+    Default: ''
+    AllowedPattern: '^([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])?$'
+  MerchantOfferTemplateCatalogEnabled:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
   BuyGetOffersEnabled:
     Type: String
     Default: 'false'
@@ -209,6 +217,7 @@ Conditions:
   IsOfferBudgetMovementsStaging: !And [!Condition IsFinancialReturnStaging, !Equals [!Ref SelfFundedGoodsCampaignBudgetEnabled, 'true']]
   CreateBusinessPhotosBucket: !Equals [!Ref BusinessPhotosBucketName, ""]
 
+  HasOfferTemplateCoverBucket: !Not [!Equals [!Ref OfferTemplateCoverBucket, '']]
 Resources:
   PrintAcceptanceConsumer:
     Type: AWS::Serverless::Function
@@ -3707,6 +3716,9 @@ Resources:
           OFFERS_MULTI_BRANCH_CAMPAIGNS_ENABLED: !If [IsMultiBranchCampaignsStaging, 'true', 'false']
           OFFERS_BUY_GET_ENABLED: !If [IsBuyGetOffersStaging, 'true', 'false']
           OFFERS_PRIVATE_CODES_ENABLED: !If [IsPrivateOfferCodesStaging, 'true', 'false']
+          OFFER_TEMPLATE_COVER_BUCKET: !Ref OfferTemplateCoverBucket
+          OFFERS_TEMPLATE_CATALOG_ENABLED: !Ref MerchantOfferTemplateCatalogEnabled
+          OFFER_TEMPLATE_CATALOG_TABLE: !Sub '${Stage}-MerchantPlatform'
           OFFERS_STUDIO_DRAFTS_ENABLED: !If [IsMultiBranchCampaignsStaging, 'true', 'false']
           OFFERS_GOODS_CAMPAIGN_BUDGET_ENABLED: !If [IsFinancialReturnStaging, !Ref SelfFundedGoodsCampaignBudgetEnabled, 'false']
       Policies:
@@ -3745,6 +3757,26 @@ Resources:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys: ["OFFER_CODE#*"]
               - !Ref 'AWS::NoValue'
+            - !If
+              - HasOfferTemplateCoverBucket
+              - Effect: Allow
+                Action: [s3:GetObject]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${OfferTemplateCoverBucket}/offer-template-covers/*'
+              - !Ref 'AWS::NoValue'
+            - Sid: ReadPublishedOfferTemplates
+              Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query]
+              Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Stage}-MerchantPlatform'
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ['OFFER_TEMPLATE_CATALOG', 'OFFER_TEMPLATE#*']
+            - Sid: CheckPublishedOfferTemplate
+              Effect: Allow
+              Action: dynamodb:ConditionCheckItem
+              Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Stage}-MerchantPlatform'
+              Condition:
+                ForAllValues:StringEquals:
+                  dynamodb:LeadingKeys: ['OFFER_TEMPLATE_CATALOG']
             - Sid: ReadOfferPreviewCatalog
               Effect: Allow
               Action: dynamodb:GetItem

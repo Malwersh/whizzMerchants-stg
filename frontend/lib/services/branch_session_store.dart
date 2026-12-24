@@ -14,7 +14,7 @@ class StoredBranchSession {
 /// A branch selection is a preference of one signed-in person, never authority.
 /// The API still checks ownership and current membership on every request.
 class BranchSessionStore {
-  Future<String?> _subject() async {
+  Future<String?> currentSubject() async {
     final token = await SecureTokenStorage.getIdToken() ??
         await SecureTokenStorage.getAccessToken();
     if (token == null) return null;
@@ -27,7 +27,7 @@ class BranchSessionStore {
 
   Future<StoredBranchSession> read() async {
     final prefs = await SharedPreferences.getInstance();
-    final subject = await _subject();
+    final subject = await currentSubject();
     final authenticated = subject != null;
     final id = prefs.getString('business_id') ??
         await SecureTokenStorage.getBusinessId();
@@ -52,7 +52,7 @@ class BranchSessionStore {
 
   Future<void> save(String id, Map<String, dynamic> data) async {
     final prefs = await SharedPreferences.getInstance();
-    final subject = await _subject();
+    final subject = await currentSubject();
     // Writes are serialized by SessionNotifier so a later clear always wins.
     await prefs.setString('business_id', id);
     await prefs.remove('session_business_id');

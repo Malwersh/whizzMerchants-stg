@@ -15,7 +15,10 @@ import 'package:whizz_merchants/models/business.dart';
 import 'package:whizz_merchants/screens/discount_management_page.dart';
 import 'package:whizz_merchants/widgets/owner_offer_preview.dart';
 
+import 'helpers/merchant_identity_token.dart';
+
 void main() {
+  const centralCatalogEnabled = bool.fromEnvironment('OFFERS_TEMPLATE_CATALOG_ENABLED');
   testWidgets(
       'owner uses a preset, reviews five steps and saves a scoped draft',
       (tester) async {
@@ -438,5 +441,90 @@ void main() {
               return http.Response(jsonEncode(data), 200,
                   headers: {'content-type': 'application/json; charset=utf-8'});
             }));
-  });
+  }, skip: centralCatalogEnabled);
+  testWidgets('central gift opens for an owner session without a cached user ID',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    FlutterSecureStorage.setMockInitialValues({
+      'secure_id_token': merchantIdentityToken('id', subject: 'owner-fixture'),
+      'secure_access_token':
+          merchantIdentityToken('access', subject: 'owner-fixture'),
+    });
+    SharedPreferences.setMockInitialValues({'business_id': 'test-branch'});
+    const template = {
+      'templateId': 'central-gift',
+      'available': true,
+      'schemaVersion': 1,
+      'version': 2,
+      'benefitKind': 'gift',
+      'title': 'هدية مركزية',
+      'description': 'عرض من كتالوج المنصة',
+      'goalId': 'sales',
+      'fields': {
+        'giftItem': {'mode': 'requiredSelection'},
+        'minimumOrder': {'mode': 'fixed', 'value': 12000},
+        'privateCodeRequired': {'mode': 'fixed', 'value': true},
+      },
+    };
+    await http.runWithClient(() async {
+      await tester.pumpWidget(MaterialApp(
+        locale: const Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: DiscountManagementPage(
+          business: Business(
+            id: 'test-branch',
+            name: 'فرع الاختبار',
+            email: '',
+            businessType: BusinessType.restaurant,
+          ),
+          orders: const [],
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('القوالب'));
+      await tester.pumpAndSettle();
+      final useTemplate = find.widgetWithText(TextButton, 'استخدام القالب');
+      expect(tester.widget<TextButton>(useTemplate).onPressed, isNotNull);
+      await tester.ensureVisible(useTemplate);
+      await tester.pumpAndSettle();
+      await tester.tap(useTemplate);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget is Text && widget.data == 'هدية مركزية',
+        ),
+        findsOneWidget,
+      );
+      final minimum = find.widgetWithText(
+        TextField, 'الحد الأدنى للبضائع المؤهلة بالدينار',
+      );
+      expect(tester.widget<TextField>(minimum).controller!.text, '12000');
+      expect(tester.widget<TextField>(minimum).readOnly, isTrue);
+      expect(find.textContaining('يُنشر العرض بكود خاص'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }, () => MockClient((request) async {
+      final params = request.url.queryParameters;
+      final response = switch (params['view']) {
+        'offer-templates' when params['templateId'] != null => {
+          'template': template,
+          'editor': {
+            'businessId': 'test-branch',
+            'defaults': {'minimumOrder': 12000, 'privateCodeRequired': true},
+            'requiredSelections': ['giftItem'],
+          },
+        },
+        'offer-templates' => {'templates': [template]},
+        'drafts' => {'drafts': []},
+        _ => {'discounts': [], 'products': [], 'categories': []},
+      };
+      return http.Response(
+        jsonEncode({'success': true, ...response}), 200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    }));
+  }, skip: !(centralCatalogEnabled &&
+      const bool.fromEnvironment('OFFERS_MERCHANT_GIFT_ENABLED')));
 }

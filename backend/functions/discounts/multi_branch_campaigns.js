@@ -4,6 +4,7 @@ const {normalizePrivateOfferCode,merchantCodeClaim,merchantCodeConflict}=require
 const {validatePublishedBuyGet}=require('./published-buy-get');
 const {readOfferBudgetMovements}=require('./offer-budget-movements');
 const {regionTerms}=require('./merchant_offer_regions');
+const {parseTemplateRef,verifyTemplateWrite}=require('./merchant_offer_templates');
 const {validWeeklySchedule}=require('../shared/discount-engine');
 
 const {GetCommand, QueryCommand, TransactWriteCommand}=require('@aws-sdk/lib-dynamodb');
@@ -64,6 +65,21 @@ function branchReceivesOrders(branch,now){
   (branch.onboardingSchemaVersion===undefined||(branch.onboardingComplete===true&&branch.acceptingOrders===true));
 }
 
+function campaignImageUrl(value){
+ if(typeof value!=='string'||value.length>2000||!value.startsWith('https://')||
+    /[\s\\]/u.test(value))return undefined;
+ try {
+  const url=new URL(value);
+  if(!url.hostname||url.username||url.password)return undefined;
+  for(const key of url.searchParams.keys()){
+   if(/^(x-amz-|x-goog-|(?:expires|signature|policy|token|key-pair-id)$)/i.test(key))return undefined;
+  }
+  return value;
+ } catch {
+  return undefined;
+ }
+}
+
 function parseDraft(input,now){
  const {title,type,value,validFrom,validTo,usageLimit,perCustomerLimit,maxDiscountIqd,merchantCapIqd,platformCapIqd}=input;
  const {minimumOrderAmount}=input;
@@ -103,8 +119,11 @@ function parseDraft(input,now){
     (benefit!==undefined&&(entry.itemIds.length!==1||entry.platformIqd!==0))||
     (unitDiscount!==undefined&&(entry.itemIds.length===0||entry.itemIds.length>40)))
    fail('INVALID_MULTI_BRANCH_ALLOCATION',400);
+  const imageUrl=campaignImageUrl(entry.imageUrl);
+  if(entry.imageUrl!==undefined&&!imageUrl)fail('INVALID_CAMPAIGN_IMAGE',400);
   const productId=entry.itemIds[0];
   return {businessId:entry.businessId,merchantIqd:entry.merchantIqd,platformIqd:entry.platformIqd,itemIds:[...entry.itemIds].sort(),
+   ...(imageUrl?{imageUrl}:{}),
    ...(benefit===undefined?{}:{buyGet:{version:1,productId,lineId:productId,buyQuantity:2,freeQuantity:1,maxGroups:benefit.maxGroups}})};
  }).sort((a,b)=>a.businessId.localeCompare(b.businessId));
  if(branches.some(branch=>branch.platformIqd>0)&&(usageLimit==null||(type==='percentage'&&maxDiscountIqd==null)))
@@ -607,10 +626,14 @@ async function createCampaignService(db,owner,scopeBranch,clock=Date.now){
    const latest=await get(db,platform,key);
    if(items.length!==menu.productCount||latest?.publishedVersion!==menu.publishedVersion)
     fail('CAMPAIGN_REVIEW_CHANGED');
-   return items.filter(product=>product.isAvailable===true).map(product=>({
-    productId:product.productId,name:product.name_ar||product.name||product.name_en||product.productId,
-    ...(Array.isArray(product.optionGroups) && product.optionGroups.length ? {optionGroups:product.optionGroups} : {}),
-   }));
+   return items.filter(product=>product.isAvailable===true).map(product=>{
+    const imageUrl=campaignImageUrl(product.imageUrl);
+    return {
+     productId:product.productId,name:product.name_ar||product.name||product.name_en||product.productId,
+     ...(imageUrl?{imageUrl}:{}),
+     ...(Array.isArray(product.optionGroups) && product.optionGroups.length ? {optionGroups:product.optionGroups} : {}),
+    };
+   });
   },
   async list(){
    const rows=[];
@@ -640,7 +663,9 @@ async function createCampaignService(db,owner,scopeBranch,clock=Date.now){
     await scopedBranches(record.branches);
     return previous.result;
    }
+   if(input.action!=='CREATE'&&input.templateRef!==undefined)fail('TEMPLATE_TERMS_LOCKED');
    if(input.action==='CREATE'){
+    const templateRef=parseTemplateRef(input.templateRef);
     const draft=parseDraft(input,now),branches=await scopedBranches(draft.branches);
     const geography = await regionTerms(db,input);
     for (const [key, ids] of Object.entries(geography)) {
@@ -652,10 +677,11 @@ async function createCampaignService(db,owner,scopeBranch,clock=Date.now){
      organizationId:base.organizationId,branches:entries,createdAt:at,version:1};
     if(draft.privateCode!==undefined&&process.env.OFFERS_PRIVATE_CODES_ENABLED!=='true')fail('OFFER_CODES_UNAVAILABLE');
     const codeClaim=draft.privateCode===undefined?null:await merchantCodeClaim(db,draft.privateCode,campaignId);
-    const ops=[put(platform,row),...(codeClaim?[codeClaim]:[])];
+    const ops=[...(codeClaim?[codeClaim]:[])];
     for(const [index,entry] of entries.entries()){
      const {businessId,discountId,itemIds}=entry;
      const child={discountId,id:discountId,businessId,title:draft.title,type:draft.type,value:draft.value,
+      ...(entry.imageUrl?{imageUrl:entry.imageUrl}:{}),
       applicability:itemIds.length?'specificItems':'allItems',applicable_item_ids:itemIds,
       calculationMode:draft.unitDiscount?'perItem':'order',
       ...(draft.unitDiscount?{unitDiscount:draft.unitDiscount}:{}),
@@ -672,6 +698,17 @@ async function createCampaignService(db,owner,scopeBranch,clock=Date.now){
       status:'inactive',version:1,created_at:at,updated_at:at,campaignGroupId:campaignId,
       campaignOwnerId:owner,campaignMerchantIqd:entry.merchantIqd,campaignPlatformIqd:entry.platformIqd,
       ...(entry.platformIqd>0?{requiresSharedFunding:true}:{selfBudgetIqd:entry.merchantIqd})};
+     if(templateRef){
+      const {snapshot,condition}=await verifyTemplateWrite(db,{sub:owner,businessId},templateRef,
+       {...child,minimum_order_amount:child.minimumOrderAmount},process.env);
+      child.templateRef=templateRef;
+      child.templateSnapshot=snapshot;
+      if(index===0){
+       row.templateRef=templateRef;
+       row.templateSnapshot=snapshot;
+       ops.push(condition);
+      }
+     }
      ops.push(check(businesses,{businessId},branches[index],branchFields),absent(deletion,businessKey(businessId)),put(discounts,child));
      if(entry.platformIqd===0){
       const scope=budget.selfScope(businessId,discountId);
@@ -679,7 +716,7 @@ async function createCampaignService(db,owner,scopeBranch,clock=Date.now){
        {merchantIqd:entry.merchantIqd,platformIqd:0},at)));
      }
     }
-    return write(ops,input.requestId,fingerprint,{id:campaignId},codeClaim);
+    return write([put(platform,row),...ops],input.requestId,fingerprint,{id:campaignId},codeClaim);
    }
    const ending=['END_BRANCH','END_ALL'].includes(input.action);
    const revisionAction=['SAVE_REVISION','PUBLISH_REVISION','DISCARD_REVISION'].includes(input.action);
@@ -687,6 +724,7 @@ async function createCampaignService(db,owner,scopeBranch,clock=Date.now){
    const key=campaignKey(owner,input.id),row=await get(db,platform,key);
    if(!row||row.ownerId!==owner||row.organizationId!==base.organizationId)fail('CAMPAIGN_UNAVAILABLE',404);
    if(revisionAction){
+    if(row.templateRef&&input.action!=='DISCARD_REVISION')fail('TEMPLATE_TERMS_LOCKED');
     if(!revisionsEnabled()&&input.action!=='DISCARD_REVISION')fail('CAMPAIGN_REVISION_UNAVAILABLE');
     return revise(input,row,key,fingerprint);
    }
@@ -703,12 +741,18 @@ async function createCampaignService(db,owner,scopeBranch,clock=Date.now){
     fail('PARTIAL_PUBLICATION_CONFIRMATION_REQUIRED');
    const ops=[check(platform,key,row,['version','branches','ownerId','organizationId'])];
    const guardTargets=new Set(), releases=new Map();
+   let templateCondition;
    for(const {businessId:id,review} of selections){
     const index=row.branches.findIndex(b=>b.businessId===id),state=states[index],child=children[index];
     if(!state||(ending?state.view.endReview:state.view.review)!==review||!editableStates.includes(child.status)||
        child.legalHold||child.retentionHold||child.isDeleted||child.deletedAt)fail('CAMPAIGN_REVIEW_CHANGED');
     const activate=input.action==='PUBLISH';
     if(activate&&(child.status==='active'||state.view.blocker))fail(state.view.blocker||'CAMPAIGN_ALREADY_ACTIVE');
+    if(activate&&row.templateRef&&!child.templatePublishedAt){
+     const {condition}=await verifyTemplateWrite(db,{sub:owner,businessId:id},row.templateRef,
+      {...child,minimum_order_amount:child.minimumOrderAmount},process.env);
+     templateCondition=condition;
+    }
     if(!activate&&!ending&&child.status!=='active')fail('CAMPAIGN_REVIEW_CHANGED');
     for(const guard of (activate?state.guards:state.guards.slice(0,2))){
      const operation=guard.ConditionCheck;
@@ -748,13 +792,15 @@ async function createCampaignService(db,owner,scopeBranch,clock=Date.now){
        ...fenceFields(record,['version','merchant','platform','closedAt'])}});
      }
     }
-    ops.push({Put:{TableName:discounts,Item:{...child,status:ending?'ended':activate?'active':'paused',updated_at:at},...fence(child)}});
+    ops.push({Put:{TableName:discounts,Item:{...child,status:ending?'ended':activate?'active':'paused',updated_at:at,
+    ...(activate&&row.templateRef&&!child.templatePublishedAt?{templatePublishedAt:at}:{})},...fence(child)}});
    }
    for(const [subjectId,amount] of releases){
     if(!amount)continue;
     const {Item:grant}=await db.send(new GetCommand(budget.delegationRead(platform,owner,subjectId)));
     ops.push(budget.releaseDelegation(platform,grant,owner,subjectId,amount));
    }
+   if(templateCondition)ops.push(templateCondition);
    return write(ops,input.requestId,fingerprint,{id:row.id});
   },
  };

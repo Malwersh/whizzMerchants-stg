@@ -9,7 +9,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:intl/intl.dart' show NumberFormat;
 import 'package:whizz_merchants/models/business.dart';
 import 'package:whizz_merchants/models/discount.dart';
 import 'package:whizz_merchants/screens/merchant_offers_studio.dart';
@@ -39,6 +38,130 @@ Discount offer(String id, String title,
 }
 
 void main() {
+  testWidgets('central templates retry, filter and never use local presets',
+      (tester) async {
+    const coverUrl = 'https://example.test/central-template.jpg';
+    var requests = 0;
+    Map<String, dynamic>? selectedTemplate;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: MerchantOfferTemplates(
+          enabled: true,
+          onUsePreset: (_) => fail('A central card must not use a local preset'),
+          onUseTemplate: (template) => selectedTemplate = template,
+          loadTemplates: () async {
+            if (++requests == 1) throw StateError('offline');
+            return [
+              {
+                'title': 'قالب مركزي',
+                'templateId': 'central-template',
+                'version': 3,
+                'benefitKind': 'percentage',
+                'description': 'خصم على الطلب',
+                'goalId': 'sales',
+                'coverUrl': coverUrl,
+                'available': true,
+              },
+              {
+                'title': 'قالب متوقف',
+                'description': 'خصم على الطلب',
+                'goalId': 'sales',
+                'available': false,
+              },
+            ];
+          },
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('ترحيب بأول طلب'), findsNothing);
+    await tester.tap(find.text('تعذّر تحميل القوالب. أعد المحاولة'));
+    await tester.pumpAndSettle();
+    expect(find.text('قالب مركزي'), findsOneWidget);
+    expect(find.text('قالب متوقف'), findsNothing);
+    final cover = tester.widget<Image>(find.byType(Image));
+    expect((cover.image as NetworkImage).url, coverUrl);
+    expect(tester.takeException(), isNull);
+    final action = tester.widget<TextButton>(
+      find.widgetWithText(TextButton, 'استخدام القالب'),
+    );
+    expect(action.onPressed, isNotNull);
+    await tester.tap(find.widgetWithText(TextButton, 'استخدام القالب'));
+    expect(selectedTemplate?['templateId'], 'central-template');
+    expect(selectedTemplate?['version'], 3);
+    await tester.enterText(find.byType(TextField), 'لا يطابق');
+    await tester.pumpAndSettle();
+    expect(find.text('لا توجد قوالب متاحة'), findsOneWidget);
+    expect(find.text('قالب مركزي'), findsNothing);
+    expect(requests, 2);
+  });
+
+  testWidgets('central gift requires support in the current build', (tester) async {
+    Map<String, dynamic>? selection;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: MerchantOfferTemplates(
+          enabled: true,
+          onUseTemplate: (template) => selection = template,
+          loadTemplates: () async => [
+            {
+              'title': 'هدية مركزية',
+              'templateId': 'central-gift',
+              'version': 2,
+              'benefitKind': 'gift',
+              'description': 'هدية مع الوجبة',
+              'goalId': 'sales',
+              'available': true,
+            },
+          ],
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    const canUseGift = bool.fromEnvironment('OFFERS_MERCHANT_GIFT_ENABLED');
+    final action = find.widgetWithText(
+      TextButton, canUseGift ? 'استخدام القالب' : 'القالب غير متاح للاستخدام',
+    );
+    expect(tester.widget<TextButton>(action).onPressed != null, canUseGift);
+    await tester.tap(action);
+    expect(selection?['templateId'], canUseGift ? 'central-gift' : null);
+    expect(selection?['version'], canUseGift ? 2 : null);
+  });
+
+  testWidgets('central capped-unit card opens only when the server enables it',
+      (tester) async {
+    Map<String, dynamic>? selection;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: MerchantOfferTemplates(
+          enabled: true,
+          onUseTemplate: (template) => selection = template,
+          loadTemplates: () async => [
+            for (final available in [true, false])
+              {
+                'title': available ? 'خصم على كل قطعة' : 'خصم غير متاح',
+                'templateId': available ? 'central-unit' : 'disabled-unit',
+                'version': 2,
+                'benefitKind': 'cappedUnit',
+                'description': 'خصم على القطع المؤهلة',
+                'goalId': 'sales',
+                'available': available,
+              },
+          ],
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('خصم غير متاح'), findsNothing);
+    final action = find.widgetWithText(TextButton, 'استخدام القالب');
+    expect(tester.widget<TextButton>(action).onPressed, isNotNull);
+    await tester.tap(action);
+    expect(selection?['templateId'], 'central-unit');
+    expect(selection?['version'], 2);
+  });
+
   test('display state respects Baghdad periods, pause and usage caps', () {
     final now = DateTime.utc(2026, 12, 22, 20, 59);
     final start = baghdadDayStart(DateTime(2026, 12, 22));

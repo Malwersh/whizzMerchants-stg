@@ -472,6 +472,73 @@ class ApiService {
     }
   }
 
+  Future<List<Map<String, dynamic>>> getOfferTemplates({
+    required String businessId,
+  }) async {
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
+    final templates = <Map<String, dynamic>>[];
+    final seenCursors = <String>{};
+    String? after;
+    do {
+      final url = Uri.parse('$_discountsBaseUrl/discounts').replace(
+        queryParameters: {
+          'businessId': businessId,
+          'view': 'offer-templates',
+          if (after != null) 'after': after,
+        },
+      );
+      final response = await http.get(url, headers: headers);
+      await _checkDiscountSession(token);
+      if (response.statusCode != 200) {
+        throw StateError('Offer template catalog unavailable');
+      }
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      if (data['success'] != true || data['templates'] is! List) {
+        throw const FormatException('Invalid offer template catalog');
+      }
+      templates.addAll(List<Map<String, dynamic>>.from(data['templates']));
+      after = data['next'] as String?;
+      if (after != null && (after.isEmpty || !seenCursors.add(after))) {
+        throw const FormatException('Invalid offer template page cursor');
+      }
+    } while (after != null);
+    return templates;
+  }
+
+  Future<Map<String, dynamic>> getOfferTemplate({
+    required String businessId,
+    required String templateId,
+    required int version,
+  }) async {
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
+    final uri = Uri.parse('$_discountsBaseUrl/discounts').replace(
+      queryParameters: {
+        'businessId': businessId,
+        'view': 'offer-templates',
+        'templateId': templateId,
+        'version': version.toString(),
+      },
+    );
+    final response = await http.get(uri, headers: headers);
+    await _checkDiscountSession(token);
+    if (response.statusCode != 200) {
+      throw StateError('Offer template unavailable');
+    }
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    final template = data['template'] as Map<String, dynamic>;
+    final editor = data['editor'] as Map<String, dynamic>;
+    if (data['success'] != true ||
+        template['schemaVersion'] != 1 ||
+        template['templateId'] != templateId ||
+        template['version'] != version ||
+        editor['businessId'] != businessId) {
+      throw const FormatException('Invalid offer template version');
+    }
+    return data;
+  }
+
   Future<Map<String, dynamic>> registerSimple({
     required String email,
     required String password,

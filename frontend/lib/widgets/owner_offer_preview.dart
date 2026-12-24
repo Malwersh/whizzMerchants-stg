@@ -194,6 +194,8 @@ class _OwnerOfferPreviewState extends State<OwnerOfferPreview> {
                         'هدية واحدة · ${widget.products.where((p) => p.id == gift['productId']).firstOrNull?.name ?? 'الصنف المحدد'}')
                   else
                     const Text('السلة دون الحد الأدنى للأصناف المؤهلة.'),
+                  for (final option in (gift['optionSummary'] as List? ?? const []).whereType<String>())
+                    Text(option),
                   _amount('القيمة المرجعية للهدية', 'discountMinor'),
                 ] else ...[
                   _amount('قيمة الأصناف', 'goodsGrossMinor'),
@@ -261,10 +263,38 @@ String _optionLabels(_OfferItem item) => [
             '${option['name']} × ${item.options[group['id']]!.where((id) => id == option['id']).length}',
     ].join(' · ');
 
+Future<({String productId, Map<String, List<String>> options})?>
+    pickOwnerOfferGift(
+  BuildContext context, {
+  required List<Product> products,
+  String? productId,
+  required Map<String, List<String>> options,
+}) async {
+  final item = await showDialog<_OfferItem>(
+    context: context,
+    builder: (_) => _OfferItemPicker(
+      products: products,
+      gift: true,
+      initialProductId: productId,
+      initialOptions: options,
+    ),
+  );
+  if (item == null) return null;
+  return (productId: item.product.id, options: item.options);
+}
+
 class _OfferItemPicker extends StatefulWidget {
-  const _OfferItemPicker({required this.products});
+  const _OfferItemPicker({
+    required this.products,
+    this.gift = false,
+    this.initialProductId,
+    this.initialOptions = const {},
+  });
 
   final List<Product> products;
+  final bool gift;
+  final String? initialProductId;
+  final Map<String, List<String>> initialOptions;
 
   @override
   State<_OfferItemPicker> createState() => _OfferItemPickerState();
@@ -274,6 +304,25 @@ class _OfferItemPickerState extends State<_OfferItemPicker> {
   Product? _product;
   final _quantity = TextEditingController(text: '1');
   final _optionsByGroup = <String, List<String>>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _product = widget.products
+        .where((product) => product.id == widget.initialProductId)
+        .firstOrNull;
+    for (final group in _product?.optionGroups ?? <Map<String, dynamic>>[]) {
+      final id = group['id'];
+      if (id is! String) continue;
+      final available = _options(group)
+          .where((option) => option['isAvailable'] == true)
+          .map((option) => option['id'])
+          .toSet();
+      _optionsByGroup[id] = (widget.initialOptions[id] ?? [])
+          .where(available.contains)
+          .toList();
+    }
+  }
 
   @override
   void dispose() {
@@ -293,7 +342,7 @@ class _OfferItemPickerState extends State<_OfferItemPicker> {
             group['required'] != true ||
             (_optionsByGroup[group['id']]?.isNotEmpty ?? false));
     return AlertDialog(
-      title: const Text('إضافة صنف للمعاينة'),
+      title: Text(widget.gift ? 'اختر الهدية وخياراتها' : 'إضافة صنف للمعاينة'),
       scrollable: true,
       content: SizedBox(
         width: 440,
@@ -316,12 +365,13 @@ class _OfferItemPickerState extends State<_OfferItemPicker> {
                 _optionsByGroup.clear();
               }),
             ),
-            TextField(
-              controller: _quantity,
-              keyboardType: TextInputType.number,
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(labelText: 'عدد القطع'),
-            ),
+            if (!widget.gift)
+              TextField(
+                controller: _quantity,
+                keyboardType: TextInputType.number,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(labelText: 'عدد القطع'),
+              ),
             for (final group in groups)
               if (group['id'] is String) ...[
                 const SizedBox(height: 12),
@@ -339,10 +389,16 @@ class _OfferItemPickerState extends State<_OfferItemPicker> {
             onPressed: () => Navigator.pop(context), child: const Text('رجوع')),
         FilledButton(
           onPressed: complete
-              ? () => Navigator.pop(context,
-                  _OfferItem(_product!, quantity, Map.of(_optionsByGroup)))
+              ? () => Navigator.pop(
+                    context,
+                    _OfferItem(_product!, quantity, {
+                      for (final entry in _optionsByGroup.entries)
+                        if (entry.value.isNotEmpty)
+                          entry.key: List<String>.of(entry.value),
+                    }),
+                  )
               : null,
-          child: const Text('إضافة'),
+          child: Text(widget.gift ? 'اختيار الهدية' : 'إضافة'),
         ),
       ],
     );

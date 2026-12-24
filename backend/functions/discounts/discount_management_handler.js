@@ -11,6 +11,7 @@ const { randomUUID } = require('node:crypto');
 const goodsBudget = require('../shared/goods-campaign-budget');
 const sharingLock = require('../shared/shared-discount-lock');
 const { normalizePrivateOfferCode, merchantCodeClaim, merchantCodeConflict } = require('./merchant_offer_codes');
+const { merchantRead, parseTemplateRef, verifyTemplateWrite } = require('./merchant_offer_templates');
 const { manageOwnerOfferDrafts } = require('./owner_offer_drafts');
 
 // JWT decode for ID token handling
@@ -88,6 +89,10 @@ exports.handler = async (event) => {
     }
     if (path === '/discounts' && event.queryStringParameters?.view === 'budget-movements') {
         return handleSingleOfferMovements(dynamodb,event);
+    }
+
+    if (path === '/discounts' && event.queryStringParameters?.view === 'offer-templates') {
+        return handleOfferTemplates(dynamodb, httpMethod, event.queryStringParameters);
     }
 
     // Handle Base64 encoded request body from API Gateway
@@ -220,6 +225,7 @@ exports.authorizedHandler = async (raw, event) => {
     if (path === '/discounts') {
         if (query?.view === 'campaigns') return handleMultiBranchCampaign(raw,event);
         if (query?.view === 'budget-movements') return handleSingleOfferMovements(db,event);
+        if (query?.view === 'offer-templates') return handleOfferTemplates(db, method, query);
         if (query?.view === 'drafts') return handleOwnerOfferDrafts(db, method, event.body);
         if (method === 'GET') return handleGetDiscounts(db, branch);
         if (method === 'POST') {
@@ -248,6 +254,18 @@ exports.authorizedHandler = async (raw, event) => {
     return createResponse(404, {success:false, message:'Endpoint not found'});
 };
 
+async function handleOfferTemplates(db, method, query) {
+    if (method !== 'GET') return createResponse(405, {success: false, code: 'METHOD_NOT_ALLOWED'});
+    try {
+        const result = await merchantRead(db, merchantRequestContext.getStore(), query, process.env);
+        return createResponse(200, {success: true, ...result});
+    } catch (error) {
+        return createResponse(error.status || 503, {
+            success: false, code: error.status ? error.message : 'TEMPLATE_CATALOG_UNAVAILABLE',
+        });
+    }
+}
+
 async function handleOwnerOfferDrafts(db, method, body) {
     if (process.env.ENVIRONMENT === 'production' ||
         process.env.OFFERS_STUDIO_DRAFTS_ENABLED !== 'true') {
@@ -261,7 +279,7 @@ async function handleOwnerOfferDrafts(db, method, body) {
     try { request = JSON.parse(body || '{}'); }
     catch (_) { return createResponse(400, { success: false, code: 'INVALID_OFFER_DRAFT' }); }
     try {
-        const data = await manageOwnerOfferDrafts(db, actor, method, request);
+        const data = await manageOwnerOfferDrafts(db, actor, method, request, process.env);
         return createResponse(data.conflict ? 409 : 200, { success: !data.conflict, ...data });
     } catch (error) {
         return discountFailure(error, 'تعذر حفظ أو قراءة المسودة.');
@@ -719,7 +737,9 @@ async function handleCreateDiscount(dynamodb, businessId, discountData) {
         }
         const discountId = requestId ? digest(['OWNER_OFFER_CREATE', businessId, requestId]) : randomUUID();
         const now = new Date().toISOString();
+        const templateRef = parseTemplateRef(discountData.templateRef);
         const discount = {
+            ...(templateRef ? {templateRef} : {}),
             businessId: businessId,
             discountId: discountId,
             id: discountId, // For frontend compatibility
@@ -787,6 +807,13 @@ async function handleCreateDiscount(dynamodb, businessId, discountData) {
             if (existing) return replay(existing);
         }
         // Replays return the saved offer. Only new publications depend on the current menu.
+        const template = templateRef && await verifyTemplateWrite(
+            dynamodb, merchantRequestContext.getStore(), templateRef, discount, process.env,
+        );
+        if (template) {
+            discount.templateSnapshot = template.snapshot;
+            if (discount.status === 'active') discount.templatePublishedAt = now;
+        }
         const menuConditions = [];
         if (gift) menuConditions.push(...await validatePublishedGift(dynamodb, businessId, gift, selfBudgetIqd));
         if (mealBundle) {
@@ -802,7 +829,7 @@ async function handleCreateDiscount(dynamodb, businessId, discountData) {
             menuConditions.push(...await validatePublishedBuyGet(dynamodb, businessId, buyGet, selfBudgetIqd));
         }
         const codeClaim = privateCode === undefined ? null : await merchantCodeClaim(dynamodb, privateCode, discountId);
-        const operations = [{Put:params}, ...(codeClaim ? [codeClaim] : []), ...menuConditions];
+        const operations = [...(template ? [template.condition] : []), {Put:params}, ...(codeClaim ? [codeClaim] : []), ...menuConditions];
         try {
             if (selfBudgetIqd != null) {
                 if (process.env.ENVIRONMENT === 'production' || process.env.OFFERS_GOODS_CAMPAIGN_BUDGET_ENABLED !== 'true') {
@@ -816,7 +843,7 @@ async function handleCreateDiscount(dynamodb, businessId, discountData) {
                     ...operations,
                     {Put:{TableName:sharingLock.TABLE, Item:budget, ConditionExpression:'attribute_not_exists(pk)'}},
                 ]}));
-            } else if (codeClaim) {
+            } else if (codeClaim || template) {
                 await dynamodb.send(new TransactWriteCommand({TransactItems:operations}));
             } else {
                 await dynamodb.send(new PutCommand(params));
@@ -825,6 +852,9 @@ async function handleCreateDiscount(dynamodb, businessId, discountData) {
             if (requestId && ['TransactionCanceledException', 'ConditionalCheckFailedException'].includes(error.name)) {
                 const existing = await previous();
                 if (existing) return replay(existing);
+            }
+            if (template && error.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed') {
+                throw Object.assign(Error('TEMPLATE_VERSION_CHANGED'), {status:409});
             }
             if (codeClaim && error.name === 'TransactionCanceledException' &&
                 await merchantCodeConflict(dynamodb, codeClaim)) {
@@ -907,6 +937,7 @@ async function updateBuyGet(db, businessId, discountId, data) {
         row.requiresSharedFunding || row.campaignGroupId || row.fundingPolicyId || row.status === 'ended') {
         return createResponse(409, {success:false, message:'OFFER_BUY_GET_UNAVAILABLE'});
     }
+    if (row.templateRef) return createResponse(409, {success:false, message:'TEMPLATE_TERMS_LOCKED'});
     if (revision(row) !== actor.campaignBaseRevision) {
         return createResponse(409, {success:false, message:'VERSION_OR_STATE_CONFLICT'});
     }
@@ -938,6 +969,8 @@ async function updateBuyGet(db, businessId, discountId, data) {
 // PUT /discounts/{discountId} - Update a discount
 async function handleUpdateDiscount(dynamodb, businessId, discountId, updateData) {
     try {
+        if (updateData?.templateRef !== undefined || updateData?.templateSnapshot !== undefined)
+            return createResponse(409, {success:false, message:'TEMPLATE_TERMS_LOCKED'});
         if (updateData?.unitDiscount !== undefined)
             return createResponse(409, {success:false, message:'OFFER_UNIT_DISCOUNT_TERMS_LOCKED'});
         if (updateData?.mealBundle !== undefined)
@@ -956,6 +989,7 @@ async function handleUpdateDiscount(dynamodb, businessId, discountId, updateData
         }
 
         const current = JSON.parse(existingDiscount.body).discount;
+        if (current?.templateRef) return createResponse(409, {success:false, message:'TEMPLATE_TERMS_LOCKED'});
         if (current?.unitDiscount != null)
             return createResponse(409, {success:false, message:'OFFER_UNIT_DISCOUNT_TERMS_LOCKED'});
         if (current?.mealBundle !== undefined)
@@ -1272,12 +1306,31 @@ async function handleToggleDiscountStatus(dynamodb, businessId, discountId) {
             ReturnValues: 'ALL_NEW'
         };
 
-        const updateResult = await dynamodb.send(new UpdateCommand(updateParams));
+        let attributes;
+        if (newStatus === 'active' && result.Item.templateRef && !result.Item.templatePublishedAt) {
+            const { condition } = await verifyTemplateWrite(
+                dynamodb, merchantRequestContext.getStore(), result.Item.templateRef, result.Item, process.env,
+            );
+            const { ReturnValues, ...update } = updateParams;
+            const publishedAt = update.ExpressionAttributeValues[':updatedAt'];
+            update.UpdateExpression += ', templatePublishedAt = :publishedAt';
+            update.ConditionExpression = '#status = :previous AND businessId = :businessId AND templateRef = :ref AND attribute_not_exists(templatePublishedAt)';
+            Object.assign(update.ExpressionAttributeValues, {
+                ':previous': currentStatus,
+                ':businessId': businessId,
+                ':ref': result.Item.templateRef,
+                ':publishedAt': publishedAt,
+            });
+            await dynamodb.send(new TransactWriteCommand({ TransactItems: [condition, { Update: update }] }));
+            attributes = { ...result.Item, status: newStatus, updated_at: publishedAt, templatePublishedAt: publishedAt };
+        } else {
+            attributes = (await dynamodb.send(new UpdateCommand(updateParams))).Attributes;
+        }
 
         return createResponse(200, {
             success: true,
             message: `Discount status changed to ${newStatus}`,
-            discount: updateResult.Attributes
+            discount: attributes
         });
     } catch (error) {
         console.error('Error toggling discount status:', error);

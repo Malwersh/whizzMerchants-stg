@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -8,8 +9,10 @@ import 'package:uuid/uuid.dart';
 import '../config/app_config.dart';
 import '../models/product.dart';
 import '../services/api_service.dart';
+import '../services/image_upload_service.dart';
 import '../services/secure_token_storage.dart';
 import '../utils/product_numbers.dart';
+import '../widgets/merchant_offer_cover.dart';
 import '../widgets/merchant_offer_schedule_fields.dart';
 import '../widgets/merchant_offer_region_picker.dart';
 import '../widgets/owner_offer_preview.dart';
@@ -48,11 +51,13 @@ class MultiBranchCampaignsScreen extends StatefulWidget {
     required this.businessId,
     required this.api,
     this.startDraft = false,
+    this.centralTemplate,
   });
 
   final String businessId;
   final ApiService api;
   final bool startDraft;
+  final Map<String, dynamic>? centralTemplate;
 
   @override
   State<MultiBranchCampaignsScreen> createState() =>
@@ -73,7 +78,7 @@ class _MultiBranchCampaignsScreenState
     _load();
     if (widget.startDraft) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _create();
+        if (mounted) _create(centralTemplate: widget.centralTemplate);
       });
     }
   }
@@ -124,10 +129,13 @@ class _MultiBranchCampaignsScreenState
     }
   }
 
-  Future<void> _create() async {
+  Future<void> _create({_Data? centralTemplate}) async {
     final draft = await Navigator.of(context).push<_Data>(MaterialPageRoute(
-      builder: (_) =>
-          _CampaignDraft(api: widget.api, businessId: widget.businessId),
+      builder: (_) => _CampaignDraft(
+        api: widget.api,
+        businessId: widget.businessId,
+        centralTemplate: centralTemplate,
+      ),
     ));
     if (draft != null && mounted) await _write(draft);
   }
@@ -1145,7 +1153,8 @@ class _PublishReviewState extends State<_PublishReview> {
 }
 
 class _CampaignDraft extends StatefulWidget {
-  const _CampaignDraft({required this.api, required this.businessId});
+  const _CampaignDraft({required this.api, required this.businessId, this.centralTemplate});
+  final _Data? centralTemplate;
   final ApiService api;
   final String businessId;
 
@@ -1164,6 +1173,60 @@ class _CampaignDraftState extends State<_CampaignDraft> {
     });
   }
 
+  _Data? get _template => widget.centralTemplate?['template'] as _Data?;
+  _Data get _policies => _template?['fields'] as _Data? ?? const {};
+  _Data? get _templateRef => _template == null ? null : {
+    for (final key in ['schemaVersion', 'templateId', 'version'])
+      key: _template![key],
+  };
+
+  bool _locked(String field) => _policies[field]?['mode'] == 'fixed';
+
+  static const _templateNumbers = {
+    'value': 'value',
+    'minimumOrder': 'minimumOrder',
+    'max': 'discountCap',
+    'unitLimit': 'repetitions',
+    'perCustomer': 'customerUses',
+  };
+
+  void _applyTemplate({required bool restoring}) {
+    final template = _template;
+    if (template == null) return;
+    final defaults = (widget.centralTemplate!['editor'] as _Data)['defaults'] as _Data;
+    _percent = template['benefitKind'] == 'percentage';
+    _buyGet = false;
+    _cappedUnit = template['benefitKind'] == 'cappedUnit';
+    if (!restoring) _field('title').text = template['title'] as String;
+    for (final entry in _templateNumbers.entries) {
+      if (!restoring || _locked(entry.value)) {
+        _field(entry.key).text = defaults[entry.value]?.toString() ?? '';
+      }
+    }
+    if (!restoring || _locked('audience')) {
+      final audience = defaults['audience'];
+      _firstOrderAtOrganization = audience == 'firstOrder';
+      _merchantAudience = merchantOfferAudiences.containsKey(audience)
+          ? audience as String : 'all';
+    }
+    if (!restoring || _locked('days')) {
+      _weeklyDays
+        ..clear()
+        ..addAll((defaults['days'] as List? ?? const []).whereType<int>());
+    }
+    if (defaults['startMinute'] case final int minute when !restoring || _locked('startMinute')) {
+      _weeklyStart = TimeOfDay(hour: minute ~/ 60, minute: minute % 60);
+    }
+    if (defaults['endMinute'] case final int minute when !restoring || _locked('endMinute')) {
+      _weeklyEnd = TimeOfDay(hour: minute ~/ 60, minute: minute % 60);
+    }
+    if (_locked('privateCodeRequired') && defaults['privateCodeRequired'] == false) {
+      _field('privateCode').clear();
+    }
+  }
+
+  bool get _requiresItemSelection => _policies['items']?['mode'] == 'requiredSelection';
+
   String? _localDraftKey;
   bool _savingLocally = false;
 
@@ -1178,6 +1241,10 @@ class _CampaignDraftState extends State<_CampaignDraft> {
           'fields': _fields.map((key, value) => MapEntry(key, value.text)),
           'branches': _picked.toList(),
           'items': _items.map((key, value) => MapEntry(key, value.toList())),
+          'covers': {
+            for (final id in _picked)
+              if (_covers[id] case final cover?) id: cover.toJson(),
+          },
           'percent': _percent,
           'buyGet': _buyGet,
           'cappedUnit': _cappedUnit,
@@ -1209,8 +1276,11 @@ class _CampaignDraftState extends State<_CampaignDraft> {
       final owner = await SecureTokenStorage.getUserId();
       if (owner == null || owner.isEmpty || !mounted) return null;
       final environment = AppConfig.isProduction ? 'production' : 'staging';
+      final template = _template;
+      final suffix = template == null ? ''
+          : '.${template['templateId']}.${template['version']}';
       final key =
-          'multi_branch_offer_draft_v1.$environment.$owner.${widget.businessId}';
+          'multi_branch_offer_draft_v1.$environment.$owner.${widget.businessId}$suffix';
       _localDraftKey = key;
       final raw = await SecureTokenStorage.branchDeviceStorage.read(key: key);
       return raw == null ? null : jsonDecode(raw) as _Data;
@@ -1250,6 +1320,15 @@ class _CampaignDraftState extends State<_CampaignDraft> {
       for (final id in _picked) {
         final ids = items[id];
         if (ids is List) _items[id] = ids.whereType<String>().take(50).toSet();
+      }
+    }
+    final covers = draft['covers'];
+    if (covers is Map) {
+      for (final id in _picked) {
+        final cover = covers[id];
+        if (cover is Map && cover['source'] is String) {
+          _covers[id] = MerchantOfferCoverChoice.restore(cover, null, null);
+        }
       }
     }
     _percent = draft['percent'] == true;
@@ -1304,6 +1383,9 @@ class _CampaignDraftState extends State<_CampaignDraft> {
   final _branches = <String, _Data>{};
   final _picked = <String>{};
   final _items = <String, Set<String>>{};
+  final _covers = <String, MerchantOfferCoverChoice>{};
+  final _uploadedCovers = <String, String>{};
+  bool _preparingCovers = false;
   final _weeklyDays = <int>{};
   TimeOfDay _weeklyStart = const TimeOfDay(hour: 12, minute: 0);
   TimeOfDay _weeklyEnd = const TimeOfDay(hour: 16, minute: 0);
@@ -1388,6 +1470,7 @@ class _CampaignDraftState extends State<_CampaignDraft> {
           }
         }
         if (draft != null) _restoreLocalDraft(draft);
+        _applyTemplate(restoring: draft != null);
         _loading = false;
       });
     } catch (_) {
@@ -1423,11 +1506,20 @@ class _CampaignDraftState extends State<_CampaignDraft> {
           padding: const EdgeInsets.only(bottom: 10),
           child: TextFormField(
             controller: _field(key),
+            readOnly: _locked(_templateNumbers[key] ?? key),
             keyboardType:
                 key == 'title' ? TextInputType.text : TextInputType.number,
             decoration: InputDecoration(labelText: label),
             onChanged: (_) => setState(() {}),
             validator: (value) {
+              final policy = _policies[_templateNumbers[key]];
+              if (policy?['mode'] == 'bounded') {
+                final amount = _number(key);
+                if (amount == null || amount < (policy['min'] as num) ||
+                    amount > (policy['max'] as num)) {
+                  return 'أدخل قيمة بين ${policy['min']} و${policy['max']}.';
+                }
+              }
               if (optional && (value?.trim().isEmpty ?? true)) return null;
               if (key == 'title') {
                 return (value?.trim().isEmpty ?? true)
@@ -1442,6 +1534,95 @@ class _CampaignDraftState extends State<_CampaignDraft> {
                   : null;
             },
           ));
+
+  MerchantOfferMenuPhoto? _menuPhoto(_Data product) {
+    final image = product['imageUrl'];
+    final url = image is String ? merchantOfferImageUrl(image) : null;
+    final label = product['name'];
+    return url == null || label is! String ? null : (label: label, url: url);
+  }
+
+  MerchantOfferMenuPhoto? _automaticCover(
+      List<_Data> products, Set<String> selected) {
+    return products
+        .where((product) =>
+            selected.isEmpty || selected.contains(product['productId']))
+        .map(_menuPhoto)
+        .nonNulls
+        .firstOrNull;
+  }
+
+  Future<void> _chooseCover(String branch) async {
+    var choice = _covers[branch] ?? const MerchantOfferCoverChoice('none');
+    Future<List<_Data>> loadMenu() =>
+        widget.api.listCampaignPublishedItems(widget.businessId, branch);
+    var menu = loadMenu();
+    final selected = _items[branch] ?? const <String>{};
+    final result = await showDialog<MerchantOfferCoverChoice>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (_, redraw) => AlertDialog(
+          title: Text('صورة عرض ${_name(branch)}'),
+          content: SizedBox(
+            width: 460,
+            child: SingleChildScrollView(
+              child: FutureBuilder<List<_Data>>(
+                future: menu,
+                builder: (_, snapshot) {
+                  final products = snapshot.data ?? const <_Data>[];
+                  return MerchantOfferCover(
+                    choice: choice,
+                    automaticPhoto: _automaticCover(products, selected),
+                    menu: products.map(_menuPhoto).nonNulls.toList(),
+                    enabled: true,
+                    menuLoading:
+                        snapshot.connectionState == ConnectionState.waiting,
+                    menuLoadFailed: snapshot.hasError,
+                    onReloadMenu: () => redraw(() => menu = loadMenu()),
+                    onChanged: (value) => redraw(() => choice = value),
+                  );
+                },
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('رجوع'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, choice),
+              child: const Text('حفظ الصورة'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && result != null) setState(() => _covers[branch] = result);
+  }
+
+  Future<String?> _prepareCover(
+      String branch, MerchantOfferCoverChoice choice, List<String> itemIds) async {
+    if (choice.source == 'automatic') {
+      final items = await widget.api
+          .listCampaignPublishedItems(widget.businessId, branch);
+      return _automaticCover(items, itemIds.toSet())?.url;
+    }
+    final path = choice.path;
+    if (path == null) return merchantOfferImageUrl(choice.url);
+    final cached = _uploadedCovers[path];
+    if (cached != null) return cached;
+    final result = await ImageUploadService.uploadDiscountImage(
+      File(path),
+      businessId: widget.businessId,
+    );
+    final image = result['imageUrl'];
+    final url = image is String ? merchantOfferImageUrl(image) : null;
+    if (result['success'] != true || url == null) {
+      throw const FileSystemException('تعذّر رفع صورة العرض.');
+    }
+    return _uploadedCovers[path] = url;
+  }
 
   Future<void> _chooseProducts(String branch) async {
     try {
@@ -1597,8 +1778,49 @@ class _CampaignDraftState extends State<_CampaignDraft> {
     }
   }
 
-  void _submit() {
+  Future<void> _submit() async {
+    if (_preparingCovers) return;
     final privateCode = asciiProductDigits(_field('privateCode').text.trim());
+    if (_locked('privateCodeRequired') &&
+        _policies['privateCodeRequired']['default'] == true &&
+        privateCode.isEmpty) {
+      setState(() {
+        _step = 0;
+        _error = 'أدخل كود الخصم المطلوب لهذا القالب.';
+      });
+      return;
+    }
+    if (_requiresItemSelection &&
+        _picked.any((id) => _items[id]?.isNotEmpty != true)) {
+      setState(() {
+        _step = 1;
+        _error = 'اختر الأصناف المؤهلة لكل فرع مشارك.';
+      });
+      return;
+    }
+    if (_weeklyDays.isEmpty &&
+        (_policies.containsKey('startMinute') || _policies.containsKey('endMinute'))) {
+      setState(() {
+        _step = 2;
+        _error = 'حدد أيام تطبيق العرض لهذا القالب.';
+      });
+      return;
+    }
+    for (final (field, time) in [
+      ('startMinute', _weeklyStart),
+      ('endMinute', _weeklyEnd),
+    ]) {
+      final policy = _policies[field];
+      if (policy?['mode'] == 'bounded' &&
+          (_minutes(time) < (policy['min'] as num) ||
+              _minutes(time) > (policy['max'] as num))) {
+        setState(() {
+          _step = 2;
+          _error = 'اختر وقتًا ضمن النطاق المحدد في القالب.';
+        });
+        return;
+      }
+    }
     if (privateCode.isNotEmpty &&
         !RegExp(r'^[a-zA-Z0-9_-]{1,40}$').hasMatch(privateCode)) {
       setState(() {
@@ -1623,7 +1845,7 @@ class _CampaignDraftState extends State<_CampaignDraft> {
       return;
     }
     final branchAllocation = _picked
-        .map((id) => {
+        .map((id) => <String, dynamic>{
               'businessId': id,
               'merchantIqd': _number('m:$id') ?? 0,
               'platformIqd': _buyGet ? 0 : (_number('p:$id') ?? 0),
@@ -1671,8 +1893,9 @@ class _CampaignDraftState extends State<_CampaignDraft> {
           'راجع الفروع والفترة وسقوف التوزيع. التمويل المشترك يحتاج حد استخدام وحد خصم للعروض النسبية.');
       return;
     }
-    Navigator.pop(context, {
+    final payload = <String, dynamic>{
       'action': 'CREATE',
+      if (_templateRef != null) 'templateRef': _templateRef,
       'requestId': const Uuid().v4(),
       'title': _field('title').text.trim(),
       if (privateCode.isNotEmpty) 'privateCode': privateCode,
@@ -1696,7 +1919,30 @@ class _CampaignDraftState extends State<_CampaignDraft> {
       'usageLimit': _number('usage'),
       'perCustomerLimit': _number('perCustomer'),
       'branches': branchAllocation,
+    };
+    final covers = Map.of(_covers);
+    setState(() {
+      _preparingCovers = true;
+      _error = null;
     });
+    try {
+      for (final entry in branchAllocation) {
+        final branch = entry['businessId'] as String;
+        final choice = covers[branch];
+        if (choice == null || choice.source == 'none') continue;
+        final url = await _prepareCover(
+            branch, choice, entry['itemIds'] as List<String>);
+        if (!mounted) return;
+        if (url != null) entry['imageUrl'] = url;
+      }
+      if (mounted) Navigator.pop(context, payload);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _error =
+          'تعذّر تجهيز صورة العرض. تحقق من الصورة أو أزلها ثم حاول مجددًا.');
+    } finally {
+      if (mounted) setState(() => _preparingCovers = false);
+    }
   }
 
   @override
@@ -1707,12 +1953,12 @@ class _CampaignDraftState extends State<_CampaignDraft> {
             if (_localDraftKey != null && !_loading)
               IconButton(
                 tooltip: 'حفظ المدخلات على الجهاز',
-                onPressed: _savingLocally ? null : _saveLocally,
+                onPressed: _savingLocally || _preparingCovers ? null : _saveLocally,
                 icon: const Icon(Icons.save_outlined),
               ),
           ],
         ),
-        body: _loading
+        body: _loading || _preparingCovers
             ? const Center(child: CircularProgressIndicator())
             : Center(
                 child: ConstrainedBox(
@@ -1720,6 +1966,7 @@ class _CampaignDraftState extends State<_CampaignDraft> {
                     child: Form(
                         key: _form,
                         child: ListView(
+                            key: const ValueKey('campaign-editor-steps'),
                             padding: const EdgeInsets.all(16),
                             keyboardDismissBehavior:
                                 ScrollViewKeyboardDismissBehavior.onDrag,
@@ -1742,20 +1989,22 @@ class _CampaignDraftState extends State<_CampaignDraft> {
                                           CrossAxisAlignment.stretch,
                                       children: [
                                         _input('title', 'اسم الحملة'),
+                                        if (!_locked('privateCodeRequired') ||
+                                            _policies['privateCodeRequired']['default'] == true)
                                         TextField(
                                           controller: _field('privateCode'),
                                           textDirection: ui.TextDirection.ltr,
                                           maxLength: 40,
                                           autocorrect: false,
                                           decoration: InputDecoration(
-                                            labelText: _buyGet
+                                            labelText: _buyGet || _locked('privateCodeRequired')
                                                 ? 'كود خصم المطعم (مطلوب)'
                                                 : 'كود خصم المطعم (اختياري)',
                                             helperText:
                                                 'كود واحد للفروع المشاركة.',
                                           ),
                                         ),
-                                        if (_buyGetAvailable)
+                                        if (_template == null && _buyGetAvailable)
                                           SwitchListTile(
                                             title: const Text(
                                                 'اشترِ اثنين والثالث مجانًا'),
@@ -1781,7 +2030,7 @@ class _CampaignDraftState extends State<_CampaignDraft> {
                                             child: const Text(
                                                 'القالب غير متاح حاليًا. اختيار نوع خصم آخر'),
                                           ),
-                                        if (!AppConfig.isProduction && !_buyGet)
+                                        if (_template == null && !AppConfig.isProduction && !_buyGet)
                                           SwitchListTile(
                                             title:
                                                 const Text('خصم على كل قطعة'),
@@ -1798,7 +2047,7 @@ class _CampaignDraftState extends State<_CampaignDraft> {
                                           _input('buyGetGroups',
                                               'أقصى تكرار للعرض لكل طلب')
                                         else ...[
-                                          if (!_cappedUnit)
+                                          if (_template == null && !_cappedUnit)
                                             SwitchListTile(
                                                 title: const Text(
                                                     'خصم بنسبة مئوية'),
@@ -1818,7 +2067,8 @@ class _CampaignDraftState extends State<_CampaignDraft> {
                                         if (!_buyGet)
                                           _input('minimumOrder',
                                               'الحد الأدنى للطلب بالدينار',
-                                              optional: true),
+                                              optional: true,
+                                              allowZero: _template != null),
                                         _input('perCustomer',
                                             'مرات الاستخدام لكل زبون',
                                             optional: true),
@@ -1835,7 +2085,7 @@ class _CampaignDraftState extends State<_CampaignDraft> {
                                           subtitle: const Text(
                                               'يُقيّم الشرط عبر جميع فروع النشاط.'),
                                           value: _firstOrderAtOrganization,
-                                          onChanged: (value) => setState(() =>
+                                          onChanged: _locked('audience') ? null : (value) => setState(() =>
                                               _firstOrderAtOrganization =
                                                   value),
                                         ),
@@ -1852,7 +2102,7 @@ class _CampaignDraftState extends State<_CampaignDraft> {
                                                     value: entry.key,
                                                     child: Text(entry.value)),
                                             ],
-                                            onChanged: (value) {
+                                            onChanged: _locked('audience') ? null : (value) {
                                               if (value != null) {
                                                 setState(() =>
                                                     _merchantAudience = value);
@@ -1889,7 +2139,7 @@ class _CampaignDraftState extends State<_CampaignDraft> {
                                                           _picked.remove(id);
                                                         }
                                                       })),
-                                          if (_picked.contains(id))
+                                          if (_picked.contains(id)) ...[
                                             Align(
                                               alignment: AlignmentDirectional
                                                   .centerStart,
@@ -1903,6 +2153,19 @@ class _CampaignDraftState extends State<_CampaignDraft> {
                                                       ? 'تحديد الأصناف'
                                                       : 'الأصناف المحددة (${_items[id]!.length})')),
                                             ),
+                                            Align(
+                                              alignment: AlignmentDirectional.centerStart,
+                                              child: TextButton.icon(
+                                                key: ValueKey('campaign-cover-$id'),
+                                                onPressed: () => _chooseCover(id),
+                                                icon: const Icon(Icons.image_outlined),
+                                                label: Text(_covers[id] == null ||
+                                                        _covers[id]?.source == 'none'
+                                                    ? 'إضافة صورة العرض'
+                                                    : 'تعديل صورة العرض'),
+                                              ),
+                                            ),
+                                          ],
                                         ],
                                       ])),
                               Offstage(
@@ -1952,6 +2215,9 @@ class _CampaignDraftState extends State<_CampaignDraft> {
                                           ),
                                         MerchantOfferWeeklyFields(
                                           daysSelected: _weeklyDays,
+                                          daysEditable: !_locked('days'),
+                                          startEditable: !_locked('startMinute'),
+                                          endEditable: !_locked('endMinute'),
                                           start: _weeklyStart,
                                           end: _weeklyEnd,
                                           onDayChanged: (day, selected) =>
@@ -2148,6 +2414,11 @@ String _funding(Object? value, [Object? step]) => switch (value) {
 
 String _message(String code, {String branchName = 'هذا الفرع'}) =>
     switch (code) {
+      'TEMPLATE_VERSION_CHANGED' =>
+        'تغيّر إصدار القالب. افتح النسخة الحالية من تبويب القوالب.',
+      'TEMPLATE_NOT_FOUND' => 'هذا القالب غير متاح الآن.',
+      'TEMPLATE_FIELD_INVALID' || 'TEMPLATE_BENEFIT_MISMATCH' =>
+        'راجع حقول الحملة وحدودها وفق شروط القالب.',
       'OFFER_CODE_IN_USE' => 'كود الخصم مستخدم. اختر كودًا آخر.',
       'OFFER_BUY_GET_UNAVAILABLE' => 'عرض الثالث مجانًا غير متاح لهذه الحملة.',
       'BUY_GET_BRANCH_UNAVAILABLE' =>
@@ -2155,6 +2426,8 @@ String _message(String code, {String branchName = 'هذا الفرع'}) =>
       'OFFER_CODES_UNAVAILABLE' => 'نشر الأكواد الخاصة غير متاح حاليًا.',
       'FUNDING_APPROVAL_REQUIRED' => 'أكمل موافقات التمويل لهذا الفرع أولًا.',
       'PUBLISHED_MENU_REQUIRED' => 'انشر منيو الفرع قبل تفعيل الحملة.',
+      'INVALID_CAMPAIGN_IMAGE' =>
+        'تعذّر استخدام صورة العرض. اختر صورة أخرى لهذا الفرع.',
       'PUBLISHED_PRODUCTS_UNAVAILABLE' =>
         'تحقق من الأصناف المحددة في المنيو المنشور.',
       'AGREEMENT_REQUIRED' => 'راجع الاتفاقية التجارية السارية للفرع.',

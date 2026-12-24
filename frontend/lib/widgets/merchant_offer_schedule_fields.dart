@@ -140,8 +140,12 @@ class MerchantOfferWeeklyFields extends StatelessWidget {
     required this.end,
     required this.onDayChanged,
     required this.onTimeChanged,
+    this.daysEditable = true,
+    this.startEditable = true,
+    this.endEditable = true,
   });
 
+  final bool daysEditable, startEditable, endEditable;
   final Set<int> daysSelected;
   final TimeOfDay start;
   final TimeOfDay end;
@@ -177,17 +181,17 @@ class MerchantOfferWeeklyFields extends StatelessWidget {
               FilterChip(
                 label: Text(days[i]),
                 selected: daysSelected.contains(i + 1),
-                onSelected: (selected) => onDayChanged(i + 1, selected),
+                onSelected: !daysEditable ? null : (selected) => onDayChanged(i + 1, selected),
               ),
           ],
         ),
         if (daysSelected.isNotEmpty) ...[
           TextButton(
-            onPressed: () => _pickTime(context, true),
+            onPressed: !startEditable ? null : () => _pickTime(context, true),
             child: Text('من ${start.format(context)}'),
           ),
           TextButton(
-            onPressed: () => _pickTime(context, false),
+            onPressed: !endEditable ? null : () => _pickTime(context, false),
             child: Text('إلى ${end.format(context)}'),
           ),
           if (end.hour * 60 + end.minute < start.hour * 60 + start.minute)

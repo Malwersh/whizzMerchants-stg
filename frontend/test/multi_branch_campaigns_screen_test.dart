@@ -50,6 +50,11 @@ class CampaignApi extends ApiService {
       [campaign];
 
   @override
+  Future<List<Data>> listCampaignPublishedItems(
+          String businessId, String branchId) async =>
+      [];
+
+  @override
   Future<void> writeMultiBranchCampaign(String businessId, Data request) async {
     expect(businessId, 'k');
     requests.add(request);
@@ -159,6 +164,85 @@ Future<void> showCampaign(
 }
 
 void main() {
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+  testWidgets('opens a versioned campaign with the fixed template value',
+      (tester) async {
+    final api = CampaignApi(campaign([]));
+    await tester.pumpWidget(MaterialApp(
+      home: MultiBranchCampaignsScreen(
+        api: api,
+        businessId: 'k',
+        startDraft: true,
+        centralTemplate: {
+          'template': {
+            'schemaVersion': 1,
+            'templateId': 'test-percentage',
+            'version': 3,
+            'title': 'عرض مركزي',
+            'benefitKind': 'percentage',
+            'fields': {
+              'value': {'mode': 'fixed', 'default': 15},
+            },
+          },
+          'editor': {
+            'defaults': {'value': 15},
+          },
+        },
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('عرض مركزي'), findsOneWidget);
+    final value = tester.widget<TextFormField>(
+        find.widgetWithText(TextFormField, 'نسبة الخصم'));
+    expect(value.controller!.text, '15');
+    expect(tester.widget<TextField>(find.descendant(
+      of: find.widgetWithText(TextFormField, "نسبة الخصم"),
+      matching: find.byType(TextField),
+    )).readOnly, isTrue);
+    expect(api.requests, isEmpty);
+  });
+
+
+  testWidgets('uses the versioned per-unit template in the campaign editor',
+      (tester) async {
+    final api = CampaignApi(campaign([]));
+    await tester.pumpWidget(MaterialApp(
+      home: MultiBranchCampaignsScreen(
+        api: api,
+        businessId: 'k',
+        startDraft: true,
+        centralTemplate: {
+          'template': {
+            'schemaVersion': 1,
+            'templateId': 'test-capped',
+            'version': 3,
+            'title': 'خصم مركزي للقطعة',
+            'benefitKind': 'cappedUnit',
+            'fields': {
+              'repetitions': {'mode': 'fixed', 'default': 4},
+              'discountCap': {'mode': 'bounded', 'min': 250, 'max': 5000},
+            },
+          },
+          'editor': {
+            'defaults': {'value': 1000, 'repetitions': 4, 'discountCap': 3000},
+          },
+        },
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    final units = find.widgetWithText(TextFormField, 'حد القطع لكل طلب');
+    expect(tester.widget<TextFormField>(units).controller!.text, '4');
+    expect(tester.widget<TextField>(find.descendant(
+      of: units,
+      matching: find.byType(TextField),
+    )).readOnly, isTrue);
+    final cap = find.widgetWithText(TextFormField, 'أقصى خصم للطلب');
+    expect(tester.widget<TextFormField>(cap).controller!.text, '3000');
+    expect(api.requests, isEmpty);
+  });
+
   testWidgets('saves an edited campaign as a draft before publication',
       (tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -240,6 +324,12 @@ void main() {
     await tester.ensureVisible(create);
     await tester.tap(create);
     await tester.pumpAndSettle();
+    final editorScroll = find
+        .descendant(
+          of: find.byKey(const ValueKey('campaign-editor-steps')),
+          matching: find.byType(Scrollable),
+        )
+        .first;
     final title = find.widgetWithText(TextFormField, 'اسم الحملة');
     await tester.enterText(title, 'مسودة الفرعين');
     const buyGetEnabled = bool.fromEnvironment('OFFERS_BUY_GET_ENABLED');
@@ -256,10 +346,26 @@ void main() {
       await tester.enterText(code, 'THIRD-FOR-TWO');
       await tester.pumpAndSettle();
     }
-    await tester.ensureVisible(find.text('متابعة'));
+    await tester.scrollUntilVisible(find.text('متابعة'), 120,
+        scrollable: editorScroll);
     await tester.tap(find.text('متابعة'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(CheckboxListTile, 'المنصور'));
+    final mansour = find.widgetWithText(CheckboxListTile, 'المنصور');
+    await tester.ensureVisible(mansour);
+    if (!tester.widget<CheckboxListTile>(mansour).value!) {
+      await tester.tap(mansour);
+      await tester.pumpAndSettle();
+    }
+    final cover = find.byKey(const ValueKey('campaign-cover-m'));
+    await tester.scrollUntilVisible(cover, 100, scrollable: editorScroll);
+    await tester.tap(cover);
+    await tester.pumpAndSettle();
+    expect(find.text('صورة عرض المنصور'), findsOneWidget);
+    await tester.tap(find.text('إضافة صورة'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('تلقائي'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('حفظ الصورة'));
     await tester.pumpAndSettle();
     final save = find.byTooltip('حفظ المدخلات على الجهاز');
     await tester.ensureVisible(save);
@@ -281,7 +387,8 @@ void main() {
     }
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('متابعة'));
+    await tester.scrollUntilVisible(find.text('متابعة'), 120,
+        scrollable: editorScroll);
     await tester.tap(find.text('متابعة'));
     await tester.pumpAndSettle();
     expect(
@@ -290,6 +397,8 @@ void main() {
                 find.widgetWithText(CheckboxListTile, 'المنصور'))
             .value,
         isTrue);
+    expect(find.descendant(of: cover, matching: find.text('تعديل صورة العرض')),
+        findsOneWidget);
     expect(api.requests, isEmpty);
   });
 

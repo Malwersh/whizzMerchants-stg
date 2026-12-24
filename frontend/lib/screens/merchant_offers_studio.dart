@@ -126,6 +126,8 @@ class MerchantOffersStudio extends StatefulWidget {
     this.onOpenBranch,
     this.onSupport,
     this.onUsePreset,
+    this.loadTemplates,
+    this.onUseTemplate,
     this.onDeliveryOffers,
     this.orderService,
   });
@@ -142,6 +144,8 @@ class MerchantOffersStudio extends StatefulWidget {
   final ValueChanged<Business>? onOpenBranch;
   final VoidCallback? onSupport;
   final ValueChanged<MerchantOfferPreset>? onUsePreset;
+  final ValueChanged<Map<String, dynamic>>? onUseTemplate;
+  final Future<List<Map<String, dynamic>>> Function()? loadTemplates;
   final VoidCallback? onDeliveryOffers;
   final OrderService? orderService;
   final Widget Function(Discount) buildDetails;
@@ -432,8 +436,11 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
   Widget _sectionBody(_StudioSection section) {
     if (section == _StudioSection.templates) {
       return MerchantOfferTemplates(
+        key: ValueKey((widget.business.id, widget.loadTemplates != null)),
         enabled: !widget.unavailable && !widget.loading,
         onUsePreset: widget.onUsePreset,
+        loadTemplates: widget.loadTemplates,
+        onUseTemplate: widget.onUseTemplate,
         onDeliveryOffers: widget.onDeliveryOffers,
       );
     }

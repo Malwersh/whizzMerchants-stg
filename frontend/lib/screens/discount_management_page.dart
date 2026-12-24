@@ -18,6 +18,7 @@ import '../services/app_state.dart';
 import '../services/api_service.dart';
 import '../services/app_auth_service.dart';
 import '../services/secure_token_storage.dart';
+import '../services/branch_session_store.dart';
 import '../widgets/merchant_offer_region_picker.dart';
 import '../config/app_config.dart';
 import '../services/image_upload_service.dart';
@@ -30,6 +31,7 @@ import '../core/exceptions/auth_exceptions.dart';
 import '../widgets/discount_funding_notice.dart';
 import 'commercial_agreements_screen.dart';
 import 'merchant_offers_studio.dart';
+import 'merchant_offer_studio_sections.dart' show canUseCentralOfferBenefit;
 import '../widgets/owner_offer_preview.dart';
 import '../widgets/merchant_offer_review_section.dart';
 import '../widgets/merchant_offer_steps.dart';
@@ -698,7 +700,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
     }
   }
 
-  Future<bool> _createDiscount(Discount discount, String requestId, {String? privateCode}) async {
+  Future<bool> _createDiscount(Discount discount, String requestId, {String? privateCode, Map<String, dynamic>? templateRef}) async {
     final businessId = widget.business.id;
     final loc = AppLocalizations.of(context)!;
     try {
@@ -710,6 +712,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
         ...discount.toJson(),
         'clientRequestId': requestId,
         if (privateCode != null) 'privateCode': privateCode,
+        if (templateRef != null) 'templateRef': templateRef,
         if (discount.selfBudgetIqd case final amount?) 'selfBudgetIqd': amount,
         if (discount.requiresSharedFunding) 'requiresSharedFunding': true,
       };
@@ -1211,6 +1214,13 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
       unavailable: _offersUnavailable || _employeeLoadError != null,
       onRefresh: access == null ? _loadDiscounts : _loadEmployeeDiscounts,
       onCreate: _canDiscount('createDiscounts') ? _chooseOfferScope : null,
+      loadTemplates: access == null &&
+              const bool.fromEnvironment('OFFERS_TEMPLATE_CATALOG_ENABLED')
+          ? () => _apiService.getOfferTemplates(businessId: business.id)
+          : null,
+      onUseTemplate: access == null && _canDiscount('createDiscounts')
+          ? (template) => _chooseOfferScope(templateSelection: template)
+          : null,
       onUsePreset: access == null && _canDiscount('createDiscounts')
           ? (preset) => _showCreateDiscountDialog(preset: preset)
           : null,
@@ -1384,12 +1394,30 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
     ));
   }
 
-  Future<void> _chooseOfferScope() async {
+  Future<void> _chooseOfferScope({Map<String, dynamic>? templateSelection}) async {
     if (!_multiBranchCampaignsEnabled || widget.employeeAccess != null) {
-      await _showCreateDiscountDialog();
+      await _showCreateDiscountDialog(templateSelection: templateSelection);
       return;
     }
     final branch = widget.business.id;
+    Map<String, dynamic>? detail;
+    final epoch = _branchEpoch;
+    if (templateSelection != null) {
+      final owner = await BranchSessionStore().currentSubject();
+      if (!mounted || epoch != _branchEpoch) return;
+      if (owner == null || owner.isEmpty) {
+        _showTemplateSessionRequired();
+        return;
+      }
+      detail = await _resolveCentralTemplate(templateSelection, branch, owner, epoch);
+      if (!mounted || epoch != _branchEpoch || detail == null) return;
+      final template = detail['template'] as Map;
+      if (!['percentage', 'fixed', 'cappedUnit'].contains(template['benefitKind']) ||
+          (template['fields'] as Map).containsKey('categories')) {
+        await _showCreateDiscountDialog(templateSelection: templateSelection);
+        return;
+      }
+    }
     final multiple = await _showArabicOfferDialog<bool>(
       context: context,
       builder: (dialog) => SimpleDialog(
@@ -1412,18 +1440,57 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
         ],
       ),
     );
-    if (!mounted || multiple == null || widget.business.id != branch) return;
+    if (!mounted || multiple == null || epoch != _branchEpoch) return;
     if (!multiple) {
-      await _showCreateDiscountDialog();
+      await _showCreateDiscountDialog(templateSelection: templateSelection);
       return;
     }
     await _openOwnerOfferPage(MultiBranchCampaignsScreen(
-      api: _apiService, businessId: branch, startDraft: true,
+      api: _apiService, businessId: branch, startDraft: true, centralTemplate: detail,
     ));
   }
 
-  Future<void> _showCreateDiscountDialog({MerchantOfferPreset? preset}) async {
+  void _showTemplateSessionRequired() {
+    showAdaptiveSnackBar(
+      context: context,
+      message: 'سجّل الدخول بحساب المالك لاستخدام القالب.',
+      type: AdaptiveSnackBarType.error,
+    );
+  }
+
+  Future<Map<String, dynamic>?> _resolveCentralTemplate(
+    Map<String, dynamic> reference, String branch, String owner, int epoch,
+  ) async {
+    try {
+      final detail = await _apiService.getOfferTemplate(
+        businessId: branch,
+        templateId: reference['templateId'] as String,
+        version: reference['version'] as int,
+      );
+      final currentOwner = await BranchSessionStore().currentSubject();
+      if (!mounted || epoch != _branchEpoch || currentOwner != owner) return null;
+      final template = detail['template'] as Map<String, dynamic>;
+      if (!canUseCentralOfferBenefit(template['benefitKind'])) {
+        throw StateError('Unsupported template editor');
+      }
+      return detail;
+    } catch (_) {
+      if (!mounted || epoch != _branchEpoch) return null;
+      showAdaptiveSnackBar(
+        context: context,
+        message: 'تعذّر فتح إصدار القالب. حدّث القوالب أو أعد المحاولة.',
+        type: AdaptiveSnackBarType.error,
+      );
+      return null;
+    }
+  }
+
+  Future<void> _showCreateDiscountDialog({
+    MerchantOfferPreset? preset,
+    Map<String, dynamic>? templateSelection,
+  }) async {
     if (!_canDiscount('createDiscounts')) return;
+    if (templateSelection != null && widget.employeeAccess != null) return;
     if (widget.employeeAccess != null) {
       _showDiscountDialog();
       return;
@@ -1432,9 +1499,13 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
     final branch = widget.business.id;
     final storage = SecureTokenStorage.branchDeviceStorage;
     try {
-      final owner = await SecureTokenStorage.getUserId();
+      final owner = await BranchSessionStore().currentSubject();
       if (!mounted || epoch != _branchEpoch) return;
       if (owner == null || owner.isEmpty) {
+        if (templateSelection != null) {
+          _showTemplateSessionRequired();
+          return;
+        }
         _showDiscountDialog(preset: preset);
         return;
       }
@@ -1455,7 +1526,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
           type: AdaptiveSnackBarType.info,
         );
       }
-      final activeOwner = await SecureTokenStorage.getUserId();
+      final activeOwner = await BranchSessionStore().currentSubject();
       if (!mounted || epoch != _branchEpoch || activeOwner != owner) return;
       if (synced != null) {
         await _openSyncedOfferDrafts(
@@ -1463,7 +1534,13 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
           List<Map<String, dynamic>>.from(synced['drafts'] as List),
           local: draft,
           clearLocal: () => storage.delete(key: key),
+          templateSelection: templateSelection,
         );
+        return;
+      }
+      if (templateSelection != null) {
+        final detail = await _resolveCentralTemplate(templateSelection, branch, owner, epoch);
+        if (mounted && detail != null) _showDiscountDialog(centralTemplate: detail);
         return;
       }
       if (draft != null) {
@@ -1486,13 +1563,18 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
           draft = null;
         }
       }
-      final currentOwner = await SecureTokenStorage.getUserId();
+      final currentOwner = await BranchSessionStore().currentSubject();
       if (!mounted || epoch != _branchEpoch || currentOwner != owner) return;
+      final reference = draft?['templateRef'] as Map<String, dynamic>?;
+      final detail = reference == null ? null :
+          await _resolveCentralTemplate(reference, branch, owner, epoch);
+      if (!mounted || (reference != null && detail == null)) return;
       _showDiscountDialog(
+        centralTemplate: detail,
         localDraft: draft,
         preset: preset,
         saveLocalDraft: (value) async {
-          if (await SecureTokenStorage.getUserId() != owner) {
+          if (await BranchSessionStore().currentSubject() != owner) {
             throw StateError('تغير الحساب.');
           }
           if (value == null) {
@@ -1506,9 +1588,8 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
     } catch (_) {
       if (!mounted || epoch != _branchEpoch) return;
       showAdaptiveSnackBar(context: context,
-          message: 'تعذر فتح المسودة المحلية. يمكنك متابعة إنشاء عرض.',
+          message: 'تعذّر فتح محرّر العرض. أعد المحاولة.',
           type: AdaptiveSnackBarType.error);
-      _showDiscountDialog(preset: preset);
     }
   }
 
@@ -1520,11 +1601,12 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
     List<Map<String, dynamic>> drafts, {
     required Map<String, dynamic>? local,
     required Future<void> Function() clearLocal,
+    Map<String, dynamic>? templateSelection,
   }) async {
     const localChoice = 'local';
     Map<String, dynamic>? selected;
     var useLocal = false;
-    if (drafts.isNotEmpty || local != null) {
+    if (templateSelection == null && (drafts.isNotEmpty || local != null)) {
       final choice = await _showArabicOfferDialog<String>(
         context: context,
         builder: (dialog) => SimpleDialog(
@@ -1557,7 +1639,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
     }
 
     Future<bool> isCurrent() async {
-      final currentOwner = await SecureTokenStorage.getUserId();
+      final currentOwner = await BranchSessionStore().currentSubject();
       return mounted && epoch == _branchEpoch && currentOwner == owner;
     }
 
@@ -1585,7 +1667,12 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
       }
     }
     if (!await isCurrent()) return;
+    final reference = (terms?['templateRef'] as Map<String, dynamic>?) ?? templateSelection;
+    final detail = reference == null ? null :
+        await _resolveCentralTemplate(reference, branch, owner, epoch);
+    if (!mounted || (reference != null && detail == null)) return;
     _showDiscountDialog(
+      centralTemplate: detail,
       localDraft: terms == null || useLocal
           ? terms
           : {
@@ -1813,6 +1900,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
   void _showDiscountDialog({
     Discount? discount,
     Discount? seed,
+    Map<String, dynamic>? centralTemplate,
     MerchantOfferPreset? preset,
     Map<String, dynamic>? localDraft,
     String? requestId,
@@ -1960,9 +2048,33 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
       startDate = DateTime.parse(localDraft['from'] as String);
       endDate = DateTime.parse(localDraft['to'] as String);
     }
+    final centralDefinition = centralTemplate?['template'] as Map<String, dynamic>?;
+    final centralEditor = centralTemplate?['editor'] as Map<String, dynamic>?;
+    final fields = centralDefinition?['fields'] as Map<String, dynamic>? ?? const {};
+    final defaults = centralEditor?['defaults'] as Map<String, dynamic>? ?? const {};
+    final requiredSelections = centralEditor?['requiredSelections'] as List? ?? const [];
+    final templateRef = centralDefinition == null ? null : {
+      'schemaVersion': centralDefinition['schemaVersion'],
+      'templateId': centralDefinition['templateId'],
+      'version': centralDefinition['version'],
+    };
+    Map? field(String name) => fields[name] as Map?;
+    bool locked(String name) => field(name)?['mode'] == 'fixed';
+    bool bounded(String name, num? value) {
+      final policy = field(name);
+      return policy?['mode'] != 'bounded' ||
+          (value != null && value == value.roundToDouble() &&
+              value >= (policy!['min'] as num) && value <= (policy['max'] as num));
+    }
+    final codeRequired = locked('privateCodeRequired') &&
+        defaults['privateCodeRequired'] == true;
+    final codeDisabled = locked('privateCodeRequired') &&
+        defaults['privateCodeRequired'] == false;
+    final centralKind = centralDefinition?['benefitKind'];
     final storedBundle = localDraft?['mealBundle'] as Map?;
     final bundleDraft = storedBundle != null ||
-        (localDraft == null && preset == MerchantOfferPreset.mealBundle);
+        (localDraft == null &&
+            (preset == MerchantOfferPreset.mealBundle || centralKind == 'mealBundle'));
     final bundleQuantities = <String, String>{
       for (final component in (storedBundle?['components'] as List? ?? const []))
         component['productId'] as String: component['quantity'].toString(),
@@ -1977,7 +2089,8 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
     };
     if (bundleDraft) {
       titleController.text = localDraft == null ? 'وجبة بسعر خاص' : titleController.text;
-      valueController.text = storedBundle?['priceIqd']?.toString() ?? '10000';
+      valueController.text = storedBundle?['priceIqd']?.toString() ??
+          defaults['bundlePrice']?.toString() ?? '10000';
       selectedItemIds
         ..clear()
         ..addAll(bundleQuantities.keys);
@@ -2032,8 +2145,14 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
 
     final storedGift = localDraft?['gift'] as Map?;
     final giftDraft = storedGift != null ||
-        (localDraft == null && preset == MerchantOfferPreset.gift);
+        (localDraft == null &&
+            (preset == MerchantOfferPreset.gift || centralKind == 'gift'));
     String? giftProductId = storedGift?['productId'] as String?;
+    var giftOptions = <String, List<String>>{
+      for (final entry in (storedGift?['selectedOptions'] as Map? ?? const {}).entries)
+        if (entry.key is String && entry.value is List)
+          entry.key as String: (entry.value as List).whereType<String>().toList(),
+    };
     if (giftDraft && localDraft == null) {
       titleController.text = 'هدية مع الوجبة';
       valueController.clear();
@@ -2044,21 +2163,27 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
         ? _products.where((product) =>
             product.businessId == businessId && product.isAvailable).toList()
         : const <Product>[];
-    bool hasGiftProduct() =>
-        giftProducts.any((product) => product.id == giftProductId);
-    bool validGiftDraft() => hasGiftProduct() &&
+    Product? giftProduct() =>
+        giftProducts.where((product) => product.id == giftProductId).firstOrNull;
+    bool validGiftDraft() => giftProduct() != null &&
+        giftProduct()!.optionGroups.every((group) =>
+            group['required'] != true ||
+            (giftOptions[group['id']]?.isNotEmpty ?? false)) &&
         (giftMinimum() ?? 0) > 0 && giftMinimum()! <= 1000000000;
     Map<String, dynamic> giftTerms() => {
       'version': 1,
       'productId': giftProductId,
       'minimumPaidIqd': giftMinimum(),
+      if (giftOptions.isNotEmpty) 'selectedOptions': giftOptions,
     };
     final editingBuyGet = isEditing ? discount?.buyGet : null;
     final storedBuyGet = editingBuyGet ?? localDraft?['buyGet'] as Map?;
     final buyGetDraft = storedBuyGet != null ||
-        (localDraft == null && preset == MerchantOfferPreset.buyGet);
+        (localDraft == null &&
+            (preset == MerchantOfferPreset.buyGet || centralKind == 'buyGet'));
     var buyGetGroups =
-        storedBuyGet?['maxGroups']?.toString() ?? '1';
+        storedBuyGet?['maxGroups']?.toString() ??
+            defaults['repetitions']?.toString() ?? '1';
     if (buyGetDraft && localDraft == null && !isEditing) {
       titleController.text = 'اشترِ اثنين والثالث مجانًا';
       applicability = DiscountApplicability.specificItems;
@@ -2151,6 +2276,36 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
           break;
       }
     }
+    if (centralDefinition != null && localDraft == null &&
+        (buyGetDraft || giftDraft || bundleDraft)) {
+      titleController.text = centralDefinition['title'] as String;
+      discountType = DiscountType.fixedAmount;
+      if (giftDraft) {
+        minOrderController.text = defaults['minimumOrder']?.toString() ?? '';
+      }
+    } else if (centralDefinition != null && localDraft == null) {
+      titleController.text = centralDefinition['title'] as String;
+      cappedUnit = centralKind == 'cappedUnit';
+      if (cappedUnit) {
+        perItem = true;
+        cappedUnitLimit.text = defaults['repetitions']?.toString() ?? '';
+      }
+      discountType = centralKind == 'fixed' || cappedUnit
+          ? DiscountType.fixedAmount : DiscountType.percentage;
+      valueController.text = defaults['value']?.toString() ?? '';
+      minOrderController.text = defaults['minimumOrder']?.toString() ?? '';
+      discountCapController.text = defaults['discountCap']?.toString() ?? '';
+      customerUsesController.text = defaults['customerUses']?.toString() ?? '';
+      firstOrderAtOrganization = defaults['audience'] == 'firstOrder';
+      final audience = defaults['audience'];
+      if (merchantOfferAudiences.containsKey(audience)) merchantAudience = audience as String;
+      weeklyDays.addAll((defaults['days'] as List? ?? const []).whereType<int>());
+      TimeOfDay time(int minute) => TimeOfDay(hour: minute ~/ 60, minute: minute % 60);
+      if (defaults['startMinute'] case final int minute) weeklyStart = time(minute);
+      if (defaults['endMinute'] case final int minute) weeklyEnd = time(minute);
+      if (requiredSelections.contains('items')) applicability = DiscountApplicability.specificItems;
+      if (requiredSelections.contains('categories')) applicability = DiscountApplicability.specificCategories;
+    }
     int minutes(TimeOfDay time) => time.hour * 60 + time.minute;
     List<Map<String, dynamic>> weeklySchedule() => [
       for (final day in weeklyDays.toList()..sort())
@@ -2237,6 +2392,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
 
     Map<String, dynamic> draftValues() => {
           'requestId': createRequestId,
+          if (templateRef != null) 'templateRef': templateRef,
           if (cappedUnit) 'cappedUnitLimit': cappedUnitLimit.text,
           if (buyGetDraft && validBuyGetDraft()) 'buyGet': buyGetTerms(),
           if (giftDraft && validGiftDraft()) 'gift': giftTerms(),
@@ -2263,18 +2419,29 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
     var created = false;
     double? parseAmount(String value) => double.tryParse(normalizeProductNumber(value));
 
-    final buyGetPublishingEnabled = !AppConfig.isProduction &&
+    final buyGetPublishingEnabled =
+        (!AppConfig.isProduction || centralKind == 'buyGet') &&
         const bool.fromEnvironment('OFFERS_BUY_GET_ENABLED');
-    final giftPublishingEnabled = !AppConfig.isProduction &&
+    final giftPublishingEnabled =
+        (!AppConfig.isProduction || centralKind == 'gift') &&
         const bool.fromEnvironment('OFFERS_MERCHANT_GIFT_ENABLED');
-    final bundlePublishingEnabled = !AppConfig.isProduction &&
+    final bundlePublishingEnabled =
+        (!AppConfig.isProduction || centralKind == 'mealBundle') &&
         const bool.fromEnvironment('OFFERS_MEAL_BUNDLE_ENABLED');
     bool validSpecialDraft() {
-      if (bundleDraft) return validBundleDraft();
-      return giftDraft ? validGiftDraft() : validBuyGetDraft();
+      if (bundleDraft) {
+        return validBundleDraft() && bounded('bundlePrice', bundlePrice());
+      }
+      if (giftDraft) {
+        return validGiftDraft() && bounded('minimumOrder', giftMinimum());
+      }
+      return validBuyGetDraft() &&
+          (centralDefinition == null || buyGetGroupLimit()! <= 333) &&
+          bounded('repetitions', buyGetGroupLimit());
     }
-    final specialTitle = bundleDraft ? 'وجبة بسعر خاص'
-        : giftDraft ? 'هدية مع الوجبة' : 'اشترِ اثنين والثالث مجانًا';
+    final specialTitle = centralDefinition?['title'] as String? ??
+        (bundleDraft ? 'وجبة بسعر خاص'
+            : giftDraft ? 'هدية مع الوجبة' : 'اشترِ اثنين والثالث مجانًا');
     final publishingEnabled = bundleDraft ? bundlePublishingEnabled
         : giftDraft ? giftPublishingEnabled : buyGetPublishingEnabled;
     Map<String, dynamic> specialTerms() => {
@@ -2331,8 +2498,10 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
               if (bundleDraft) ...[
                 TextField(
                   controller: valueController,
+                  readOnly: locked('bundlePrice') || savingDraft || created,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'سعر الوجبة بالدينار'),
+                  decoration: InputDecoration(labelText: 'سعر الوجبة بالدينار',
+                    errorText: bounded('bundlePrice', bundlePrice()) ? null : 'أدخل قيمة ضمن حدود القالب.'),
                   onChanged: (_) => setState(() {}),
                 ),
                 OutlinedButton.icon(
@@ -2383,24 +2552,39 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                     bundleOptionIds().length != bundleOptionIds().toSet().length)
                   const Text('راجع مكونات الوجبة وبدائلها. اختر صنفًا متاحًا لكل موضع دون تكرار.'),
               ] else if (giftDraft) ...[
-                DropdownButtonFormField<String>(
-                  initialValue: hasGiftProduct() ? giftProductId : null,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'صنف الهدية'),
-                  items: [
-                    for (final product in giftProducts)
-                      DropdownMenuItem(value: product.id,
-                          child: Text(product.name, overflow: TextOverflow.ellipsis)),
-                  ],
-                  onChanged: savingDraft ? null : (value) => setState(() => giftProductId = value),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.card_giftcard_outlined),
+                  label: Text(giftProduct()?.name ?? 'اختر صنف الهدية'),
+                  onPressed: savingDraft || created || giftProducts.isEmpty
+                      ? null
+                      : () async {
+                          final selection = await pickOwnerOfferGift(
+                            context,
+                            products: giftProducts,
+                            productId: giftProductId,
+                            options: giftOptions,
+                          );
+                          if (selection == null || !context.mounted) return;
+                          setState(() {
+                            giftProductId = selection.productId;
+                            giftOptions = selection.options;
+                          });
+                        },
                 ),
+                if (giftProduct() case final product?)
+                  for (final group in product.optionGroups)
+                    for (final option in (group['options'] as List? ?? const []).whereType<Map>())
+                      if (giftOptions[group['id']]?.contains(option['id']) == true)
+                        Text("${group['title']}: ${option['name']}"),
                 if (giftProducts.isEmpty)
                   const Text('لا توجد أصناف متاحة في هذا الفرع لاختيار هدية.'),
                 const SizedBox(height: 12),
                 TextField(
                   controller: minOrderController,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'الحد الأدنى للبضائع المؤهلة بالدينار'),
+                  readOnly: locked('minimumOrder') || savingDraft || created,
+                  decoration: InputDecoration(labelText: 'الحد الأدنى للبضائع المؤهلة بالدينار',
+                    errorText: bounded('minimumOrder', giftMinimum()) ? null : 'أدخل قيمة ضمن حدود القالب.'),
                   onChanged: (_) => setState(() {}),
                 ),
               ] else ...[
@@ -2415,7 +2599,9 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
               TextFormField(
                 initialValue: buyGetGroups,
                 keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'أقصى عدد مرات تطبيق العرض في الطلب'),
+                readOnly: locked('repetitions') || savingDraft || created,
+                decoration: InputDecoration(labelText: 'أقصى عدد مرات تطبيق العرض في الطلب',
+                  errorText: bounded('repetitions', buyGetGroupLimit()) ? null : 'أدخل قيمة ضمن حدود القالب.'),
                 onChanged: (value) => setState(() => buyGetGroups = value),
               ),
               ],
@@ -2443,7 +2629,8 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                 label: Text(bundleDraft ? 'معاينة الوجبة' : giftDraft ? 'معاينة الهدية' : 'معاينة تكلفة الخصم'),
               ),
               if (!isEditing) FilledButton(
-                onPressed: !validSpecialDraft() || saveLocalDraft == null || savingDraft
+                onPressed: !validSpecialDraft() || saveLocalDraft == null || savingDraft || created ||
+                        (codeRequired && (privateCode().isEmpty || privateCodeError() != null))
                     ? null
                     : () async {
                         setState(() => savingDraft = true);
@@ -2536,6 +2723,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                               if (imageUrl != null) 'imageUrl': imageUrl,
                               'clientRequestId': createRequestId,
                               'title': title,
+                              if (templateRef != null) 'templateRef': templateRef,
                               ...specialTerms(),
                               if (bundleDraft) 'mealBundleReview': bundleReview,
                               'value': buyGetDraft ? 250 : 1,
@@ -2773,7 +2961,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                     onPreviousStep: goTo,
                                   ),
                                 stepForm(0, [
-                                if (!employeeEditor && !cappedUnit)
+                                if (!employeeEditor && !cappedUnit && centralTemplate == null)
                                   MerchantOfferTypePicker(
                                     perItem: perItem,
                                     onModeChanged: (option) {
@@ -2943,6 +3131,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                 if (cappedUnit)
                                   TextFormField(
                                     controller: valueController,
+                                    readOnly: locked('value'),
                                     keyboardType: TextInputType.number,
                                     decoration: const InputDecoration(
                                       labelText: 'الخصم لكل قطعة (د.ع)',
@@ -2950,8 +3139,25 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                     ),
                                     validator: (value) {
                                       final amount = readInteger(value ?? '');
+                                      if (!bounded('value', amount)) return 'أدخل قيمة ضمن حدود القالب.';
                                       return amount != null && amount >= 1 && amount <= 1000000000
                                           ? null : 'أدخل مبلغًا صحيحًا لكل قطعة';
+                                    },
+                                  )
+                                else if (centralTemplate != null)
+                                  TextFormField(
+                                    controller: valueController,
+                                    readOnly: locked('value'),
+                                    keyboardType: TextInputType.number,
+                                    decoration: const InputDecoration(labelText: 'قيمة الخصم'),
+                                    validator: (value) {
+                                      final amount = parseAmount(value ?? '');
+                                      if (amount == null || amount <= 0 ||
+                                          (discountType == DiscountType.percentage && amount > 100) ||
+                                          !bounded('value', amount)) {
+                                        return 'أدخل قيمة ضمن حدود القالب.';
+                                      }
+                                      return null;
                                     },
                                   )
                                 else MerchantDiscountValueFields(
@@ -3461,7 +3667,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                               );
                                             }).toList(),
                                             // Disable for conditional and buyXGetY types
-                                            onChanged: (discountType ==
+                                            onChanged: requiredSelections.isNotEmpty || (discountType ==
                                                         DiscountType
                                                             .conditional ||
                                                     discountType ==
@@ -3709,7 +3915,8 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                   ),
                                 ],
 
-                                if (!employeeEditor && saveLocalDraft != null && !isEditing)
+                                if (!employeeEditor && !codeDisabled && !isEditing &&
+                                    (saveLocalDraft != null || centralTemplate != null))
                                   TextFormField(
                                     key: const ValueKey('merchant-private-code-draft'),
                                     initialValue: privateCodeInput,
@@ -3717,7 +3924,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                     maxLength: 40,
                                     autocorrect: false,
                                     decoration: InputDecoration(
-                                      labelText: requiresFrequentCustomerCode()
+                                      labelText: codeRequired || requiresFrequentCustomerCode()
                                           ? 'كود خصم المطعم (مطلوب)'
                                           : 'كود خصم المطعم (اختياري)',
                                       helperText: 'شارك الكود مع الزبائن لاستخدامه عند الدفع.',
@@ -3742,7 +3949,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                         title: const Text('أول طلب من النشاط'),
                                         subtitle: const Text('يتحقق الدفع من طلبات الزبون السابقة عبر فروع النشاط.'),
                                         value: firstOrderAtOrganization,
-                                        onChanged: discount?.sharingLocked == true ? null : (value) =>
+                                        onChanged: locked('audience') || discount?.sharingLocked == true ? null : (value) =>
                                             setState(() => firstOrderAtOrganization = value),
                                       ),
                                     if (perItem && requiresFrequentCustomerCode())
@@ -3760,7 +3967,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                           for (final entry in merchantOfferAudiences.entries)
                                             DropdownMenuItem(value: entry.key, child: Text(entry.value)),
                                         ],
-                                        onChanged: discount?.sharingLocked == true ? null : (value) {
+                                        onChanged: locked('audience') || discount?.sharingLocked == true ? null : (value) {
                                           if (value != null) setState(() => merchantAudience = value);
                                         },
                                       ),
@@ -3806,6 +4013,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                 if (cappedUnit) ...[
                                   TextFormField(
                                     controller: cappedUnitLimit,
+                                    readOnly: locked('repetitions'),
                                     keyboardType: TextInputType.number,
                                     decoration: const InputDecoration(
                                       labelText: 'أقصى عدد قطع يشملها الخصم',
@@ -3813,6 +4021,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                     ),
                                     validator: (value) {
                                       final count = readInteger(value ?? '');
+                                      if (!bounded('repetitions', count)) return 'أدخل عددًا ضمن حدود القالب.';
                                       return count != null && count >= 1 && count <= 10000
                                           ? null : 'أدخل عددًا من ١ إلى ١٠٬٠٠٠';
                                     },
@@ -3820,6 +4029,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                   const SizedBox(height: 12),
                                   TextFormField(
                                     controller: discountCapController,
+                                    readOnly: locked('discountCap'),
                                     keyboardType: TextInputType.number,
                                     decoration: const InputDecoration(
                                       labelText: 'سقف الخصم للطلب (د.ع)',
@@ -3827,6 +4037,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                     ),
                                     validator: (value) {
                                       final cap = readInteger(value ?? '');
+                                      if (!bounded('discountCap', cap)) return 'أدخل سقفًا ضمن حدود القالب.';
                                       return cap != null && cap >= 250 && cap <= 1000000000
                                           ? null : 'أدخل سقفًا صحيحًا يبدأ من ٢٥٠ د.ع';
                                     },
@@ -3911,11 +4122,14 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                         total: totalUsesController,
                                         customer: customerUsesController,
                                         cap: discountCapController,
-                                        percentage: discountType ==
-                                            DiscountType.percentage),
+                                        customerReadOnly: locked('customerUses'),
+                                        capReadOnly: locked('discountCap'),
+                                        percentage: fields.containsKey('discountCap') ||
+                                            discountType == DiscountType.percentage),
                                   const SizedBox(height: 10),
                                   TextFormField(
                                     controller: minOrderController,
+                                    readOnly: locked('minimumOrder'),
                                     decoration: InputDecoration(
                                       labelText: AppLocalizations.of(context)!
                                           .minimumOrderAmount(''),
@@ -3952,6 +4166,9 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                 if (!employeeEditor)
                                   MerchantOfferWeeklyFields(
                                     daysSelected: weeklyDays,
+                                    daysEditable: !locked('days'),
+                                    startEditable: !locked('startMinute'),
+                                    endEditable: !locked('endMinute'),
                                     start: weeklyStart,
                                     end: weeklyEnd,
                                     onDayChanged: (day, selected) => setState(() {
@@ -4318,10 +4535,20 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                       }
                                       return;
                                     }
-                                    if (!isEditing && requiresFrequentCustomerCode() &&
+                                    if (!isEditing && (codeRequired || requiresFrequentCustomerCode()) &&
                                         privateCode().isEmpty) {
-                                      submissionMessage.value = 'أدخل كود خصم المطعم الخاص بعرض الزبائن المتكررين.';
+                                      submissionMessage.value = 'أدخل كود خصم المطعم المطلوب لهذا العرض.';
                                       sheetSetState?.call(() => step.value = 0);
+                                      return;
+                                    }
+                                    if (centralTemplate != null &&
+                                        (!bounded('minimumOrder', parseAmount(minOrderController.text) ?? 0) ||
+                                         !bounded('customerUses', readInteger(customerUsesController.text)) ||
+                                         !bounded('discountCap', readInteger(discountCapController.text)) ||
+                                         ((fields.containsKey('startMinute') || fields.containsKey('endMinute')) &&
+                                          (weeklyDays.isEmpty || !bounded('startMinute', minutes(weeklyStart)) ||
+                                           !bounded('endMinute', minutes(weeklyEnd)))))) {
+                                      submissionMessage.value = 'راجع حدود الاستخدام والجدولة المحددة في القالب.';
                                       return;
                                     }
                                     submitting = true;
@@ -4496,7 +4723,7 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                         perCustomerLimit:
                                             MerchantDiscountUsageFields.parse(
                                                 customerUsesController.text),
-                                        maxDiscountAmount: cappedUnit || discountType ==
+                                        maxDiscountAmount: cappedUnit || fields.containsKey('discountCap') || discountType ==
                                                 DiscountType.percentage
                                             ? MerchantDiscountUsageFields.parse(
                                                 discountCapController.text)
@@ -4590,7 +4817,8 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                                             clearCover: !employeeEditor && cover.source == 'none');
                                       } else {
                                         created = await _createDiscount(newDiscount, createRequestId,
-                                            privateCode: privateCode().isEmpty ? null : privateCode());
+                                            privateCode: privateCode().isEmpty ? null : privateCode(),
+                                            templateRef: templateRef);
                                         if (!created) {
                                           submissionMessage.value = 'تعذر تأكيد الحفظ. أعد المحاولة.';
                                           return;

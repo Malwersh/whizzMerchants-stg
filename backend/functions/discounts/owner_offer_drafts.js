@@ -1,8 +1,9 @@
 'use strict';
 
-const { GetCommand, PutCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');
+const { GetCommand, PutCommand, QueryCommand, TransactWriteCommand } = require('@aws-sdk/lib-dynamodb');
 const { validWeeklySchedule } = require('../shared/discount-engine');
 const { normalizePrivateOfferCode } = require('./merchant_offer_codes');
+const { parseTemplateRef, verifyTemplateWrite } = require('./merchant_offer_templates');
 const { digest } = require('../shared/campaign-version');
 
 const tableName = 'staging-MerchantPlatform';
@@ -18,7 +19,8 @@ function draftTerms(value, id) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
         throw invalid('INVALID_OFFER_DRAFT');
     }
-    const terms = { requestId: id };
+    const templateRef = parseTemplateRef(value.templateRef);
+    const terms = { requestId: id, ...(templateRef && { templateRef }) };
     for (const [name, max] of Object.entries(fields)) {
         if (typeof value[name] !== 'string' || value[name].length > max) {
             throw invalid('INVALID_OFFER_DRAFT');
@@ -120,7 +122,8 @@ function project(row) {
     return { id: row.id, version: row.version, updatedAt: row.updatedAt, terms: row.terms };
 }
 
-async function manageOwnerOfferDrafts(db, { sub, businessId }, method, request) {
+async function manageOwnerOfferDrafts(db, actor, method, request, env = process.env) {
+    const { sub, businessId } = actor;
     const keyPart = value => Buffer.from(value).toString('base64url');
     const pk = 'OFFER_STUDIO_DRAFT#' + keyPart(sub) + '#' + keyPart(businessId);
     if (method === 'GET') {
@@ -161,21 +164,33 @@ async function manageOwnerOfferDrafts(db, { sub, businessId }, method, request) 
     if ((current?.version ?? 0) !== version || current?.archived) {
         return { conflict: true, draft: current && !current.archived ? project(current) : null };
     }
+    if (!archived && current && digest(current.terms?.templateRef ?? null) !== digest(terms.templateRef ?? null)) {
+        throw Object.assign(Error('TEMPLATE_VERSION_CHANGED'), { status: 409 });
+    }
+    const template = terms?.templateRef && await verifyTemplateWrite(
+        db, actor, terms.templateRef, terms, env, { draft: true },
+    );
     const row = {
         ...key, id, version: version + 1, updatedAt: new Date().toISOString(),
         archived, contentDigest,
-        ...(terms && { terms }),
+        ...(terms && { terms: template ? { ...terms, templateSnapshot: template.snapshot } : terms }),
+    };
+    const put = {
+        TableName: tableName, Item: row,
+        ConditionExpression: version === 0 ? 'attribute_not_exists(pk)' : '#version = :version',
+        ...(version > 0 && {
+            ExpressionAttributeNames: { '#version': 'version' },
+            ExpressionAttributeValues: { ':version': version },
+        }),
     };
     try {
-        await db.send(new PutCommand({
-            TableName: tableName, Item: row,
-            ConditionExpression: version === 0 ? 'attribute_not_exists(pk)' : '#version = :version',
-            ...(version > 0 && {
-                ExpressionAttributeNames: { '#version': 'version' },
-                ExpressionAttributeValues: { ':version': version },
-            }),
-        }));
+        await db.send(template
+            ? new TransactWriteCommand({ TransactItems: [template.condition, { Put: put }] })
+            : new PutCommand(put));
     } catch (error) {
+        if (template && error.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed') {
+            throw Object.assign(Error('TEMPLATE_VERSION_CHANGED'), { status: 409 });
+        }
         if (!['ConditionalCheckFailedException', 'TransactionCanceledException'].includes(error.name)) {
             throw error;
         }

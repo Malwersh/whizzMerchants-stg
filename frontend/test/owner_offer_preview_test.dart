@@ -4,6 +4,67 @@ import 'package:whizz_merchants/models/product.dart';
 import 'package:whizz_merchants/widgets/owner_offer_preview.dart';
 
 void main() {
+  testWidgets('gift picker requires a valid size and restores the selection',
+      (tester) async {
+    final pizza = Product(
+      id: 'pizza',
+      name: 'بيتزا',
+      description: '',
+      price: 10000,
+      categoryId: 'food',
+      businessId: 'branch',
+      createdAt: DateTime.utc(2026),
+      updatedAt: DateTime.utc(2026),
+      optionGroups: const [
+        {
+          'id': 'size',
+          'title': 'الحجم',
+          'required': true,
+          'options': [
+            {'id': 'large', 'name': 'كبير', 'isAvailable': true},
+            {'id': 'small', 'name': 'صغير', 'isAvailable': false},
+          ],
+        },
+      ],
+    );
+    ({String productId, Map<String, List<String>> options})? gift;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async {
+              gift = await pickOwnerOfferGift(
+                context,
+                products: [pizza],
+                productId: gift?.productId ?? pizza.id,
+                options: gift?.options ?? {},
+              );
+            },
+            child: const Text('افتح منتقي الهدية'),
+          ),
+        ),
+      ),
+    ));
+
+    final open = find.text('افتح منتقي الهدية');
+    final choose = find.widgetWithText(FilledButton, 'اختيار الهدية');
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(choose).onPressed, isNull);
+    expect(find.text('صغير'), findsNothing);
+    await tester.tap(find.text('كبير'));
+    await tester.pumpAndSettle();
+    await tester.tap(choose);
+    await tester.pumpAndSettle();
+    expect(gift?.productId, 'pizza');
+    expect(gift?.options, {'size': ['large']});
+
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(choose).onPressed, isNotNull);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final mode in ['self', 'gift', 'shared']) {
     final gift = mode == 'gift';
     final shared = mode == 'shared';
