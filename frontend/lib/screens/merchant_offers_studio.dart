@@ -686,6 +686,23 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
         ],
       );
 
+  InputDecoration _offerFilterDecoration() {
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(28),
+      borderSide: const BorderSide(color: _line),
+    );
+    return InputDecoration(
+      filled: true,
+      fillColor: const Color(0xFFEDF4FB),
+      isDense: true,
+      border: border,
+      enabledBorder: border,
+      focusedBorder: border.copyWith(
+        borderSide: const BorderSide(color: MerchantManagementTheme.blue),
+      ),
+    );
+  }
+
   Widget _buildOfferFilters(double gutter) => Padding(
         padding: EdgeInsets.fromLTRB(gutter, 12, gutter, 0),
         child: Column(
@@ -700,19 +717,9 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
                     .textTheme
                     .bodyLarge
                     ?.copyWith(color: _navy, fontSize: _layout.bodySize),
-                decoration: InputDecoration(
-                  filled: true,
-                  fillColor: Colors.white,
-                  isDense: true,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: const BorderSide(color: _line),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: const BorderSide(color: _line),
-                  ),
-                ),
+                icon: Icon(Icons.keyboard_arrow_down_rounded,
+                    size: _layout.iconSize, color: _slate),
+                decoration: _offerFilterDecoration(),
                 items: [
                   DropdownMenuItem(
                     value: '',
@@ -824,10 +831,6 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
     required double gutter,
     Widget? scrollHeading,
   }) {
-    final searchBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(28),
-      borderSide: const BorderSide(color: _line),
-    );
     final controlText = Theme.of(context)
         .textTheme
         .bodyLarge
@@ -837,11 +840,9 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
       style: controlText,
       onChanged: (_) => setState(() {}),
       textInputAction: TextInputAction.search,
-      decoration: InputDecoration(
+      decoration: _offerFilterDecoration().copyWith(
         hintText: 'اسم العرض أو رقمه',
         hintStyle: controlText?.copyWith(color: _slate),
-        filled: true,
-        fillColor: const Color(0xFFEDF4FB),
         prefixIcon:
             Icon(Icons.search_rounded, size: _layout.iconSize, color: _slate),
         suffixIcon: _search.text.isEmpty
@@ -854,12 +855,6 @@ class _MerchantOffersStudioState extends State<MerchantOffersStudio> {
                 },
                 icon: const Icon(Icons.close, size: 18),
               ),
-        isDense: true,
-        border: searchBorder,
-        enabledBorder: searchBorder,
-        focusedBorder: searchBorder.copyWith(
-          borderSide: const BorderSide(color: MerchantManagementTheme.blue),
-        ),
       ),
     );
     final refresh = IconButton(
