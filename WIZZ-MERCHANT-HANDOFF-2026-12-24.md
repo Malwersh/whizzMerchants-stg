@@ -1,11 +1,13 @@
-# تسليم تاجر وزز — ٢٤ ديسمبر ٢٠٢٦
+# تسليم تحديثات وزز — ٢٤ ديسمبر ٢٠٢٦
 
 يتضمن الإصدار واجهة الإدارة والدعم V2، والهوية المحدّثة، ومعرض القوالب المركزي، واستخدام القالب في محرّري الفرع والحملة، وتحديد حجم الهدية وإضافاتها من منيو الفرع.
 
 - [مصدر التاجر للإنتاج](https://github.com/Malwersh/whizzMerchants-stg/tree/production-release-candidate-14)
 - [مصدر التاجر للاختبار](https://github.com/Malwersh/whizzMerchants-stg/tree/staging/handoff-20261223)
-- [مصدر الزبون للإنتاج](https://github.com/Malwersh/wizzuser-stg/tree/production-release-candidate-8)
+- [مصدر الزبون للإنتاج](https://github.com/Malwersh/wizzuser-stg/tree/production-release-candidate-9)
 - [مصدر الزبون للاختبار](https://github.com/Malwersh/wizzuser-stg/tree/staging/handoff-20261223)
+- [مصدر المنصة للإنتاج](https://github.com/Malwersh/whizzCentralPlatform-stg/tree/production-web-release-20261224)
+- [مصدر المنصة للاختبار](https://github.com/Malwersh/whizzCentralPlatform-stg/tree/staging/handoff-20261215)
 
 ## السحب والتحضير
 
@@ -13,7 +15,7 @@
 
 ```sh
 git fetch origin production-release-candidate-14
-git switch --detach FETCH_HEAD
+git checkout --detach FETCH_HEAD
 git rev-parse HEAD
 cd frontend
 flutter pub get
@@ -44,6 +46,21 @@ flutter build appbundle --release "${merchant_defines[@]}" \
 ```
 
 لبناء قبول محاكي التاجر على Staging استخدم `frontend/scripts/build-staging-acceptance-ios.sh`.
+
+## بناء تطبيق الزبون
+
+بعد سحب فرع `production-release-candidate-9`، نفّذ من داخل `frontend` بعد تجهيز التوقيع وإعدادات الإصدار المعتمدة.
+
+```sh
+flutter build ipa --release --dart-define-from-file=config/production-storefront.json \
+  --build-number="${IOS_BUILD_NUMBER:?Set the next iOS build number}"
+flutter build appbundle --release --dart-define-from-file=config/production-storefront.json \
+  --build-number="${ANDROID_BUILD_NUMBER:?Set the next Android build number}"
+```
+
+## نطاق تسليم الخادم
+
+يشمل فرعا المنصة مصدر إدارة القوالب. يشمل فرع Staging أيضًا منطق تسعير الهدية بخياراتها. نُشر تصحيح الهدية في Production سابقًا من حزم AWS المفعّلة. تسليم GitHub للإنتاج يشمل تعديل واجهة الزبون، وتبقى إعادة إنتاج حزم الخادم الحيّة من الفرع المشترك غير متحققة. استخدم خدمات الإنتاج المنشورة عند اختبار النسخ الموقّعة.
 
 ## فحص النسخة الموقّعة
 
