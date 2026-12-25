@@ -441,5 +441,5 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   }
 
   // Handle background message
-  // The native layer (FCMService.kt / AppDelegate.swift) will display the notification
+  // Firebase displays alert payloads when the app is in the background
 }

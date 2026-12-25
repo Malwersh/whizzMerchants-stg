@@ -14,6 +14,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/design_system/design_system.dart';
@@ -29,6 +30,16 @@ import 'services/push_notifications_service.dart';
 import 'config/app_config.dart';
 import 'widgets/shared_administration_privacy.dart';
 
+const _androidSystemBars = SystemUiOverlayStyle(
+  statusBarColor: Colors.transparent,
+  statusBarIconBrightness: Brightness.dark,
+  systemStatusBarContrastEnforced: false,
+  systemNavigationBarColor: Colors.transparent,
+  systemNavigationBarDividerColor: Colors.transparent,
+  systemNavigationBarIconBrightness: Brightness.dark,
+  systemNavigationBarContrastEnforced: false,
+);
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -39,6 +50,10 @@ Future<void> main() async {
 
   // Fail-fast on missing or unsafe staging configuration
   AppConfig.validateOrThrow();
+
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  }
 
   runApp(const ProviderScope(child: OrderReceiverApp()));
 
@@ -110,10 +125,17 @@ class _OrderReceiverAppState extends ConsumerState<OrderReceiverApp>
       navigatorKey: CommercialNoticeNavigation.navigatorKey,
       title: 'WIZZ Business Manager',
       debugShowCheckedModeBanner: false,
-      builder: (context, child) => SharedAdministrationPrivacy(
-        protect: sharedAdministration != null,
-        child: child ?? const SizedBox.shrink(),
-      ),
+      builder: (context, child) {
+        final content = SharedAdministrationPrivacy(
+          protect: sharedAdministration != null,
+          child: child ?? const SizedBox.shrink(),
+        );
+        if (defaultTargetPlatform != TargetPlatform.android) return content;
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: _androidSystemBars,
+          child: content,
+        );
+      },
       theme: DesignSystem.lightTheme,
       themeMode: ThemeMode.light,
       locale: currentLocale,

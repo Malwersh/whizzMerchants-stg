@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:whizz_merchants/models/order.dart';
 import 'package:whizz_merchants/widgets/merchant_order_attention.dart';
 import 'package:whizz_merchants/services/merchant_order_alerts.dart';
+import 'package:whizz_merchants/services/audio_notification_service.dart';
 import 'package:whizz_merchants/services/commercial_notice_navigation.dart';
 import 'package:whizz_merchants/services/notification_sound_policy.dart';
 import 'package:whizz_merchants/services/sound_notification_settings.dart';
@@ -15,6 +16,10 @@ void main() {
     SharedPreferences.setMockInitialValues(
         {'sound_notifications_enabled': true});
     await SoundNotificationSettings().initialize();
+    final audio = AudioNotificationService();
+    final reception = Object();
+    audio.updateStoreReception(reception, 'single-alert-branch');
+    addTearDown(() => audio.updateStoreReception(reception, null));
     // Make the old reminder timer audible on its first tick.
     await NotificationSoundPolicy.adopt({
       'values': {

@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -133,10 +134,21 @@ class _RequestState extends ConsumerState<SharedPairingRequestScreen>
         approval = (next['approval'] as Map?)?.cast<String, dynamic>();
         expired = secondsLeft <= 0;
       });
-    } catch (_) {
-      if (mounted)
-        setState(() => error =
-            'تعذر استرجاع الطلب. أعد المحاولة أو اطلب من المالك مراجعة حالة الربط.');
+    } catch (failure) {
+      if (!mounted) return;
+      final connectionFailed =
+          failure is http.ClientException || failure is TimeoutException;
+      setState(() {
+        error = connectionFailed
+            ? _label(
+                'تعذّر الاتصال بخدمة الربط. تحقّق من اتصال الإنترنت ثم أعد المحاولة.',
+                'Could not reach the pairing service. Check your internet connection and try again.',
+              )
+            : _label(
+                'تعذّر تحميل طلب الربط. أعد المحاولة أو اطلب من المالك مراجعة حالة الربط.',
+                'Could not load the pairing request. Try again or ask the owner to check its status.',
+              );
+      });
     } finally {
       if (mounted) {
         setState(() => busy = false);
@@ -605,7 +617,12 @@ class _RequestState extends ConsumerState<SharedPairingRequestScreen>
                                   style: primaryActionStyle,
                                   onPressed: busy ? null : () => start(),
                                   child: Text(_label(
-                                      'بدء طلب الربط', 'Start pairing'))),
+                                      error == null
+                                          ? 'بدء طلب الربط'
+                                          : 'إعادة المحاولة',
+                                      error == null
+                                          ? 'Start pairing'
+                                          : 'Retry'))),
                             ],
                             if (request == null && error != null)
                               TextButton(

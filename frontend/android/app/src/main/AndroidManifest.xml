@@ -78,15 +78,6 @@
         </activity>
         
         
-        <!-- Firebase Cloud Messaging Service -->
-        <service
-            android:name=".FCMService"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.google.firebase.MESSAGING_EVENT" />
-            </intent-filter>
-        </service>
-        
         <!-- FCM default notification channel -->
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"

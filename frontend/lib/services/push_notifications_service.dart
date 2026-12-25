@@ -109,7 +109,7 @@ class PushNotificationsService {
 
       final messaging = FirebaseMessaging.instance;
 
-      // iOS: request permission
+      // Request permission for iOS and Android 13+.
       await messaging.requestPermission(
         alert: true,
         badge: true,
@@ -151,7 +151,8 @@ class PushNotificationsService {
         // Handle new_order action
         if (isNewOrder &&
             (merchantDualModePreview
-                ? message.data['audience'] == 'branch_device'
+                ? message.data['audience'] == 'branch_device' &&
+                    message.data['orderMonitoringOnly'] != 'true'
                 : firstAlert)) {
           final orderId = message.data['orderId']?.toString();
           if (orderId != null && orderId.isNotEmpty) {
@@ -473,6 +474,8 @@ class PushNotificationsService {
         'token': token,
         'registrationId': registrationId,
         'soundEnabled': soundEnabled,
+        if (AppConfig.isStaging && merchantDualModePreview)
+          'orderMonitoringOnly': true,
         'app': 'merchant',
         'platform': platform,
         'soundReady': NotificationSoundPolicy.ready,
@@ -578,6 +581,9 @@ class PushNotificationsService {
           if (AppConfig.isProduction) 'businessId': device['businessId'],
           'pushToken': token,
           'platform': Platform.isIOS ? 'ios' : 'android',
+          if (AppConfig.isStaging || AppConfig.isProduction)
+            'orderAlertsEnabled':
+                _audioService.allowsOrderSound(device['businessId'] as String?),
           'soundEnabled':
               _audioService.allowsOrderSound(device['businessId'] as String?) &&
                   SoundNotificationSettings().shouldPlaySound('new_order'),
@@ -585,13 +591,14 @@ class PushNotificationsService {
         });
     if (!current()) return false;
     final result = await register();
-    if (!current()) return false;
+    if (!current() || result['success'] == false) return false;
     final beforeReady = NotificationSoundPolicy.ready.join(',');
     await NotificationSoundPolicy.adopt(
         result['notificationPolicy'] ?? result['data']?['notificationPolicy']);
     if (!current()) return false;
     if (beforeReady != NotificationSoundPolicy.ready.join(',')) {
-      await register();
+      final updated = await register();
+      if (updated['success'] == false) return false;
     }
     return current();
   }

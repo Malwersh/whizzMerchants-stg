@@ -64,6 +64,25 @@ test('activity renews only a live session and respects its absolute lifetime',as
 
 test('device push registration uses device identity and an atomic binding, not owner login',async()=>{const f=fixture(),d=await paired(f);await f.runtime(d.deviceToken,{action:'register_push',pushToken:'synthetic-fcm-token-never-sent',platform:'ios'});const tx=f.calls.findLast(c=>c.input.TransactItems).input.TransactItems;const token=tx.find(x=>x.Put?.TableName==='WizzCentral_PushDeviceTokens_staging').Put.Item;assert.equal(token.subjectId,'BRANCH_DEVICE#'+d.device.deviceId);assert.equal(token.token,'BRANCH_DEVICE#'+d.device.deviceId);assert.equal(token.fcmToken,'synthetic-fcm-token-never-sent');assert.equal(token.businessId,'b');assert.equal(token.branchDeviceVersion,1);const binding=tx.find(x=>x.Put?.Item.sk?.startsWith('DEVICE_PUSH#')).Put.Item;assert.equal(binding.tokenHash,security.hash('synthetic-fcm-token-never-sent'));assert.equal(binding.pushToken,undefined);});
 
+test('branch push registration separates visible order alerts from the sound preference', async () => {
+  const f = fixture();
+  const device = await paired(f);
+  for (const orderAlertsEnabled of [false, true, undefined]) {
+    await f.runtime(device.deviceToken, {
+      action: 'register_push',
+      pushToken: 'synthetic-fcm-token-never-sent',
+      platform: 'android',
+      orderAlertsEnabled,
+      soundEnabled: false,
+    });
+    const transaction = f.calls.findLast(call => call.input.TransactItems);
+    const token = transaction.input.TransactItems
+      .find(write => write.Put?.TableName === 'WizzCentral_PushDeviceTokens_staging').Put.Item;
+    assert.equal(token.orderAlertsEnabled, orderAlertsEnabled !== false);
+    assert.equal(token.soundEnabled, false);
+  }
+});
+
 function explicit(f,permissions){const role={id:'custom_receiver',version:1,nameAr:'موظف مخصص',enabled:true,permissions:['branch.read']};const policy={pk:'OPERATIONAL_SETTINGS#MERCHANT_STAFF_PERMISSIONS',sk:'CURRENT',version:1,roles:[role],enabledPermissions:['branch.read','orders.read','orders.accept','orders.reject','orders.prepare','orders.ready','menu.read','menu.edit','menu.price.write','menu.availability.write','hours.read','hours.write']};f.save('staging-PlatformStaff',policy);const m=[...f.data.values()].find(x=>x.sk==='MEMBER#employee');f.save(f.T,{...m,permissionSchema:2,role:role.id,grant:{roleId:role.id,roleVersion:1,policyVersion:1,branchIds:['b'],permissions}});return policy;}
 test('custom role uses explicit grants and central policy fence for profile and each order operation',async()=>{const f=fixture();explicit(f,['branch.read','orders.read','orders.accept']);const d=await unlocked(f),api=access(f);const profile=await f.runtime(d.deviceToken,{action:'profile'},d.staffSession);assert.equal(profile.capabilities.readOrders,true);assert.equal(profile.capabilities.editMenu,false);assert.equal(profile.staff.permissionSchema,2);assert.equal(profile.staff.policyVersion,1);assert.equal(profile.business.ownerId,undefined);assert.ok(f.calls.at(-1).input.TransactItems.some(x=>x.ConditionCheck?.TableName==='staging-PlatformStaff'));const original=f.db.send;f.db.send=async c=>c.name==='GetCommand'&&c.input.TableName==='WizzOrders'?{Item:{storeId:'b',status:'pending'}}:original(c);await api.orders(f.db,request(d,'/branch-device/merchant/order/o/confirm','PUT'));await assert.rejects(api.orders(f.db,request(d,'/branch-device/merchant/order/o/reject','PUT')),/PERMISSION_REQUIRED/);});
 test('central block takes effect for issued sessions and policy race fails transactional read',async()=>{const f=fixture(),policy=explicit(f,['branch.read','orders.read','orders.accept']),d=await unlocked(f),api=access(f);f.save('staging-PlatformStaff',{...policy,version:2,enabledPermissions:['branch.read']});await assert.rejects(api.orders(f.db,request(d,'/branch-device/merchant/orders/b')),/PERMISSION_REQUIRED/);const profile=await f.runtime(d.deviceToken,{action:'profile'},d.staffSession);assert.equal(profile.capabilities.readOrders,false);f.save('staging-PlatformStaff',policy);const original=f.db.send;let raced=false;f.db.send=async c=>{if(!raced&&c.name==='TransactWriteCommand'&&c.input.TransactItems.some(x=>x.ConditionCheck?.TableName==='staging-PlatformStaff')){raced=true;f.save('staging-PlatformStaff',{...policy,version:2});}return original(c);};await assert.rejects(api.orders(f.db,request(d,'/branch-device/merchant/orders/b')),/VERSION_OR_STATE_CONFLICT/);});

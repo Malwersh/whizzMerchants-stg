@@ -115,6 +115,7 @@ class MerchantNotificationInbox extends ChangeNotifier {
     }
     final business = (data['businessId'] ?? data['branchId'])?.toString();
     if (business != null && business.isNotEmpty) _changes.add(business);
+    if (data['orderMonitoringOnly'] == 'true') return;
     final subject = await _currentSubject();
     if (subject == null || business == null || business.isEmpty) return;
     final recipient = (data['subjectId'] ?? data['driverId'])?.toString();
