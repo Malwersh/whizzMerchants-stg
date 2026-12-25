@@ -98,6 +98,48 @@ abstract class AppLocalizations {
     Locale('en')
   ];
 
+  /// No description provided for @merchantAuthWelcome.
+  ///
+  /// In en, this message translates to:
+  /// **'Welcome'**
+  String get merchantAuthWelcome;
+
+  /// No description provided for @merchantAuthSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to your account or start registering your business'**
+  String get merchantAuthSubtitle;
+
+  /// No description provided for @merchantAppName.
+  ///
+  /// In en, this message translates to:
+  /// **'Merchant App'**
+  String get merchantAppName;
+
+  /// No description provided for @merchantLoginOwner.
+  ///
+  /// In en, this message translates to:
+  /// **'Business owner'**
+  String get merchantLoginOwner;
+
+  /// No description provided for @merchantLoginEmployee.
+  ///
+  /// In en, this message translates to:
+  /// **'Employee'**
+  String get merchantLoginEmployee;
+
+  /// No description provided for @merchantEmployeeLoginHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with your phone number to see your invitations and branches.'**
+  String get merchantEmployeeLoginHint;
+
+  /// No description provided for @merchantCreateEmployeeAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Create an employee account'**
+  String get merchantCreateEmployeeAccount;
+
   /// No description provided for @appTitle.
   ///
   /// In en, this message translates to:
@@ -2935,6 +2977,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Email address is already in use'**
   String get emailAlreadyInUse;
+
+  /// No description provided for @phoneNumberAlreadyExists.
+  ///
+  /// In en, this message translates to:
+  /// **'An account with this phone number already exists. Please sign in instead.'**
+  String get phoneNumberAlreadyExists;
 
   /// No description provided for @passwordResetLinkSent.
   ///
@@ -6698,7 +6746,7 @@ abstract class AppLocalizations {
   /// No description provided for @contactDescription.
   ///
   /// In en, this message translates to:
-  /// **'For support, questions, or feedback, please reach out to us at:\nsupport@whizzecosystem.com\n\nWe\'re here to help you succeed!'**
+  /// **'For support, questions, or feedback, please reach out to us at:\nsupport@wiz-go.com\n\nWe\'re here to help you succeed!'**
   String get contactDescription;
 
   /// No description provided for @developer.
@@ -6896,19 +6944,19 @@ abstract class AppLocalizations {
   /// No description provided for @supportCategorySubtitle.
   ///
   /// In en, this message translates to:
-  /// **'Choose a category to get started with WhizzMe AI'**
+  /// **'Choose a topic for our support team'**
   String get supportCategorySubtitle;
 
   /// No description provided for @supportPoweredBy.
   ///
   /// In en, this message translates to:
-  /// **'Powered by WhizzMe AI'**
+  /// **'Whizz Support Team'**
   String get supportPoweredBy;
 
   /// No description provided for @supportAiDescription.
   ///
   /// In en, this message translates to:
-  /// **'Our AI assistant will help you first, then connect you to a human agent if needed.'**
+  /// **'Contact our support team directly for help.'**
   String get supportAiDescription;
 
   /// No description provided for @categoryOrderManagement.

@@ -1,3 +1,4 @@
+import '../services/branch_employee_access.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/business.dart';
@@ -9,8 +10,10 @@ import '../widgets/kitchen_output_section.dart';
 
 class PosSettingsPage extends ConsumerStatefulWidget {
   final Business business;
+  final BranchEmployeeAccess? employeeAccess;
 
-  const PosSettingsPage({super.key, required this.business});
+  const PosSettingsPage(
+      {super.key, required this.business, this.employeeAccess});
 
   @override
   ConsumerState<PosSettingsPage> createState() => _PosSettingsPageState();
@@ -23,10 +26,14 @@ class _PosSettingsPageState extends ConsumerState<PosSettingsPage> {
   final _locationIdController = TextEditingController();
 
   bool _isLoading = false;
+  bool get canConfigure => widget.employeeAccess == null;
+  String? _readError;
   bool _isEnabled = false;
   bool _testMode = false;
   bool _autoSendOrders = false;
   bool _autoAcceptOrders = true;
+  bool _apiKeyConfigured = false;
+  String _configuredEndpoint = '';
   String _systemType = 'genericApi';
   int _timeoutSeconds = 30;
 
@@ -37,7 +44,7 @@ class _PosSettingsPageState extends ConsumerState<PosSettingsPage> {
         {'value': 'clover', 'label': loc.clover},
         {'value': 'shopify', 'label': loc.shopify},
         {'value': 'woocommerce', 'label': loc.woocommerce},
-  ];
+      ];
 
   @override
   void initState() {
@@ -60,12 +67,17 @@ class _PosSettingsPageState extends ConsumerState<PosSettingsPage> {
 
     try {
       final apiService = ApiService();
-      final settings = await apiService.getPosSettings(widget.business.id);
-      
+      final settings = canConfigure
+          ? await apiService.getPosSettings(widget.business.id)
+          : await widget.employeeAccess!
+              .managerSettings({'action': 'manager_pos_settings'});
+
       if (mounted) {
         setState(() {
           _apiEndpointController.text = settings['apiEndpoint'] ?? '';
           _apiKeyController.text = settings['apiKey'] ?? '';
+          _apiKeyConfigured = settings['apiKeyConfigured'] == true;
+          _configuredEndpoint = settings['apiEndpoint'] ?? '';
           _locationIdController.text = settings['locationId'] ?? '';
           _isEnabled = settings['enabled'] ?? false;
           _testMode = settings['testMode'] ?? false;
@@ -76,13 +88,24 @@ class _PosSettingsPageState extends ConsumerState<PosSettingsPage> {
         });
       }
     } catch (e) {
+      if (!canConfigure) {
+        if (mounted) setState(() => _readError = e.toString());
+        return;
+      }
       if (mounted) {
-        final loc = AppLocalizations.of(context)!;
-        showAdaptiveSnackBar(
-          context: context,
-          message: '${loc.failedToLoadPosSettings}: $e',
-          type: AdaptiveSnackBarType.error,
-        );
+        // Fall back to defaults so the form is usable even if the endpoint
+        // is missing or the backend is not yet deployed.
+        setState(() {
+          _apiEndpointController.text = '';
+          _apiKeyController.text = '';
+          _locationIdController.text = '';
+          _isEnabled = false;
+          _testMode = false;
+          _autoSendOrders = false;
+          _autoAcceptOrders = true;
+          _systemType = 'genericApi';
+          _timeoutSeconds = 30;
+        });
       }
     } finally {
       if (mounted) {
@@ -94,6 +117,7 @@ class _PosSettingsPageState extends ConsumerState<PosSettingsPage> {
   }
 
   Future<void> _savePosSettings() async {
+    if (!canConfigure) return;
     if (!_formKey.currentState!.validate()) {
       return;
     }
@@ -116,8 +140,17 @@ class _PosSettingsPageState extends ConsumerState<PosSettingsPage> {
         'timeoutSeconds': _timeoutSeconds,
       };
 
-      await apiService.updatePosSettings(widget.business.id, settings);
-      
+      final response =
+          await apiService.updatePosSettings(widget.business.id, settings);
+      final saved = response['settings'];
+      if (mounted && saved is Map && saved['apiKeyConfigured'] == true) {
+        setState(() {
+          _apiKeyConfigured = true;
+          _configuredEndpoint = saved['apiEndpoint'] ?? '';
+          _apiKeyController.clear();
+        });
+      }
+
       if (mounted) {
         final loc = AppLocalizations.of(context)!;
         showAdaptiveSnackBar(
@@ -145,6 +178,7 @@ class _PosSettingsPageState extends ConsumerState<PosSettingsPage> {
   }
 
   Future<void> _testConnection() async {
+    if (!canConfigure) return;
     if (!_formKey.currentState!.validate()) {
       return;
     }
@@ -164,7 +198,7 @@ class _PosSettingsPageState extends ConsumerState<PosSettingsPage> {
 
       final result =
           await apiService.testPosConnection(widget.business.id, testConfig);
-      
+
       if (mounted) {
         final loc = AppLocalizations.of(context)!;
         final isSuccess = result['success'] ?? false;
@@ -208,362 +242,393 @@ class _PosSettingsPageState extends ConsumerState<PosSettingsPage> {
         foregroundColor: WhizzColors.textPrimary,
         elevation: 0,
         actions: [
-          IconButton(
-            icon: const Icon(Icons.save),
-            onPressed: _isLoading ? null : _savePosSettings,
-          ),
+          if (canConfigure)
+            IconButton(
+              icon: const Icon(Icons.save),
+              onPressed: _isLoading ? null : _savePosSettings,
+            ),
         ],
       ),
       body: _isLoading
           ? const Center(
               child: AdaptiveLoadingIndicator(),
             )
-          : SingleChildScrollView(
-              padding: EdgeInsets.all(AppSpacing.md),
-              child: Form(
-                key: _formKey,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Kitchen printers / display: works without POS integration
-                    const KitchenOutputSection(),
-                    SizedBox(height: AppSpacing.md),
+          : _readError != null
+              ? Center(child: Text(_readError!))
+              : SingleChildScrollView(
+                  padding: EdgeInsets.all(AppSpacing.md),
+                  child: AbsorbPointer(
+                    absorbing: !canConfigure,
+                    child: Form(
+                      key: _formKey,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // Kitchen printers / display: works without POS integration
+                          if (canConfigure)
+                            KitchenOutputSection(
+                                businessId: widget.business.id,
+                                businessName: widget.business.name),
+                          SizedBox(height: AppSpacing.md),
 
-                    // Enable POS Integration
-                    Card(
-                      color: WhizzColors.white,
-                      elevation: 2,
-                      child: SwitchListTile(
-                        title: Text(
-                          loc.enablePosIntegrationTitle,
-                          style: AppTypography.bodyLarge,
-                        ),
-                        subtitle: Text(
-                          loc.enablePosIntegrationSubtitle,
-                          style: AppTypography.bodyMedium.copyWith(
-                            color: WhizzColors.textSecondary,
+                          // Enable POS Integration
+                          Card(
+                            color: WhizzColors.white,
+                            elevation: 2,
+                            child: SwitchListTile(
+                              title: Text(
+                                loc.enablePosIntegrationTitle,
+                                style: AppTypography.bodyLarge,
+                              ),
+                              subtitle: Text(
+                                loc.enablePosIntegrationSubtitle,
+                                style: AppTypography.bodyMedium.copyWith(
+                                  color: WhizzColors.textSecondary,
+                                ),
+                              ),
+                              value: _isEnabled,
+                              activeColor: WhizzColors.secondary,
+                              onChanged: (value) {
+                                setState(() {
+                                  _isEnabled = value;
+                                });
+                              },
+                            ),
                           ),
-                        ),
-                        value: _isEnabled,
-                        activeColor: WhizzColors.secondary,
-                        onChanged: (value) {
-                          setState(() {
-                            _isEnabled = value;
-                          });
-                        },
-                      ),
-                    ),
-                    SizedBox(height: AppSpacing.md),
+                          SizedBox(height: AppSpacing.md),
 
-                    if (_isEnabled) ...[
-                      // System Type Dropdown
-                      Card(
-                        color: WhizzColors.white,
-                        elevation: 2,
-                        child: Padding(
-                          padding: EdgeInsets.all(AppSpacing.md),
-                          child: DropdownButtonFormField<String>(
-                            value: _systemType,
-                            decoration: InputDecoration(
-                              labelText: loc.posSystemTypeLabel,
-                              hintText: loc.selectPosSystemHint,
-                              prefixIcon: Icon(Icons.computer,
-                                  color: WhizzColors.secondary),
-                              border: OutlineInputBorder(
-                                borderRadius:
-                                    BorderRadius.circular(AppDimensions.borderRadiusMD),
+                          if (_isEnabled) ...[
+                            // System Type Dropdown
+                            Card(
+                              color: WhizzColors.white,
+                              elevation: 2,
+                              child: Padding(
+                                padding: EdgeInsets.all(AppSpacing.md),
+                                child: DropdownButtonFormField<String>(
+                                  value: _systemType,
+                                  decoration: InputDecoration(
+                                    labelText: loc.posSystemTypeLabel,
+                                    hintText: loc.selectPosSystemHint,
+                                    prefixIcon: Icon(Icons.computer,
+                                        color: WhizzColors.secondary),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(
+                                          AppDimensions.borderRadiusMD),
+                                    ),
+                                  ),
+                                  items: _getSystemTypes(loc).map((type) {
+                                    return DropdownMenuItem<String>(
+                                      value: type['value'],
+                                      child: Text(type['label']!),
+                                    );
+                                  }).toList(),
+                                  onChanged: (value) {
+                                    if (value != null) {
+                                      setState(() {
+                                        _systemType = value;
+                                      });
+                                    }
+                                  },
+                                ),
                               ),
                             ),
-                            items: _getSystemTypes(loc).map((type) {
-                              return DropdownMenuItem<String>(
-                                value: type['value'],
-                                child: Text(type['label']!),
-                              );
-                            }).toList(),
-                            onChanged: (value) {
-                              if (value != null) {
-                                setState(() {
-                                  _systemType = value;
-                                });
-                              }
-                            },
-                          ),
-                        ),
-                      ),
-                      SizedBox(height: AppSpacing.md),
+                            SizedBox(height: AppSpacing.md),
 
-                      // API Configuration Card
-                      Card(
-                        color: WhizzColors.white,
-                        elevation: 2,
-                        child: Padding(
-                          padding: EdgeInsets.all(AppSpacing.md),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                loc.apiConfigurationTitle,
-                                style: AppTypography.titleMedium.copyWith(
-                                  color: WhizzColors.textPrimary,
-                                ),
-                              ),
-                              SizedBox(height: AppSpacing.sm),
-
-                              // API Endpoint
-                              TextFormField(
-                                controller: _apiEndpointController,
-                                decoration: InputDecoration(
-                                  labelText: loc.apiEndpointLabel,
-                                  hintText: loc.apiEndpointHint,
-                                  prefixIcon: Icon(Icons.link,
-                                      color: WhizzColors.secondary),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(
-                                        AppDimensions.borderRadiusMD),
-                                  ),
-                                ),
-                                validator: (value) {
-                                  if (_isEnabled &&
-                                      (value == null || value.isEmpty)) {
-                                    return loc.apiEndpointRequired;
-                                  }
-                                  return null;
-                                },
-                              ),
-                              SizedBox(height: AppSpacing.md),
-
-                              // API Key
-                              TextFormField(
-                                controller: _apiKeyController,
-                                decoration: InputDecoration(
-                                  labelText: loc.apiKeyLabel,
-                                  hintText: loc.apiKeyHint,
-                                  prefixIcon:
-                                      Icon(Icons.key,
-                                      color: WhizzColors.secondary),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(
-                                        AppDimensions.borderRadiusMD),
-                                  ),
-                                ),
-                                obscureText: true,
-                                validator: (value) {
-                                  if (_isEnabled &&
-                                      (value == null || value.isEmpty)) {
-                                    return loc.apiKeyRequired;
-                                  }
-                                  return null;
-                                },
-                              ),
-                              SizedBox(height: AppSpacing.md),
-
-                              // Location ID (if applicable)
-                              TextFormField(
-                                controller: _locationIdController,
-                                decoration: InputDecoration(
-                                  labelText: loc.locationIdLabel,
-                                  hintText: loc.locationIdHint,
-                                  prefixIcon: Icon(Icons.location_on,
-                                      color: WhizzColors.secondary),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(
-                                        AppDimensions.borderRadiusMD),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      SizedBox(height: AppSpacing.lg),
-
-                      // Settings Card
-                      Card(
-                        color: WhizzColors.white,
-                        elevation: 2,
-                        child: Padding(
-                          padding: EdgeInsets.all(AppSpacing.md),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                loc.posConfigurationTitle,
-                                style: AppTypography.titleMedium.copyWith(
-                                  color: WhizzColors.textPrimary,
-                                ),
-                              ),
-                              SizedBox(height: AppSpacing.sm),
-
-                              // Test Mode Switch
-                              SwitchListTile(
-                                title: Text(
-                                  loc.testModeTitle,
-                                  style: AppTypography.bodyLarge,
-                                ),
-                                subtitle: Text(
-                                  loc.testModeSubtitle,
-                                  style: AppTypography.bodyMedium.copyWith(
-                                    color: WhizzColors.textSecondary,
-                                  ),
-                                ),
-                                value: _testMode,
-                                activeColor: WhizzColors.secondary,
-                                onChanged: (value) {
-                                  setState(() {
-                                    _testMode = value;
-                                  });
-                                },
-                              ),
-
-                              // Auto Send Orders
-                              SwitchListTile(
-                                title: Text(
-                                  loc.autoSendOrdersTitle,
-                                  style: AppTypography.bodyLarge,
-                                ),
-                                subtitle: Text(
-                                  loc.autoSendOrdersSubtitle,
-                                  style: AppTypography.bodyMedium.copyWith(
-                                    color: WhizzColors.textSecondary,
-                                  ),
-                                ),
-                                value: _autoSendOrders,
-                                activeColor: WhizzColors.secondary,
-                                onChanged: (value) {
-                                  setState(() {
-                                    _autoSendOrders = value;
-                                  });
-                                },
-                              ),
-
-                              // Auto Accept Orders
-                              SwitchListTile(
-                                title: Text(
-                                  loc.autoAcceptOrdersTitle,
-                                  style: AppTypography.bodyLarge,
-                                ),
-                                subtitle: Text(
-                                  loc.autoAcceptOrdersSubtitle,
-                                  style: AppTypography.bodyMedium.copyWith(
-                                    color: WhizzColors.textSecondary,
-                                  ),
-                                ),
-                                value: _autoAcceptOrders,
-                                activeColor: WhizzColors.secondary,
-                                onChanged: (value) {
-                                  setState(() {
-                                    _autoAcceptOrders = value;
-                                  });
-                                },
-                              ),
-
-                              // Timeout Settings
-                              ListTile(
-                                title: Text(
-                                  loc.connectionTimeoutTitle,
-                                  style: AppTypography.bodyLarge,
-                                ),
-                                subtitle: Text(
-                                  loc.connectionTimeoutSubtitle(
-                                      _timeoutSeconds),
-                                  style: AppTypography.bodyMedium.copyWith(
-                                    color: WhizzColors.textSecondary,
-                                  ),
-                                ),
-                                trailing: SizedBox(
-                                  width: 100,
-                                  child: Slider(
-                                    value: _timeoutSeconds.toDouble(),
-                                    min: 10,
-                                    max: 120,
-                                    divisions: 11,
-                                    label: '$_timeoutSeconds s',
-                                    activeColor: WhizzColors.secondary,
-                                    onChanged: (value) {
-                                      setState(() {
-                                        _timeoutSeconds = value.round();
-                                      });
-                                    },
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      SizedBox(height: AppSpacing.lg),
-
-                      // Action Buttons
-                      Card(
-                        color: WhizzColors.white,
-                        elevation: 2,
-                        child: Padding(
-                          padding: EdgeInsets.all(AppSpacing.md),
-                          child: Column(
-                            children: [
-                              // Test Connection Button
-                              SizedBox(
-                                width: double.infinity,
-                                child: OutlinedButton.icon(
-                                  onPressed:
-                                      _isLoading ? null : _testConnection,
-                                  icon: Icon(Icons.wifi_protected_setup,
-                                      color: WhizzColors.secondary),
-                                  label: Text(
-                                    loc.testConnectionButton,
-                                    style: AppTypography.labelLarge.copyWith(
-                                      color: WhizzColors.secondary,
+                            // API Configuration Card
+                            Card(
+                              color: WhizzColors.white,
+                              elevation: 2,
+                              child: Padding(
+                                padding: EdgeInsets.all(AppSpacing.md),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      loc.apiConfigurationTitle,
+                                      style: AppTypography.titleMedium.copyWith(
+                                        color: WhizzColors.textPrimary,
+                                      ),
                                     ),
-                                  ),
-                                  style: OutlinedButton.styleFrom(
-                                    padding: EdgeInsets.symmetric(
-                                        vertical: AppSpacing.md),
-                                    side: BorderSide(
-                                        color: WhizzColors.secondary),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(
-                                          AppDimensions.borderRadiusMD),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              SizedBox(height: AppSpacing.md),
+                                    SizedBox(height: AppSpacing.sm),
 
-                              // Save Button
-                              SizedBox(
-                                width: double.infinity,
-                                child: ElevatedButton.icon(
-                                  onPressed:
-                                      _isLoading ? null : _savePosSettings,
-                                  icon: Icon(Icons.save,
-                                      color: WhizzColors.white),
-                                  label: Text(
-                                    loc.saveSettingsButton,
-                                    style: AppTypography.labelLarge.copyWith(
-                                      color: WhizzColors.white,
+                                    // API Endpoint
+                                    TextFormField(
+                                      controller: _apiEndpointController,
+                                      decoration: InputDecoration(
+                                        labelText: loc.apiEndpointLabel,
+                                        hintText: loc.apiEndpointHint,
+                                        prefixIcon: Icon(Icons.link,
+                                            color: WhizzColors.secondary),
+                                        border: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(
+                                              AppDimensions.borderRadiusMD),
+                                        ),
+                                      ),
+                                      validator: (value) {
+                                        if (_isEnabled &&
+                                            (value == null || value.isEmpty) &&
+                                            !(_apiKeyConfigured &&
+                                                _apiEndpointController.text
+                                                        .trim() ==
+                                                    _configuredEndpoint)) {
+                                          return loc.apiEndpointRequired;
+                                        }
+                                        return null;
+                                      },
                                     ),
-                                  ),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: WhizzColors.secondary,
-                                    foregroundColor: WhizzColors.white,
-                                    padding: EdgeInsets.symmetric(
-                                        vertical: AppSpacing.md),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(
-                                          AppDimensions.borderRadiusMD),
+                                    SizedBox(height: AppSpacing.md),
+
+                                    // API Key
+                                    if (canConfigure)
+                                      TextFormField(
+                                        controller: _apiKeyController,
+                                        decoration: InputDecoration(
+                                          labelText: loc.apiKeyLabel,
+                                          hintText: loc.apiKeyHint,
+                                          prefixIcon: Icon(Icons.key,
+                                              color: WhizzColors.secondary),
+                                          border: OutlineInputBorder(
+                                            borderRadius: BorderRadius.circular(
+                                                AppDimensions.borderRadiusMD),
+                                          ),
+                                        ),
+                                        obscureText: true,
+                                        validator: (value) {
+                                          if (_isEnabled &&
+                                              (value == null ||
+                                                  value.isEmpty) &&
+                                              !(_apiKeyConfigured &&
+                                                  _apiEndpointController.text
+                                                          .trim() ==
+                                                      _configuredEndpoint)) {
+                                            return loc.apiKeyRequired;
+                                          }
+                                          return null;
+                                        },
+                                      ),
+                                    SizedBox(height: AppSpacing.md),
+
+                                    // Location ID (if applicable)
+                                    TextFormField(
+                                      controller: _locationIdController,
+                                      decoration: InputDecoration(
+                                        labelText: loc.locationIdLabel,
+                                        hintText: loc.locationIdHint,
+                                        prefixIcon: Icon(Icons.location_on,
+                                            color: WhizzColors.secondary),
+                                        border: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(
+                                              AppDimensions.borderRadiusMD),
+                                        ),
+                                      ),
                                     ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            SizedBox(height: AppSpacing.lg),
+
+                            // Settings Card
+                            Card(
+                              color: WhizzColors.white,
+                              elevation: 2,
+                              child: Padding(
+                                padding: EdgeInsets.all(AppSpacing.md),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      loc.posConfigurationTitle,
+                                      style: AppTypography.titleMedium.copyWith(
+                                        color: WhizzColors.textPrimary,
+                                      ),
+                                    ),
+                                    SizedBox(height: AppSpacing.sm),
+
+                                    // Test Mode Switch
+                                    SwitchListTile(
+                                      title: Text(
+                                        loc.testModeTitle,
+                                        style: AppTypography.bodyLarge,
+                                      ),
+                                      subtitle: Text(
+                                        loc.testModeSubtitle,
+                                        style:
+                                            AppTypography.bodyMedium.copyWith(
+                                          color: WhizzColors.textSecondary,
+                                        ),
+                                      ),
+                                      value: _testMode,
+                                      activeColor: WhizzColors.secondary,
+                                      onChanged: (value) {
+                                        setState(() {
+                                          _testMode = value;
+                                        });
+                                      },
+                                    ),
+
+                                    // Auto Send Orders
+                                    SwitchListTile(
+                                      title: Text(
+                                        loc.autoSendOrdersTitle,
+                                        style: AppTypography.bodyLarge,
+                                      ),
+                                      subtitle: Text(
+                                        loc.autoSendOrdersSubtitle,
+                                        style:
+                                            AppTypography.bodyMedium.copyWith(
+                                          color: WhizzColors.textSecondary,
+                                        ),
+                                      ),
+                                      value: _autoSendOrders,
+                                      activeColor: WhizzColors.secondary,
+                                      onChanged: (value) {
+                                        setState(() {
+                                          _autoSendOrders = value;
+                                        });
+                                      },
+                                    ),
+
+                                    // Auto Accept Orders
+                                    SwitchListTile(
+                                      title: Text(
+                                        loc.autoAcceptOrdersTitle,
+                                        style: AppTypography.bodyLarge,
+                                      ),
+                                      subtitle: Text(
+                                        loc.autoAcceptOrdersSubtitle,
+                                        style:
+                                            AppTypography.bodyMedium.copyWith(
+                                          color: WhizzColors.textSecondary,
+                                        ),
+                                      ),
+                                      value: _autoAcceptOrders,
+                                      activeColor: WhizzColors.secondary,
+                                      onChanged: (value) {
+                                        setState(() {
+                                          _autoAcceptOrders = value;
+                                        });
+                                      },
+                                    ),
+
+                                    // Timeout Settings
+                                    ListTile(
+                                      title: Text(
+                                        loc.connectionTimeoutTitle,
+                                        style: AppTypography.bodyLarge,
+                                      ),
+                                      subtitle: Text(
+                                        loc.connectionTimeoutSubtitle(
+                                            _timeoutSeconds),
+                                        style:
+                                            AppTypography.bodyMedium.copyWith(
+                                          color: WhizzColors.textSecondary,
+                                        ),
+                                      ),
+                                      trailing: SizedBox(
+                                        width: 100,
+                                        child: Slider(
+                                          value: _timeoutSeconds.toDouble(),
+                                          min: 10,
+                                          max: 120,
+                                          divisions: 11,
+                                          label: '$_timeoutSeconds s',
+                                          activeColor: WhizzColors.secondary,
+                                          onChanged: (value) {
+                                            setState(() {
+                                              _timeoutSeconds = value.round();
+                                            });
+                                          },
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            SizedBox(height: AppSpacing.lg),
+
+                            // Action Buttons
+                            if (canConfigure)
+                              Card(
+                                color: WhizzColors.white,
+                                elevation: 2,
+                                child: Padding(
+                                  padding: EdgeInsets.all(AppSpacing.md),
+                                  child: Column(
+                                    children: [
+                                      // Test Connection Button
+                                      SizedBox(
+                                        width: double.infinity,
+                                        child: OutlinedButton.icon(
+                                          onPressed: _isLoading
+                                              ? null
+                                              : _testConnection,
+                                          icon: Icon(Icons.wifi_protected_setup,
+                                              color: WhizzColors.secondary),
+                                          label: Text(
+                                            loc.testConnectionButton,
+                                            style: AppTypography.labelLarge
+                                                .copyWith(
+                                              color: WhizzColors.secondary,
+                                            ),
+                                          ),
+                                          style: OutlinedButton.styleFrom(
+                                            padding: EdgeInsets.symmetric(
+                                                vertical: AppSpacing.md),
+                                            side: BorderSide(
+                                                color: WhizzColors.secondary),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(
+                                                      AppDimensions
+                                                          .borderRadiusMD),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      SizedBox(height: AppSpacing.md),
+
+                                      // Save Button
+                                      SizedBox(
+                                        width: double.infinity,
+                                        child: ElevatedButton.icon(
+                                          onPressed: _isLoading
+                                              ? null
+                                              : _savePosSettings,
+                                          icon: Icon(Icons.save,
+                                              color: WhizzColors.white),
+                                          label: Text(
+                                            loc.saveSettingsButton,
+                                            style: AppTypography.labelLarge
+                                                .copyWith(
+                                              color: WhizzColors.white,
+                                            ),
+                                          ),
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor:
+                                                WhizzColors.secondary,
+                                            foregroundColor: WhizzColors.white,
+                                            padding: EdgeInsets.symmetric(
+                                                vertical: AppSpacing.md),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(
+                                                      AppDimensions
+                                                          .borderRadiusMD),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),
-                            ],
-                          ),
-                        ),
+                          ],
+                        ],
                       ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
+                    ),
+                  )),
     );
   }
 }

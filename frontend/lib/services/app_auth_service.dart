@@ -1,4 +1,9 @@
+import 'package:flutter/foundation.dart';
+import 'personal_auth_operations.dart';
+import '../utils/decimal_digits.dart';
+import '../utils/token_validator.dart';
 import 'dart:convert';
+import 'package:http/http.dart' as http;
 
 import 'package:amplify_flutter/amplify_flutter.dart' as amplify;
 import 'package:amplify_auth_cognito/amplify_auth_cognito.dart';
@@ -13,20 +18,84 @@ import '../providers/session_provider.dart';
 import '../config/app_config.dart';
 import './secure_token_storage.dart';
 import './token_refresh_service.dart';
+import 'merchant_session_restore.dart';
 import './session_manager.dart';
+import './push_notifications_service.dart';
+import 'merchant_order_notice_target.dart';
+
+/// SDK boundary used by isolated debug tests. Storage and session logic stay real.
+typedef PersonalAuthTestSdk = ({
+  Future<bool> Function(String phone) send,
+  Future<bool> Function(String code) confirm,
+  Future<Map<String, String?>> Function(bool refresh) tokens,
+  Future<void> Function() signOut,
+});
 
 class AppAuthService {
   static bool _isInitialized = false;
+  static Future<void>? _initializing;
+  static Future<void> _tokenWrites = Future<void>.value();
+  static var _operations = PersonalAuthOperations();
+  static int get _sessionRevision => _operations.revision;
+  static bool _signingOut = false;
+  static int? _phoneChallenge;
+  static int get personalAuthRevision => _sessionRevision;
+
+  static PersonalAuthTestSdk? _testSdk;
+
+  @visibleForTesting
+  static void installPersonalAuthTestSdk(PersonalAuthTestSdk? sdk) {
+    if (!kDebugMode) throw StateError('Test SDK requires a debug build');
+    _testSdk = sdk;
+    _operations = PersonalAuthOperations();
+    _tokenWrites = Future<void>.value();
+    _phoneChallenge = null;
+    _signingOut = false;
+    phoneResendAt = null;
+  }
+
+  static Future<void> _localSdkSignOut() async {
+    final sdk = _testSdk;
+    if (sdk != null) {
+      await sdk.signOut();
+    } else {
+      await amplify.Amplify.Auth.signOut(
+        options: const amplify.SignOutOptions(globalSignOut: false),
+      );
+    }
+  }
+
+  static void cancelPhoneChallenge(int? revision) {
+    if (revision == null || revision != _phoneChallenge) return;
+    _phoneChallenge = null;
+    _operations.invalidate();
+    _operations.run(() async {
+      await _tokenWrites;
+      try {
+        await _localSdkSignOut();
+      } finally {
+        await clearStoredTokens();
+      }
+    }).catchError((Object _) {});
+  }
+
   static ProviderContainer? _container;
   static CognitoAuthService? _cognitoService;
 
   // Cache user data to prevent repeated API calls
-  static Map<String, dynamic>? _cachedUserData;
-  static DateTime? _cacheTimestamp;
-  static const Duration _cacheTimeout = Duration(minutes: 5);
 
   /// Store authentication tokens in SecureStorage for better persistence across app restarts
-  static Future<void> _storeAuthTokens(Map<String, String?> tokens) async {
+  static Future<void> _storeAuthTokens(Map<String, String?> tokens) {
+    final revision = _sessionRevision;
+    final pending = _tokenWrites.then((_) async {
+      if (_signingOut || revision != _sessionRevision) return;
+      await _writeAuthTokens(tokens);
+    });
+    _tokenWrites = pending.catchError((Object _) {});
+    return pending;
+  }
+
+  static Future<void> _writeAuthTokens(Map<String, String?> tokens) async {
     try {
       AppLogger.info('💾 Storing authentication tokens securely...');
 
@@ -38,9 +107,6 @@ class AppAuthService {
         AppLogger.warning('⚠️ No tokens to store');
         return;
       }
-
-      // Persist selected tokens in SharedPreferences for any remaining simple fallback reads
-      final prefs = await SharedPreferences.getInstance();
 
       // Store in secure storage (preferred)
       if (accessToken != null) {
@@ -56,8 +122,6 @@ class AppAuthService {
       if (refreshToken != null) {
         await SecureTokenStorage.setRefreshToken(refreshToken);
         AppLogger.debug('✅ Refresh token stored securely');
-        await prefs.setString('refresh_token', refreshToken);
-        AppLogger.debug('✅ Refresh token persisted to SharedPreferences');
       }
 
       AppLogger.success('✅ All authentication tokens stored successfully');
@@ -84,8 +148,6 @@ class AppAuthService {
       await prefs.remove('business_id');
 
       // Clear cache
-      _cachedUserData = null;
-      _cacheTimestamp = null;
 
       AppLogger.success('✅ All stored tokens cleared successfully');
     } catch (e) {
@@ -97,14 +159,18 @@ class AppAuthService {
     _container = container;
   }
 
-  static Future<void> initialize() async {
-    if (_isInitialized) return;
+  static Future<void> initialize() {
+    if (_isInitialized) return Future.value();
+    return _initializing ??=
+        _initialize().whenComplete(() => _initializing = null);
+  }
 
+  static Future<void> _initialize() async {
     if (AppConfig.isCognitoConfigured) {
-      _cognitoService = CognitoAuthService();
+      _cognitoService ??= CognitoAuthService();
       await _configureAmplify();
+      if (!amplify.Amplify.isConfigured) return;
     }
-
     _isInitialized = true;
   }
 
@@ -115,8 +181,7 @@ class AppAuthService {
     try {
       await amplify.Amplify.addPlugins([AmplifyAuthCognito(), AmplifyAPI()]);
 
-      final amplifyconfig =
-          '''{
+      final amplifyconfig = '''{
         "UserAgent": "aws-amplify-cli/2.0",
         "Version": "1.0",
         "auth": {
@@ -266,18 +331,15 @@ class AppAuthService {
         );
       }
       final authData = apiResponse['data'];
-      final accessToken =
-          authData?['AccessToken'] ??
+      final accessToken = authData?['AccessToken'] ??
           authData?['access_token'] ??
           apiResponse['AccessToken'] ??
           apiResponse['access_token'];
-      final idToken =
-          authData?['IdToken'] ??
+      final idToken = authData?['IdToken'] ??
           authData?['id_token'] ??
           apiResponse['IdToken'] ??
           apiResponse['id_token'];
-      final refreshToken =
-          authData?['RefreshToken'] ??
+      final refreshToken = authData?['RefreshToken'] ??
           authData?['refresh_token'] ??
           apiResponse['RefreshToken'] ??
           apiResponse['refresh_token'];
@@ -325,11 +387,7 @@ class AppAuthService {
   /// Normalizes Iraqi mobile input (07XXXXXXXXX, 7XXXXXXXXX, 9647..., +9647...,
   /// Arabic-Indic digits) to E.164 (+9647XXXXXXXXX). Returns null if invalid.
   static String? normalizeIraqiPhone(String input) {
-    var p = input.replaceAll(RegExp(r'[\s\-\(\)]'), '');
-    const arabic = '٠١٢٣٤٥٦٧٨٩';
-    for (var i = 0; i < arabic.length; i++) {
-      p = p.replaceAll(arabic[i], '$i');
-    }
+    var p = asciiDecimalDigits(input).replaceAll(RegExp(r'[\s\-\(\)]'), '');
     if (p.startsWith('+964')) {
       p = p.substring(4);
     } else if (p.startsWith('00964')) {
@@ -344,12 +402,68 @@ class AppAuthService {
 
   /// Step 1: start sign-in. Cognito's CreateAuthChallenge trigger sends the code via OTPIQ.
   static String? lastSignInStep;
-  static Future<bool> startPhoneSignIn(String phoneE164) async {
+  static DateTime? phoneResendAt;
+
+  /// Exchanges the one-use enrollment proof for a normal persisted session.
+  /// Uses the returned Cognito username, not a new phone challenge.
+  static Future<SignInResult> completeProductionEnrollment({
+    required String username,
+    required String loginProof,
+  }) async {
+    if (!AppConfig.isProduction ||
+        AppConfig.cognitoUserPoolId != 'us-east-1_2sKZ4fGbZ' ||
+        AppConfig.appClientId != '5l8ng11uudg146crop63926svq' ||
+        username.trim().isEmpty ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(loginProof)) {
+      throw StateError('Invalid production enrollment configuration');
+    }
     await initialize();
     try {
+      await amplify.Amplify.Auth
+          .signOut(options: const amplify.SignOutOptions(globalSignOut: false));
+    } catch (_) {}
+    final result = await amplify.Amplify.Auth.signIn(
+      username: username,
+      options: const amplify.SignInOptions(
+        pluginOptions: CognitoSignInPluginOptions(
+          authFlowType: amplify.AuthenticationFlowType.customAuthWithoutSrp,
+        ),
+      ),
+    );
+    if (result.nextStep.signInStep !=
+        amplify.AuthSignInStep.confirmSignInWithCustomChallenge) {
+      return SignInResult(
+          success: false, message: 'ENROLLMENT_LOGIN_FAILED', businesses: []);
+    }
+    return confirmPhoneCode(loginProof);
+  }
+
+  static Future<bool> startPhoneSignIn(String phoneE164) {
+    final revision = _operations.invalidate();
+    _phoneChallenge = revision;
+    phoneResendAt = null;
+    return _operations.whileCurrent(revision, () async {
+      await _tokenWrites;
+      if (revision != _sessionRevision) return false;
+      // A replaced confirmation may already have written tokens before it was
+      // invalidated. Clear that personal state while SDK mutations are serialized.
+      await SessionManager.clearInstance();
+      await clearStoredTokens();
+      if (revision != _sessionRevision) return false;
+      return _startPhoneSignIn(phoneE164, revision);
+    }).then((sent) => sent ?? false);
+  }
+
+  static Future<bool> _startPhoneSignIn(String phoneE164, int revision) async {
+    if (_testSdk == null) await initialize();
+    if (revision != _sessionRevision) return false;
+    try {
       try {
-        await amplify.Amplify.Auth.signOut();
+        await _localSdkSignOut();
       } catch (_) {}
+      if (revision != _sessionRevision) return false;
+      final sdk = _testSdk;
+      if (sdk != null) return sdk.send(phoneE164);
       final result = await amplify.Amplify.Auth.signIn(
         username: phoneE164,
         options: const amplify.SignInOptions(
@@ -358,15 +472,28 @@ class AppAuthService {
           ),
         ),
       );
+      if (revision != _sessionRevision) return false;
+      final resendAt =
+          int.tryParse(result.nextStep.additionalInfo['resendAt'] ?? '');
+      phoneResendAt = resendAt == null || resendAt < 0 || resendAt > 4102444800
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(resendAt * 1000, isUtc: true);
       lastSignInStep = result.nextStep.signInStep.name;
       return result.nextStep.signInStep ==
           amplify.AuthSignInStep.confirmSignInWithCustomChallenge;
     } on amplify.AuthException catch (e) {
-      AppLogger.error('startPhoneSignIn failed: ${e.message}');
+      AppLogger.error('startPhoneSignIn failed: ${e.runtimeType}');
       final msg = e.message.toLowerCase();
       // PreventUserExistenceErrors makes unknown users surface as a generic failure.
+      if (e is amplify.NetworkException) {
+        throw PhoneAuthException(PhoneAuthError.sendFailed, 'NETWORK_ERROR');
+      }
+      if (msg.contains('otp_try_later')) {
+        throw PhoneAuthException(PhoneAuthError.sendFailed, 'TRY_LATER');
+      }
       if (msg.contains('incorrect username') ||
-          msg.contains('user does not exist')) {
+          msg.contains('user does not exist') ||
+          msg.contains('user not found')) {
         throw PhoneAuthException(PhoneAuthError.notRegistered);
       }
       throw PhoneAuthException(PhoneAuthError.sendFailed, e.message);
@@ -374,13 +501,34 @@ class AppAuthService {
   }
 
   /// Step 2: submit the code. On success stores tokens and loads the merchant's business.
-  static Future<SignInResult> confirmPhoneCode(String code) async {
-    await initialize();
+  static void commitPhoneChallenge(int? revision) {
+    if (revision == _phoneChallenge) _phoneChallenge = null;
+  }
+
+  static Future<SignInResult> confirmPhoneCode(String code,
+      {int? expectedRevision, bool deferCommit = false}) {
+    final revision = expectedRevision ?? _sessionRevision;
+    return _operations
+        .run(() => _confirmPhoneCode(code, revision, deferCommit: deferCommit));
+  }
+
+  static Future<SignInResult> _confirmPhoneCode(String code, int revision,
+      {bool deferCommit = false}) async {
+    final cancelled =
+        SignInResult(success: false, message: 'CANCELLED', businesses: []);
+    if (revision != _sessionRevision) return cancelled;
+    if (_testSdk == null) await initialize();
+    if (revision != _sessionRevision) return cancelled;
     try {
-      final result = await amplify.Amplify.Auth.confirmSignIn(
-        confirmationValue: code,
-      );
-      if (!result.isSignedIn) {
+      final answer = asciiDecimalDigits(code).trim();
+      final sdk = _testSdk;
+      final signedIn = sdk == null
+          ? (await amplify.Amplify.Auth
+                  .confirmSignIn(confirmationValue: answer))
+              .isSignedIn
+          : await sdk.confirm(answer);
+      if (revision != _sessionRevision) return cancelled;
+      if (!signedIn) {
         // Wrong code; Cognito re-issues the same challenge (no new SMS).
         return SignInResult(
           success: false,
@@ -388,34 +536,35 @@ class AppAuthService {
           businesses: [],
         );
       }
-      await _syncTokensFromAmplify();
-
-      final businesses = await ApiService().getUserBusinesses();
-      if (businesses.isNotEmpty) {
-        final business = businesses.first;
-        final businessId = business['businessId'];
-        if (businessId != null && _container != null) {
-          _container!
-              .read(sessionProvider.notifier)
-              .setSessionWithBusinessData(businessId, business);
-        }
-        if (business['status']?.toString() == 'pending') {
-          return SignInResult(
-            success: false,
-            message: 'pending',
-            businesses: businesses,
-            accountStatus: 'pending',
-          );
-        }
+      if (!await _syncTokensFromAmplify(revision)) {
+        return SignInResult(
+            success: false, message: 'TOKEN_SYNC_FAILED', businesses: []);
       }
+
+      if (revision != _sessionRevision) return cancelled;
+      final businesses = <Map<String, dynamic>>[];
+      // Authentication belongs to the person; branch selection happens explicitly.
+      await SecureTokenStorage.clearBusinessId();
+      await _container?.read(sessionProvider.notifier).clearBusinessSelection();
+      if (revision != _sessionRevision) return cancelled;
+      if (!deferCommit) commitPhoneChallenge(revision);
       return SignInResult(
         success: true,
         message: 'Sign in successful',
         businesses: businesses,
       );
     } on amplify.AuthException catch (e) {
-      AppLogger.error('confirmPhoneCode failed: ${e.message}');
-      // After 3 wrong attempts or 3 minutes Cognito ends the session.
+      AppLogger.error('confirmPhoneCode failed: ${e.runtimeType}');
+      if (e.message.toLowerCase().contains('otp_try_later')) {
+        return SignInResult(
+            success: false, message: 'TRY_LATER', businesses: []);
+      }
+
+      if (e is amplify.NetworkException) {
+        return SignInResult(
+            success: false, message: 'NETWORK_ERROR', businesses: []);
+      }
+      // Cognito may close the challenge when its policy is exceeded.
       return SignInResult(
         success: false,
         message: 'CODE_EXPIRED_OR_TOO_MANY_ATTEMPTS',
@@ -424,44 +573,106 @@ class AppAuthService {
     }
   }
 
-  /// Copies Amplify (Cognito) tokens into the app's secure storage used by API calls.
-  static Future<bool> _syncTokensFromAmplify({
-    bool forceRefresh = false,
+  static Future<Map<String, String?>?> _loadAmplifyTokens({
+    required bool forceRefresh,
+    required int revision,
   }) async {
+    if (_signingOut || revision != _sessionRevision) return null;
+    if (_testSdk == null) await initialize();
+    if (revision != _sessionRevision) return null;
     try {
-      final session = await amplify.Amplify.Auth.fetchAuthSession(
-        options: amplify.FetchAuthSessionOptions(forceRefresh: forceRefresh),
-      ) as CognitoAuthSession;
-      final tokens = session.userPoolTokensResult.valueOrNull;
-      if (tokens == null) return false;
-      await _storeAuthTokens({
-        'accessToken': tokens.accessToken.raw,
-        'idToken': tokens.idToken.raw,
-        'refreshToken': tokens.refreshToken,
-      });
-      return true;
+      final sdk = _testSdk;
+      final saved = sdk == null
+          ? await _readCognitoTokens(forceRefresh)
+          : await sdk.tokens(forceRefresh);
+      if (saved == null) return null;
+      if (revision != _sessionRevision) return null;
+      await _storeAuthTokens(saved);
+      return revision == _sessionRevision ? saved : null;
+    } on amplify.SignedOutException {
+      return null;
+    } on amplify.SessionExpiredException {
+      return null;
+    }
+  }
+
+  static Future<Map<String, String?>?> _readCognitoTokens(
+      bool forceRefresh) async {
+    if (!amplify.Amplify.isConfigured) {
+      throw StateError('Cognito session storage is unavailable.');
+    }
+    final session = await amplify.Amplify.Auth.fetchAuthSession(
+      options: amplify.FetchAuthSessionOptions(forceRefresh: forceRefresh),
+    ) as CognitoAuthSession;
+    final tokens = session.userPoolTokensResult.value;
+    if (!TokenValidator.matchesProductionIdentity(
+            tokens.accessToken.raw, 'access') ||
+        !TokenValidator.matchesProductionIdentity(tokens.idToken.raw, 'id'))
+      return null;
+    return {
+      'accessToken': tokens.accessToken.raw,
+      'idToken': tokens.idToken.raw,
+      'refreshToken': tokens.refreshToken,
+    };
+  }
+
+  /// Synchronize the Cognito session after login before opening the app.
+  static Future<bool> _syncTokensFromAmplify(int revision) async {
+    try {
+      return await _loadAmplifyTokens(
+              forceRefresh: false, revision: revision) !=
+          null;
     } catch (e) {
-      AppLogger.warning('Token sync from Amplify failed: $e');
+      AppLogger.warning('Token sync from Amplify failed: ${e.runtimeType}');
       return false;
     }
   }
 
-  /// Used by TokenRefreshService: silent refresh with the 365-day refresh token.
-  static Future<Map<String, String?>?> refreshViaAmplify() async {
-    final ok = await _syncTokensFromAmplify(forceRefresh: true);
-    if (!ok) return null;
-    return {
-      'accessToken': await SecureTokenStorage.getAccessToken(),
-      'idToken': await SecureTokenStorage.getIdToken(),
-      'refreshToken': await SecureTokenStorage.getRefreshToken(),
-    };
+  static Future<Map<String, String?>?> refreshViaAmplify() {
+    final revision = _sessionRevision;
+    return _operations.run(() async {
+      if (revision != _sessionRevision || _phoneChallenge != null) return null;
+      return _loadAmplifyTokens(forceRefresh: true, revision: revision);
+    });
   }
 
-  static Future<void> signOut() async {
+  static Future<Map<String, dynamic>?> restoreCurrentUser() async {
+    final revision = _sessionRevision;
+    if (_phoneChallenge != null || _signingOut) return null;
+    await initialize();
+    final user = await restoreMerchantSession(
+      readAccessToken: SecureTokenStorage.getAccessToken,
+      restoreAccessToken: ({required forceRefresh}) =>
+          _operations.run(() async => (await _loadAmplifyTokens(
+                forceRefresh: forceRefresh,
+                revision: revision,
+              ))?['accessToken']),
+      verifyUser: _verifyCurrentUser,
+    );
+    return revision == _sessionRevision && !_signingOut ? user : null;
+  }
+
+  static Future<void> signOut() {
+    _operations.invalidate();
+    _phoneChallenge = null;
+    _signingOut = true;
+    return _operations.run(_signOutLocally);
+  }
+
+  static Future<void> _signOutLocally() async {
+    MerchantOrderNoticeTarget.clearPersonalTaps();
+    _signingOut = true;
     try {
+      await _tokenWrites;
+      final paired = await SecureTokenStorage.branchDeviceStorage
+          .read(key: SecureTokenStorage.pairedBranchDeviceKey);
+      if (_testSdk == null) {
+        await PushNotificationsService.instance
+            .unregisterSignedOutDevice(keepFirebaseToken: paired != null);
+      }
       // Revoke the Cognito refresh token (EnableTokenRevocation) and clear Amplify's store.
       try {
-        await amplify.Amplify.Auth.signOut();
+        await _localSdkSignOut();
       } catch (_) {}
 
       // Step 1: Clear the singleton SessionManager instance.
@@ -483,8 +694,7 @@ class AppAuthService {
       // Step 4: Clear SharedPreferences.
       // This removes any other session-related flags or data that might be stored,
       // such as the 'isLoggedIn' flag.
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.clear();
+      await clearPersonalPreferences(paired);
 
       AppLogger.success(
         '✅ Sign out complete - all tokens and session data cleared',
@@ -501,139 +711,93 @@ class AppAuthService {
       } catch (fallbackError) {
         AppLogger.error('❌ Fallback cleanup also failed: $fallbackError');
       }
+    } finally {
+      if (_testSdk == null) {
+        PushNotificationsService.instance.resumeRegistrationAfterSignOut();
+      }
+      _signingOut = false;
+    }
+  }
+
+  static Future<void> clearPersonalPreferences(String? pairedDevice) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (pairedDevice == null) {
+      await prefs.clear();
+      return;
+    }
+    String? branchId;
+    try {
+      final device = jsonDecode(pairedDevice);
+      if (device is Map && device['businessId'] is String) {
+        branchId = device['businessId'] as String;
+      }
+    } on FormatException {
+      // Keep device-wide settings when a binding cannot be decoded.
+    }
+    final settings = {
+      'selected_language',
+      'notification_sound_policy_v1',
+      'merchant_order_sound_history_v1',
+      'sound_notifications_enabled',
+      'new_order_sound_enabled',
+      'order_update_sound_enabled',
+      'urgent_order_sound_enabled',
+      'popup_sound_enabled',
+      'notification_volume',
+      'sound_theme',
+      if (branchId != null) 'kitchen_settings_v1_$branchId',
+      if (branchId != null) 'order_print_jobs_v1_$branchId',
+    };
+    for (final key in prefs.getKeys().where((key) => !settings.contains(key))) {
+      await prefs.remove(key);
     }
   }
 
   static Future<Map<String, dynamic>?> getCurrentUser() async {
-    await initialize();
-
-    // Check cache first to avoid repeated API calls
-    final now = DateTime.now();
-    if (_cachedUserData != null &&
-        _cacheTimestamp != null &&
-        now.difference(_cacheTimestamp!).compareTo(_cacheTimeout) < 0) {
-      AppLogger.info('Using cached user data');
-
-      return _cachedUserData;
-    }
-
-    // Check stored tokens first - avoid API calls if possible
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final accessToken = prefs.getString('access_token');
-      final userString = prefs.getString('user');
-
-      if (accessToken != null && accessToken.isNotEmpty) {
-        // If we have user data stored, use it to avoid API calls
-        if (userString != null && userString.isNotEmpty) {
-          try {
-            final userData = jsonDecode(userString);
-
-            // Validate stored user data has essential fields
-            if (userData['email'] != null && userData['userId'] != null) {
-              final result = {
-                'success': true,
-                'email': userData['email'],
-                'userId': userData['userId'] ?? userData['sub'],
-                'sub': userData['sub'] ?? userData['userId'],
-                'email_verified': true,
-              };
-
-              // Cache the result
-              _cachedUserData = result;
-              _cacheTimestamp = now;
-
-              return result;
-            }
-          } catch (e) {
-            AppLogger.warning('Error parsing stored user data: $e');
-          }
-        }
-
-        // Only make API call as last resort - with caching to prevent repeated calls
-        final apiService = ApiService();
-
-        try {
-          AppLogger.info('Making API call to getUserBusinesses (cached)');
-
-          final businessList = await apiService.getUserBusinesses();
-
-          if (businessList.isNotEmpty) {
-            final business = businessList.first;
-
-            // Update session provider
-            final businessId = business['businessId'];
-            if (businessId != null) {
-              _container?.read(sessionProvider.notifier).setSession(businessId);
-            }
-
-            // Cache the result to avoid repeated API calls
-            final userDataToCache = {
-              'email': business['email'],
-              'userId': business['ownerId'] ?? business['cognitoUserId'],
-              'sub': business['cognitoUserId'],
-            };
-
-            await prefs.setString('user', jsonEncode(userDataToCache));
-
-            final result = {
-              'success': true,
-              'email': business['email'],
-              'userId': business['ownerId'] ?? business['cognitoUserId'],
-              'sub': business['cognitoUserId'],
-              'email_verified': true,
-            };
-
-            // Cache the result
-            _cachedUserData = result;
-            _cacheTimestamp = now;
-
-            return result;
-          }
-        } catch (apiError) {
-          AppLogger.warning('API error in getCurrentUser: $apiError');
-
-          if (apiError.toString().contains('401') ||
-              apiError.toString().contains('Invalid or expired access token')) {
-            AppLogger.info('🧹 Clearing expired tokens');
-
-            await clearStoredTokens();
-            _container?.read(sessionProvider.notifier).clearSession();
-            // Clear cache on token expiration
-            _cachedUserData = null;
-            _cacheTimestamp = null;
-          }
-          // Don't throw - continue to fallback options
-        }
-      }
-    } catch (e) {
-      AppLogger.warning('Error getting user from backend: $e');
+      return await restoreCurrentUser();
+    } catch (error) {
+      AppLogger.warning(
+          'Cognito user lookup unavailable: ${error.runtimeType}');
+      return null;
     }
+  }
 
-    // Fallback to Cognito
-    if (_cognitoService != null) {
-      try {
-        final result = await _cognitoService!.getCurrentUser();
-        if (result != null) {
-          final userData = {
-            'email': result.username,
-            'userId': result.userId,
-            'sub': result.userId,
-            'email_verified': true,
-          };
-
-          // Cache the result
-          _cachedUserData = userData;
-          _cacheTimestamp = now;
-
-          return userData;
-        }
-      } catch (e) {
-        AppLogger.warning('Cognito getCurrentUser error: $e');
+  static Future<Map<String, dynamic>?> _verifyCurrentUser(String token) async {
+    if (!TokenValidator.matchesProductionIdentity(token, 'access')) return null;
+    final response = await http
+        .post(
+          Uri.https(
+              'cognito-idp.${AppConfig.cognitoRegion}.amazonaws.com', '/'),
+          headers: {
+            'Content-Type': 'application/x-amz-json-1.1',
+            'X-Amz-Target': 'AWSCognitoIdentityProviderService.GetUser'
+          },
+          body: jsonEncode({'AccessToken': token}),
+        )
+        .timeout(const Duration(seconds: 15));
+    final data = jsonDecode(response.body) as Map;
+    if (response.statusCode != 200) {
+      final code = '${data['__type']}'.split('#').last;
+      if (code == 'NotAuthorizedException' || code == 'UserNotFoundException') {
+        return null;
       }
+      throw StateError('Cognito user lookup unavailable.');
     }
-
-    return null;
+    final attributes = <String, dynamic>{
+      for (final a in data['UserAttributes'] as List)
+        a['Name'] as String: a['Value']
+    };
+    final sub = attributes['sub'];
+    if (sub is! String || sub.isEmpty) {
+      throw StateError('Cognito user identity unavailable.');
+    }
+    return {
+      ...attributes,
+      'userId': sub,
+      'sub': sub,
+      'email': attributes['email'] ?? ''
+    };
   }
 
   static Future<RegisterResult> registerWithBusiness({
@@ -736,65 +900,11 @@ class AppAuthService {
 
   static Future<bool> isSignedIn() async {
     await initialize();
-
-    AppLogger.info('🔍 Checking if user is signed in...');
-
+    // Account existence is checked separately by getCurrentUser against Cognito.
     try {
-      // STEP 1: Check if we have a valid access token (or ID token)
-      // Use TokenRefreshService which will auto-refresh if needed
-      final validToken = await TokenRefreshService.getValidAccessToken();
-
-      AppLogger.debug(
-        '🔍 Step 1: Valid token check - ${validToken != null && validToken.isNotEmpty ? "FOUND" : "NOT FOUND"}',
-      );
-
-      if (validToken == null || validToken.isEmpty) {
-        AppLogger.info('❌ No valid token found, user is not signed in');
-        return false;
-      }
-
-      // STEP 2: Check if session has businessId persisted
-      // This avoids unnecessary API calls on cold start
-      if (_container != null) {
-        final session = _container!.read(sessionProvider);
-        AppLogger.debug(
-          '🔍 Step 2: Session check - isAuthenticated: ${session.isAuthenticated}, businessId: ${session.businessId}',
-        );
-
-        if (session.isAuthenticated &&
-            session.businessId != null &&
-            session.businessId!.isNotEmpty) {
-          AppLogger.info('✅ Valid token + session found, user is signed in');
-          return true;
-        }
-      }
-
-      // STEP 3: Fallback - Try to restore session from storage
-      // SessionProvider should have already done this, but double-check
-      final prefs = await SharedPreferences.getInstance();
-      final storedBusinessId = prefs.getString('business_id');
-
-      AppLogger.debug(
-        '🔍 Step 3: Storage check - storedBusinessId: $storedBusinessId',
-      );
-
-      if (storedBusinessId != null && storedBusinessId.isNotEmpty) {
-        AppLogger.info(
-          '✅ Valid token + stored businessId found, user is signed in',
-        );
-        return true;
-      }
-
-      // STEP 4: ⚠️ DISABLED - Following wizzuser approach
-      // wizzuser DOES NOT call API to validate session - only local JWT check
-      // This was causing unwanted logout on tab switches when API returns 401
-      AppLogger.debug('🔍 Step 4: API validation SKIPPED (wizzuser pattern)');
-      AppLogger.info(
-        '✅ Token found - treating as signed in (wizzuser approach)',
-      );
-      return true;
-    } catch (outer) {
-      AppLogger.warning('❌ Unexpected error in isSignedIn: $outer');
+      final token = await TokenRefreshService.getValidAccessToken();
+      return token != null && token.isNotEmpty;
+    } catch (_) {
       return false;
     }
   }
@@ -913,7 +1023,8 @@ class AppAuthService {
             exists: true,
             isConfirmed: false,
             status: 'unconfirmed',
-            message: 'Your account exists but is not confirmed. Please verify your email first.',
+            message:
+                'Your account exists but is not confirmed. Please verify your email first.',
           );
         } else if (userStatus == 'confirmed' || userStatus == 'active') {
           return UserStatusResult(

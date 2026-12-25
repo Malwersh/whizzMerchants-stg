@@ -268,12 +268,6 @@ class _ModernNavigationRailState extends State<ModernNavigationRail>
         description: localizations.menuItemsAndCategories,
       ),
       NavigationItem(
-        icon: Icons.analytics_outlined,
-        selectedIcon: Icons.analytics_rounded,
-        label: localizations.analytics,
-        description: localizations.businessInsights,
-      ),
-      NavigationItem(
         icon: Icons.local_offer_outlined,
         selectedIcon: Icons.local_offer_rounded,
         label: localizations.discounts,

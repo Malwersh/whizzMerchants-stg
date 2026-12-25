@@ -1,19 +1,89 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/utils/app_logger.dart';
 import '../models/user.dart';
 import 'package:whizz_merchants/config/app_config.dart';
 import 'app_auth_service.dart';
+import '../config/merchant_auth_routes.dart';
 import 'auth_header_builder.dart';
+import 'order_reception_service.dart';
+import 'person_onboarding_service.dart' show BranchReceptionUnavailable;
 import 'secure_token_storage.dart';
 import 'token_refresh_service.dart';
 import '../utils/token_validator.dart';
 
 class ApiService {
   final String baseUrl = AppConfig.baseUrl;
+  String get _discountsBaseUrl =>
+      AppConfig.isProduction ? MerchantAuthRoutes.productCatalogBase : baseUrl;
+
+  static const _calendarDays = [
+    'sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday',
+  ];
+
+  Future<Map<String, dynamic>> _productionBranchSetup(
+      String businessId, {Map<String, dynamic>? mutation}) async {
+    final headers = await AuthHeaderBuilder.build();
+    final uri = MerchantAuthRoutes.resolve(
+      environment: AppConfig.environment, baseUrl: baseUrl, path: 'branch-setup',
+    ).replace(queryParameters: {
+      'businessId': businessId,
+      if (mutation == null) 'view': 'readiness',
+    });
+    final response = await (mutation == null
+            ? http.get(uri, headers: headers)
+            : http.post(uri, headers: headers, body: jsonEncode({
+                ...mutation, 'businessId': businessId, 'requestId': const Uuid().v4(),
+              })))
+        .timeout(const Duration(seconds: 25));
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    if (response.statusCode != 200) {
+      throw Exception(switch (data['code']) {
+        'MENU_CHANGED' || 'VERSION_OR_STATE_CONFLICT' =>
+          'تغيّرت بيانات الفرع. حدّث الصفحة وأعد المحاولة.',
+        'INVALID_BRANCH_WEBSITE' => 'أدخل رابط موقع يبدأ بـ https:// أو http://.',
+        'WORKING_HOURS_REQUIRED' => 'حدّد ساعات صالحة ليوم عمل واحد على الأقل.',
+        'INVALID_BRANCH_PHOTO' => 'تعذر اعتماد صورة الفرع. أعد رفعها.',
+        'INVALID_BRANCH_PROFILE' => 'تحقق من طول الوصف ورابط الموقع.',
+        _ => 'تعذر حفظ أو تحميل تجهيز الفرع. أعد المحاولة.',
+      });
+    }
+    return data;
+  }
+
+  Future<Map<String, dynamic>> branchReadiness(String businessId,
+      {bool activate = false}) async {
+    if (AppConfig.isProduction) {
+      final current = await _productionBranchSetup(businessId);
+      final status = current['status'] as Map<String, dynamic>;
+      if (!activate) {
+        return {
+          'alreadyActivated': status['active'] == true,
+          'missing': status['missing'],
+        };
+      }
+      return _productionBranchSetup(businessId, mutation: {
+        'action': 'activate',
+        'version': current['branchVersion'],
+      });
+    }
+    final headers = await AuthHeaderBuilder.build();
+    final url = Uri.parse(
+        '$baseUrl/businesses/$businessId/status${activate ? '' : '?includeReadiness=true'}');
+    final response = await (activate
+            ? http.put(url,
+                headers: headers, body: jsonEncode({'action': 'complete_setup'}))
+            : http.get(url, headers: headers))
+        .timeout(const Duration(seconds: 20));
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    if (response.statusCode == 200 ||
+        (response.statusCode == 409 && data['missing'] is List)) return data;
+    throw Exception('تعذر التحقق من تجهيز الفرع. أعد المحاولة.');
+  }
 
   /// Helper method to get valid authentication token
   /// NOTE: This is the LOGIN TOKEN (access token from Cognito), NOT the FCM device token
@@ -40,9 +110,10 @@ class ApiService {
       final data = jsonDecode(response.body);
       // Store tokens and user data in shared preferences using SecureTokenStorage
       final prefs = await SharedPreferences.getInstance();
-      
+
       // Store tokens directly in SecureTokenStorage
-      if (data['access_token'] != null && data['access_token'].toString().isNotEmpty) {
+      if (data['access_token'] != null &&
+          data['access_token'].toString().isNotEmpty) {
         await SecureTokenStorage.setAccessToken(
           data['access_token'].toString(),
         );
@@ -52,10 +123,10 @@ class ApiService {
       }
 
       // Store refresh token (also sanitize it)
-      if (data['refresh_token'] != null && data['refresh_token'].toString().isNotEmpty) {
+      if (data['refresh_token'] != null &&
+          data['refresh_token'].toString().isNotEmpty) {
         final refreshToken = data['refresh_token'].toString().trim();
         await SecureTokenStorage.setRefreshToken(refreshToken);
-        await prefs.setString('refresh_token', refreshToken);
       }
 
       // Persist expiry if available
@@ -65,7 +136,7 @@ class ApiService {
       if (expiry != null) {
         await SecureTokenStorage.setTokenExpiry(expiry);
       }
-      
+
       await prefs.setString('user', jsonEncode(data['user']));
       return data;
     } else {
@@ -142,16 +213,21 @@ class ApiService {
   }
 
   Future<List<Map<String, dynamic>>> getUserBusinesses() async {
-    // Use refreshed token if needed
-    final token = await _getValidToken();
+    final headers = AppConfig.isProduction
+        ? await AuthHeaderBuilder.build()
+        : {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ${await _getValidToken()}',
+          };
 
     AppLogger.debug('📡 getUserBusinesses: calling /auth/user-businesses...');
     final response = await http.get(
-      Uri.parse('$baseUrl/auth/user-businesses'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token', // ← LOGIN TOKEN for API auth
-      },
+      MerchantAuthRoutes.resolve(
+        environment: AppConfig.environment,
+        baseUrl: baseUrl,
+        path: 'user-businesses',
+      ),
+      headers: headers,
     );
 
     AppLogger.debug('📡 getUserBusinesses: status=${response.statusCode}');
@@ -166,22 +242,219 @@ class ApiService {
         throw Exception('Failed to get user businesses: ${data['message']}');
       }
     } else {
-      AppLogger.error('❌ getUserBusinesses: HTTP ${response.statusCode}: ${response.body}');
+      AppLogger.error(
+          '❌ getUserBusinesses: HTTP ${response.statusCode}: ${response.body}');
       throw Exception('Failed to get user businesses: ${response.body}');
     }
   }
 
-  Future<List<Map<String, dynamic>>> getDiscounts() async {
+  Future<void> _checkDiscountSession(String token) async {
+    if (await SecureTokenStorage.getIdToken() != token &&
+        await SecureTokenStorage.getAccessToken() != token) {
+      throw Exception('تغيرت جلسة الدخول. أعد تحميل الخصومات.');
+    }
+  }
+
+  Future<Map<String, dynamic>> previewOwnerOffer({
+    required String businessId,
+    required Map<String, dynamic> terms,
+    required List<Map<String, dynamic>> items,
+  }) async {
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
+    final response = await http.post(
+      Uri.parse('$_discountsBaseUrl/discounts/validate-discount')
+          .replace(queryParameters: {'businessId': businessId}),
+      headers: {...headers, 'Content-Type': 'application/json'},
+      body: jsonEncode({'previewTerms': terms, 'items': items}),
+    ).timeout(const Duration(seconds: 15));
+    await _checkDiscountSession(token);
+    final result = jsonDecode(response.body) as Map<String, dynamic>;
+    if (response.statusCode == 200 && result['previewOnly'] == true) {
+      return result;
+    }
+    throw StateError(switch (result['message']) {
+      'INVALID_GOODS_SELECTION' => 'راجع خيارات الأصناف والكميات.',
+      'GOODS_UNAVAILABLE' => 'بعض الأصناف أو الخيارات غير متاحة في كتالوج الفرع.',
+      'GOODS_PRICING_UNSUPPORTED' => 'تسعير هذه التشكيلة غير مدعوم للمعاينة.',
+      'OFFER_NOT_STARTED' => 'لم تبدأ فترة العرض بعد.',
+      'OFFER_EXPIRED' => 'انتهت فترة العرض.',
+      'OFFER_OUTSIDE_WEEKLY_SCHEDULE' => 'الوقت الحالي خارج نافذة العرض الأسبوعية.',
+      'OFFER_NO_SAVINGS' => 'السلة لا تحتوي على كمية مؤهلة للعرض.',
+      'OFFER_MEAL_BUNDLE_UNAVAILABLE' => 'راجع مكونات الوجبة في المنيو المنشور وسعرها وفق مضاعفات الخصم المعتمدة.',
+      'INVALID_MEAL_BUNDLE_TERMS' => 'راجع مكونات الوجبة وسعرها.',
+      'INVALID_GIFT_TERMS' => 'راجع صنف الهدية والحد الأدنى.',
+      'GIFT_PUBLISHED_MENU_REQUIRED' => 'أعد المعاينة بعد نشر منيو الفرع أو تحديثه.',
+      'GIFT_PRODUCT_UNAVAILABLE' => 'صنف الهدية غير متاح بهذه التشكيلة في المنيو المنشور.',
+      'GIFT_STOCK_UNAVAILABLE' => 'يتطلب صنف الهدية مخزونًا متاحًا بعد احتساب الكمية المدفوعة.',
+
+      'OFFER_PREVIEW_TERMS_NOT_MET' => 'السلة لا تستوفي شروط الخصم المدخلة.',
+      _ => 'تعذرت معاينة الخصم. أعد المحاولة.',
+    });
+  }
+
+  Future<Map<String, dynamic>?> ownerOfferDrafts(
+    String businessId, {
+    Map<String, dynamic>? change,
+  }) async {
+    if (AppConfig.isProduction) return null;
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
+    final uri = Uri.parse('$_discountsBaseUrl/discounts').replace(
+      queryParameters: {'businessId': businessId, 'view': 'drafts'},
+    );
+    final response = await (change == null
+        ? http.get(uri, headers: headers)
+        : http.post(uri,
+            headers: {...headers, 'Content-Type': 'application/json'},
+            body: jsonEncode(change))).timeout(const Duration(seconds: 8));
+    await _checkDiscountSession(token);
+    if (response.statusCode == 404 && change == null) return null;
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    if (response.statusCode == 200 && data['success'] == true) {
+      return change == null && data['drafts'] is! List ? null : data;
+    }
+    if (response.statusCode == 409 && data['conflict'] == true) return data;
+    throw StateError('تعذر الاتصال بخدمة مسودات العروض.');
+  }
+
+  Future<Map<String, dynamic>> _multiBranchCampaignRequest(
+    String businessId, [
+    Map<String, dynamic>? request,
+    String? menuBranchId,
+  ]) async {
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
+    final url = Uri.parse('$_discountsBaseUrl/discounts').replace(
+      queryParameters: {
+        'businessId': businessId,
+        'view': 'campaigns',
+        if (menuBranchId != null) 'menuBranchId': menuBranchId,
+      },
+    );
+    final response = await (request == null
+        ? http.get(url, headers: headers)
+        : http.post(url,
+            headers: {...headers, 'Content-Type': 'application/json'},
+            body: jsonEncode(request)))
+        .timeout(const Duration(seconds: 15));
+    await _checkDiscountSession(token);
+    if (response.statusCode >= 500) {
+      throw Exception('تعذّر الاتصال بخدمة الحملات.');
+    }
+    final result = jsonDecode(response.body) as Map<String, dynamic>;
+    if (response.statusCode < 300 && result['success'] == true) return result;
+    throw StateError((result['code'] ?? result['message'] ?? 'CAMPAIGN_UNAVAILABLE').toString());
+  }
+
+  Future<List<Map<String, dynamic>>> listMultiBranchCampaigns(
+    String businessId,
+  ) async {
+    final result = await _multiBranchCampaignRequest(businessId);
+    return List<Map<String, dynamic>>.from(result['campaigns'] as List);
+  }
+
+  Future<List<Map<String, dynamic>>> listCampaignPublishedItems(
+    String businessId,
+    String menuBranchId,
+  ) async {
+    final result = await _multiBranchCampaignRequest(businessId, null, menuBranchId);
+    return List<Map<String, dynamic>>.from(result['items'] as List);
+  }
+
+  Future<Map<String, dynamic>> previewFundedCampaignBranch({
+    required String businessId,
+    required String campaignId,
+    required String branchId,
+    required List<Map<String, dynamic>> items,
+  }) async {
+    try {
+      return await _multiBranchCampaignRequest(businessId, {
+        'action': 'PREVIEW_FUNDED_BRANCH',
+        'id': campaignId,
+        'branchId': branchId,
+        'items': items,
+      });
+    } on StateError catch (error) {
+      throw StateError(switch (error.message) {
+        'FUNDING_APPROVAL_REQUIRED' || 'FUNDING_NOT_EFFECTIVE' ||
+        'FUNDING_EXPIRED' => 'لا توجد اتفاقية تمويل سارية لهذه المعاينة.',
+        'OFFER_OUTSIDE_WEEKLY_SCHEDULE' =>
+          'الوقت الحالي خارج نافذة العرض الأسبوعية.',
+        _ => 'تعذّرت معاينة الحصص. تحقق من شروط العرض والمنيو المنشور.',
+      });
+    }
+  }
+
+  Future<Map<String, dynamic>> readCampaignBudgetMovements({
+    required String businessId,
+    required String campaignId,
+    required String branchId,
+    required String from,
+    required String to,
+    String? cursor,
+  }) =>
+      _multiBranchCampaignRequest(businessId, {
+        'action': 'READ_BUDGET_MOVEMENTS',
+        'id': campaignId,
+        'branchId': branchId,
+        'from': from,
+        'to': to,
+        if (cursor != null) 'cursor': cursor,
+      });
+
+  Future<void> writeMultiBranchCampaign(
+    String businessId,
+    Map<String, dynamic> request,
+  ) async {
+    await _multiBranchCampaignRequest(businessId, request);
+  }
+
+  Future<Map<String, dynamic>> readSingleOfferBudgetMovements({
+    required String businessId,
+    required String offerId,
+    required String source,
+    required String from,
+    required String to,
+    String? cursor,
+  }) async {
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
+    final url = Uri.parse('$_discountsBaseUrl/discounts').replace(
+      queryParameters: {
+        'businessId': businessId,
+        'view': 'budget-movements',
+        'id': offerId,
+        'source': source,
+        'from': from,
+        'to': to,
+        if (cursor != null) 'cursor': cursor,
+      },
+    );
+    final response =
+        await http.get(url, headers: headers).timeout(const Duration(seconds: 15));
+    await _checkDiscountSession(token);
+    final result = jsonDecode(response.body) as Map<String, dynamic>;
+    if (response.statusCode == 200 && result['success'] == true) return result;
+    throw StateError((result['code'] ?? 'CAMPAIGN_UNAVAILABLE').toString());
+  }
+
+  Future<List<Map<String, dynamic>>> getDiscounts(
+      {required String businessId}) async {
     // ✅ Use automatic token retrieval
-    final token = await _getValidToken();
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
 
     final response = await http.get(
-      Uri.parse('$baseUrl/discounts'),
+      Uri.parse('$_discountsBaseUrl/discounts')
+          .replace(queryParameters: {'businessId': businessId}),
       headers: {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $token',
       },
     );
+
+    await _checkDiscountSession(token);
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
@@ -280,7 +553,14 @@ class ApiService {
       final data = jsonDecode(response.body);
       return data;
     } else {
-      throw Exception('Failed to register with business: ${response.body}');
+      String errorMessage;
+      try {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        errorMessage = data['message'] as String? ?? response.body;
+      } catch (_) {
+        errorMessage = response.body;
+      }
+      throw Exception(errorMessage);
     }
   }
 
@@ -362,17 +642,21 @@ class ApiService {
     }
   }
 
-  Future<Map<String, dynamic>> createDiscount(
-      Map<String, dynamic> discountData) async {
-    final token = await _getValidToken();
+  Future<Map<String, dynamic>> createDiscount(Map<String, dynamic> discountData,
+      {required String businessId}) async {
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
     final response = await http.post(
-      Uri.parse('$baseUrl/discounts'),
+      Uri.parse('$_discountsBaseUrl/discounts')
+          .replace(queryParameters: {'businessId': businessId}),
       headers: {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $token',
       },
       body: jsonEncode(discountData),
     );
+
+    await _checkDiscountSession(token);
 
     if (response.statusCode == 201) {
       final data = jsonDecode(response.body);
@@ -387,16 +671,23 @@ class ApiService {
   }
 
   Future<Map<String, dynamic>> updateDiscount(
-      String discountId, Map<String, dynamic> discountData) async {
-    final token = await _getValidToken();
+      String discountId, Map<String, dynamic> discountData,
+      {required String businessId, String? baseRevision}) async {
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
     final response = await http.put(
-      Uri.parse('$baseUrl/discounts/$discountId'),
+      Uri.parse('$_discountsBaseUrl/discounts/$discountId').replace(queryParameters: {
+        'businessId': businessId,
+        if (baseRevision != null) 'baseRevision': baseRevision
+      }),
       headers: {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $token',
       },
       body: jsonEncode(discountData),
     );
+
+    await _checkDiscountSession(token);
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
@@ -410,15 +701,22 @@ class ApiService {
     }
   }
 
-  Future<void> deleteDiscount(String discountId) async {
-    final token = await _getValidToken();
+  Future<void> deleteDiscount(String discountId,
+      {required String businessId, String? baseRevision}) async {
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
     final response = await http.delete(
-      Uri.parse('$baseUrl/discounts/$discountId'),
+      Uri.parse('$_discountsBaseUrl/discounts/$discountId').replace(queryParameters: {
+        'businessId': businessId,
+        if (baseRevision != null) 'baseRevision': baseRevision
+      }),
       headers: {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $token',
       },
     );
+
+    await _checkDiscountSession(token);
 
     if (response.statusCode != 200) {
       final data = jsonDecode(response.body);
@@ -427,95 +725,92 @@ class ApiService {
     }
   }
 
+  /// Toggle a discount between active and paused.
+  Future<Map<String, dynamic>> toggleDiscountStatus(String discountId,
+      {required String businessId, String? baseRevision}) async {
+    final headers = await AuthHeaderBuilder.build();
+    final token = headers['Authorization']!.substring(7);
+    final response = await http.patch(
+      Uri.parse('$_discountsBaseUrl/discounts/$discountId/toggle-status').replace(
+          queryParameters: {
+            'businessId': businessId,
+            if (baseRevision != null) 'baseRevision': baseRevision
+          }),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+    );
+
+    await _checkDiscountSession(token);
+
+    final data = jsonDecode(response.body);
+    if (response.statusCode != 200 || data['success'] != true) {
+      throw Exception(
+          'Failed to toggle discount: ${data['message'] ?? response.body}');
+    }
+    return data;
+  }
+
   // POS Settings API Methods
 
-  /// Update POS settings for a business
+  Uri _posUri(String businessId, [String suffix = '']) {
+    if (!RegExp(r'^[\w-]{1,150}$').hasMatch(businessId)) {
+      throw ArgumentError('Invalid branch identifier');
+    }
+    const production = String.fromEnvironment('MERCHANT_POS_PRODUCTION_URL');
+    final endpoint = AppConfig.isProduction ? production : baseUrl;
+    if (AppConfig.isProduction) {
+      MerchantAuthRoutes.validateProductionEndpoint(endpoint);
+    }
+    return Uri.parse('$endpoint/businesses/$businessId/pos-settings$suffix');
+  }
+
+  Future<Map<String, String>> _posHeaders() async {
+    if (AppConfig.isProduction) return AuthHeaderBuilder.build();
+    return {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ${await _getValidToken()}',
+    };
+  }
+
   Future<Map<String, dynamic>> updatePosSettings(
       String businessId, Map<String, dynamic> settings) async {
-    // Unified token retrieval
-    final token = await _getValidToken();
-    final response = await http.put(
-      Uri.parse('$baseUrl/businesses/$businessId/pos-settings'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
-      body: jsonEncode(settings),
-    );
-
-    if (response.statusCode == 200) {
-      final data = jsonDecode(response.body);
-      return data;
-    } else {
-      final data = jsonDecode(response.body);
-      throw Exception(
-          'Failed to update POS settings: ${data['message'] ?? response.body}');
-    }
+    final uri = _posUri(businessId);
+    final response = await http.put(uri,
+        headers: await _posHeaders(), body: jsonEncode(settings));
+    return _posResponse(response);
   }
 
-  /// Test POS connection with the provided configuration
   Future<Map<String, dynamic>> testPosConnection(
       String businessId, Map<String, dynamic> testConfig) async {
-    final token = await _getValidToken();
-    final response = await http.post(
-      Uri.parse('$baseUrl/businesses/$businessId/pos-settings/test-connection'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
-      body: jsonEncode(testConfig),
-    );
-
-    if (response.statusCode == 200) {
-      final data = jsonDecode(response.body);
-      return data;
-    } else {
-      final data = jsonDecode(response.body);
-      throw Exception(
-          'Failed to test POS connection: ${data['message'] ?? response.body}');
-    }
+    final uri = _posUri(businessId, '/test-connection');
+    final response = await http.post(uri,
+        headers: await _posHeaders(), body: jsonEncode(testConfig));
+    return _posResponse(response);
   }
 
-  /// Get POS sync logs for a business
   Future<List<dynamic>> getPosSyncLogs(String businessId) async {
-    final token = await _getValidToken();
-    final response = await http.get(
-      Uri.parse('$baseUrl/businesses/$businessId/pos-settings/sync-logs'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
-    );
-
-    if (response.statusCode == 200) {
-      final data = jsonDecode(response.body);
-      return data['logs'] ?? [];
-    } else {
-      final data = jsonDecode(response.body);
-      throw Exception(
-          'Failed to get POS sync logs: ${data['message'] ?? response.body}');
+    if (AppConfig.isProduction) {
+      throw StateError('سجل إرسال الطلبات إلى نقطة البيع غير متاح حاليًا.');
     }
+    final uri = _posUri(businessId, '/sync-logs');
+    final response = await http.get(uri, headers: await _posHeaders());
+    return _posResponse(response)['logs'] ?? [];
   }
 
-  /// Get POS settings for a business
   Future<Map<String, dynamic>> getPosSettings(String businessId) async {
-    final token = await _getValidToken();
-    final response = await http.get(
-      Uri.parse('$baseUrl/businesses/$businessId/pos-settings'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
-    );
+    final uri = _posUri(businessId);
+    final response = await http.get(uri, headers: await _posHeaders());
+    return _posResponse(response);
+  }
 
-    if (response.statusCode == 200) {
-      final data = jsonDecode(response.body);
-      return data;
-    } else {
-      final data = jsonDecode(response.body);
-      throw Exception(
-          'Failed to get POS settings: ${data['message'] ?? response.body}');
+  Map<String, dynamic> _posResponse(http.Response response) {
+    final data = Map<String, dynamic>.from(jsonDecode(response.body));
+    if (response.statusCode != 200) {
+      throw Exception(data['message'] ?? data['code'] ?? 'POS_UNAVAILABLE');
     }
+    return data;
   }
 
   /// Update business location settings
@@ -534,6 +829,13 @@ class ApiService {
       return data;
     } else {
       final data = jsonDecode(response.body);
+      if (data['error'] == 'LOCATION_OUTSIDE_REGION')
+        throw Exception(
+            'النقطة خارج منطقة الفرع المسجلة. اختر نقطة داخل المنطقة أو اطلب تعديل منطقة الفرع.');
+      if (data['error'] == 'REGION_UNAVAILABLE')
+        throw Exception('منطقة الفرع غير متاحة حاليًا.');
+      if (response.statusCode == 409)
+        throw Exception('تغيرت بيانات الموقع. أعد فتح الإعدادات وحاول مجددًا.');
       throw Exception(
           'Failed to update business location settings: ${data['message'] ?? response.body}');
     }
@@ -562,6 +864,23 @@ class ApiService {
   /// Get business working hours
   Future<Map<String, dynamic>> getBusinessWorkingHours(
       String businessId) async {
+    if (AppConfig.isProduction) {
+      final data = await _productionBranchSetup(businessId);
+      final days = List<Map<String, dynamic>>.from(data['hours'] ?? []);
+      return {
+        'branchVersion': data['branchVersion'],
+        'workingHours': {
+          for (final day in days)
+            _calendarDays[day['day'] as int]: {
+              'isClosed': day['closed'] == true,
+              if (day['closed'] != true && (day['periods'] as List).isNotEmpty) ...{
+                'openTime': day['periods'].first['open'],
+                'closeTime': day['periods'].first['close'],
+              },
+            },
+        },
+      };
+    }
     final headers = await AuthHeaderBuilder.build();
 
     final response = await http.get(
@@ -581,7 +900,30 @@ class ApiService {
 
   /// Update business working hours
   Future<Map<String, dynamic>> updateBusinessWorkingHours(
-      String businessId, Map<String, dynamic> workingHours) async {
+      String businessId, Map<String, dynamic> workingHours,
+      {String? branchVersion}) async {
+    if (AppConfig.isProduction) {
+      if (branchVersion == null || branchVersion.isEmpty) {
+        throw StateError('حدّث ساعات العمل قبل الحفظ.');
+      }
+      final hours = workingHours['workingHours'] as Map;
+      final days = _calendarDays.asMap().entries.map((entry) {
+        final row = hours[entry.value] as Map;
+        final closed = row['isClosed'] == true;
+        return {
+          'day': entry.key,
+          'closed': closed,
+          'periods': [
+            if (!closed) {'open': row['openTime'], 'close': row['closeTime']},
+          ],
+        };
+      }).toList();
+      return _productionBranchSetup(businessId, mutation: {
+        'action': 'hours',
+        'version': branchVersion,
+        'data': days,
+      });
+    }
     final headers = await AuthHeaderBuilder.build();
 
     final response = await http.put(
@@ -681,23 +1023,41 @@ class ApiService {
     String userId,
     bool isOnline,
   ) async {
+    if (AppConfig.isProduction) {
+      final service = OrderReceptionService(businessId);
+      final current = await service.call({'action': 'read_order_reception'});
+      if (current['acceptingOrders'] == isOnline && current['pausedUntil'] == null) return;
+      await service.call({
+        'action': 'set_online',
+        'baseRevision': current['revision'],
+        'online': isOnline,
+      });
+      return;
+    }
     // Use _getValidToken to get valid token
     final token = await _getValidToken();
-    final response = await http.put(
-      Uri.parse('$baseUrl/businesses/$businessId/status'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
-      body: jsonEncode({
-        'userId': userId,
-        'status': isOnline ? 'online' : 'offline',
-        'source': 'flutter_app'
-      }),
-    );
+    final response = await http
+        .put(
+          Uri.parse('$baseUrl/businesses/$businessId/status'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+          body: jsonEncode({
+            'userId': userId,
+            'status': isOnline ? 'online' : 'offline',
+            'source': 'flutter_app',
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
 
     if (response.statusCode != 200) {
       final errorData = jsonDecode(response.body);
+      if (isOnline &&
+          response.statusCode == 409 &&
+          errorData['code'] == 'BRANCH_NOT_READY') {
+        throw const BranchReceptionUnavailable();
+      }
       throw Exception(
           'Failed to update business status: ${errorData['message'] ?? errorData['error'] ?? response.body}');
     }
@@ -706,6 +1066,11 @@ class ApiService {
   /// Get business online status
   Future<Map<String, dynamic>> getBusinessOnlineStatus(
       String businessId) async {
+    if (AppConfig.isProduction) {
+      final data = await OrderReceptionService(businessId)
+          .call({'action': 'read_order_reception'});
+      return {'success': true, 'data': data};
+    }
     final token = await _getValidToken();
     final response = await http.get(
       Uri.parse('$baseUrl/businesses/$businessId/status'),
@@ -768,6 +1133,21 @@ class ApiService {
     }
   }
 
+  Future<void> saveBusinessPublicDetails(String businessId,
+      {required DateTime baseVersion, required String description,
+      required String website}) async {
+    final data = {'description': description, 'website': website};
+    if (AppConfig.isProduction) {
+      await _productionBranchSetup(businessId, mutation: {
+        'action': 'profile',
+        'version': baseVersion.toUtc().toIso8601String(),
+        'data': data,
+      });
+      return;
+    }
+    await updateBusinessProfile(businessId, data);
+  }
+
   /// Update business profile information
   Future<Map<String, dynamic>> updateBusinessProfile(
       String businessId, Map<String, dynamic> profileData) async {
@@ -794,9 +1174,16 @@ class ApiService {
   /// Update business photo
   Future<Map<String, dynamic>> updateBusinessPhoto(
       String businessId, String photoUrl) async {
-    return await updateBusinessProfile(businessId, {
-      'businessPhotoUrl': photoUrl,
-    });
+    final data = {'businessPhotoUrl': photoUrl};
+    if (AppConfig.isProduction) {
+      final current = await _productionBranchSetup(businessId);
+      return _productionBranchSetup(businessId, mutation: {
+        'action': 'profile',
+        'version': current['branchVersion'],
+        'data': data,
+      });
+    }
+    return updateBusinessProfile(businessId, data);
   }
 
   /// Update business basic information

@@ -1,10 +1,19 @@
+require('../shared/finance-rollout-config-208').restoreFinanceRolloutConfig();
+const {merchantLifecycleClient,merchantHandler,merchantRequestContext}=require('../shared/merchant-lifecycle');
+const { canShowDriverPhoto, createDriverPhotoSigner } = require('../shared/driver-order-photo');
+const driversTable = process.env.DRIVERS_TABLE || 'WhizzDrivers_staging';
+const signDriverPhoto = createDriverPhotoSigner(
+    process.env.DRIVER_DOCUMENTS_BUCKET || 'whizzdrivers-documents-staging-699561669180'
+);
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
 const { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand, QueryCommand, ScanCommand, BatchGetCommand } = require('@aws-sdk/lib-dynamodb');
 const { SNSClient, PublishCommand, CreatePlatformEndpointCommand } = require('@aws-sdk/client-sns');
 const { ApiGatewayManagementApiClient, PostToConnectionCommand } = require('@aws-sdk/client-apigatewaymanagementapi');
 
+const { parseAnalyticsPeriod, offerAnalyticsDay, readMerchantAnalytics, readMerchantOfferAnalytics } = require('./merchant-analytics.cjs');
 const { sendMerchantOrderPush } = require('./central_push_service');
 const { triggerDriverAssignment } = require('./central-platform-integration');
+const { forwardAcceptedOrder } = require('./pos_forwarding_service');
 
 // Environment variables
 const ORDERS_TABLE = process.env.ORDERS_TABLE;
@@ -19,7 +28,8 @@ const cloudwatch = new CloudWatchClient({ region: process.env.AWS_REGION || 'us-
 
 // Initialize AWS clients
 const dynamoDbClient = new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' });
-const dynamodb = DynamoDBDocumentClient.from(dynamoDbClient);
+const lifecycleRawDb=DynamoDBDocumentClient.from(dynamoDbClient);
+const dynamodb=merchantLifecycleClient(lifecycleRawDb);
 const sns = new SNSClient({ region: process.env.AWS_REGION || 'us-east-1' });
 
 async function getBusinessOwnerId(businessId) {
@@ -50,7 +60,7 @@ function createResponse(statusCode, body) {
         headers: {
             'Content-Type': 'application/json',
             'Access-Control-Allow-Origin': '*',
-            'Access-Control-Allow-Headers': 'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token',
+            'Access-Control-Allow-Headers': 'Content-Type,X-Amz-Date,Authorization,X-Staff-Session,X-Api-Key,X-Amz-Security-Token',
             'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS'
         },
         body: JSON.stringify(body)
@@ -67,12 +77,17 @@ function resolveCustomerId(order) {
     return order?.customerId || order?.userId;
 }
 
+function financialOrderAssignment(order) {
+    return order.financialAcceptance ? {offerId:order.financialAcceptance.offerId,attempt:order.assignmentAttemptCounter,returnId:order.returnCaseId||null,returnStatus:order.returnStatus||null} : null;
+}
+
 // Helper: normalize order shape for frontend (adds id alias + businessId)
 function normalizeOrderForFrontend(order) {
     if (!order) return order;
     const businessId = resolveBusinessId(order);
     const id = order.orderId || order.id;
-    return { ...order, id, orderId: id, businessId };
+    const {financeRollout,financialSnapshot,commercialPricing,financialAcceptance,codFinancialEvidence,financialSearch,...view}=order;
+    return { ...view, exceptionPolicyVersion:order.exceptionPolicy?.version||null, driverSearchUnavailable:order.financialSearch?.status==='no_driver_available'&&order.dispatchStatus==='no_driver_available', financialAssignment:financialOrderAssignment(order),id, orderId: id, businessId };
 }
 
 /**
@@ -114,7 +129,8 @@ async function isBusinessOnline(businessId) {
  * Following the ecosystem architecture plan
  */
 exports.handler = async (event) => {
-    console.log('Merchant Order Handler - Event:', JSON.stringify(event, null, 2));
+    if(event.httpMethod==='OPTIONS')return createResponse(204,{});
+    console.log('Merchant Order Handler - Event:', {method:event.httpMethod,path:event.path});
 
     const { httpMethod, path, pathParameters, headers, body } = event;
 
@@ -135,6 +151,53 @@ exports.handler = async (event) => {
     try {
         // Route based on endpoint (updated for new path structure)
         if (httpMethod === 'GET' && path.includes('/merchant/orders/') && pathParameters?.businessId) {
+            if (event.queryStringParameters?.view === 'analytics') {
+                const actor = merchantRequestContext.getStore();
+                if (!actor?.sub || actor.deviceId || actor.businessId !== pathParameters.businessId) {
+                    return createResponse(403, { success: false, code: 'OWNER_REQUIRED' });
+                }
+                const period = parseAnalyticsPeriod(event.queryStringParameters);
+                if (!period) return createResponse(400, { success: false, code: 'INVALID_ANALYTICS_PERIOD' });
+                try {
+                    const offerId = event.queryStringParameters.offerId;
+                    if (offerId !== undefined) {
+                        if (!actor.administrationGuards || actor.ownerId !== actor.sub) {
+                            return createResponse(403, { success: false, code: 'OWNER_REQUIRED' });
+                        }
+                        if (!/^[\w-]{1,150}$/.test(offerId)) {
+                            return createResponse(400, { success: false, code: 'INVALID_OFFER_ID' });
+                        }
+                        const { orderDay } = event.queryStringParameters;
+                        const includeOrders = orderDay !== undefined;
+                        const offerPeriod = includeOrders ? offerAnalyticsDay(orderDay, period) : period;
+                        if (!offerPeriod) {
+                            return createResponse(400, { success: false, code: 'INVALID_OFFER_ANALYTICS_DAY' });
+                        }
+                        const offerAnalytics = await readMerchantOfferAnalytics({
+                            query: input => lifecycleRawDb.send(new QueryCommand(input)),
+                            get: input => lifecycleRawDb.send(new GetCommand(input)),
+                            ordersTable: ORDERS_TABLE, businessId: actor.businessId,
+                            period: offerPeriod, offerId, includeOrders,
+                        });
+                        return createResponse(200, { success: true, offerAnalytics });
+                    }
+                    const analytics = await readMerchantAnalytics({
+                        query: input => lifecycleRawDb.send(new QueryCommand(input)),
+                        ordersTable: ORDERS_TABLE,
+                        favoritesTable: process.env.CUSTOMER_FAVORITES_TABLE || 'WizzUser_favorites_staging',
+                        businessId: actor.businessId,
+                        period,
+                        indexByStore: true,
+                    });
+                    return createResponse(200, { success: true, analytics });
+                } catch (error) {
+                    if (error.message === 'OFFER_ANALYTICS_PERIOD_TOO_LARGE') {
+                        return createResponse(422, { success: false, code: error.message });
+                    }
+                    console.error('Merchant analytics failed', { name: error.name });
+                    return createResponse(503, { success: false, code: 'ANALYTICS_UNAVAILABLE' });
+                }
+            }
             return await handleGetOrdersForBusiness(pathParameters.businessId, event.queryStringParameters);
         }
 
@@ -203,7 +266,7 @@ exports.handler = async (event) => {
 
     } catch (error) {
         console.error('Error in merchant order handler:', error);
-        return createResponse(500, { success: false, message: 'Internal server error' });
+        return createResponse(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?409:500, { success: false, ...(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?{code:error.code}:{}), message: 'Internal server error' });
     }
 };
 
@@ -213,9 +276,41 @@ exports.handler = async (event) => {
  */
 async function handleGetOrdersForBusiness(businessId, queryParams) {
     try {
+        const actor = merchantRequestContext.getStore();
+        const ownerMonitoring = Boolean(actor?.administrationGuards &&
+            actor.ownerId && actor.sub === actor.ownerId);
+        const photoByDriver = new Map();
+        const photoFor = order => {
+            const canShowPhoto = canShowDriverPhoto(order);
+            const canReadContact = ownerMonitoring && (canShowPhoto ||
+                (['confirmed', 'preparing', 'in_kitchen'].includes(order.status) &&
+                    canShowDriverPhoto({ ...order, status: 'assigned' })));
+            if (actor?.businessId !== businessId || actor.deviceGuards ||
+                resolveBusinessId(order) !== businessId || !(canShowPhoto || canReadContact)) return undefined;
+            if (!photoByDriver.has(order.driverId)) {
+                photoByDriver.set(order.driverId, lifecycleRawDb.send(new GetCommand({
+                    TableName: driversTable, Key: {driverId: order.driverId},
+                    ConsistentRead: true,
+                    ProjectionExpression: 'approvedProfilePhotoUrl,deletionRequestId,deletedAt,isDeleted,#name' +
+                        (ownerMonitoring ? ',phoneNumber,phone' : ''),
+                    ExpressionAttributeNames: {'#name':'name'},
+                })).catch(() => undefined));
+            }
+            return photoByDriver.get(order.driverId).then(async result => {
+                const driver = result?.Item;
+                if (!driver || driver.deletionRequestId || driver.deletedAt || driver.isDeleted) return undefined;
+                return {
+                    url: canShowPhoto ? await signDriverPhoto(order.driverId, driver) : undefined,
+                    name: driver.name,
+                    phone: canReadContact ? driver.phoneNumber || driver.phone : undefined,
+                };
+            });
+        };
         const status = queryParams?.status; // Don't default to pending - return ALL if no status specified
         const limit = queryParams?.limit ? parseInt(queryParams.limit) : 50;
         const offset = queryParams?.offset ? parseInt(queryParams.offset) : 0; // New: pagination offset
+        const readDeliveredArchive = actor?.administrationGuards &&
+            (status === 'completed' || status === 'delivered');
 
         console.log(`🔍 Getting orders for business: ${businessId}, status: ${status || 'ALL'}`);
         
@@ -228,16 +323,20 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
         let statusesToQuery = [];
         if (!status) {
             // If no status specified, get all common active order statuses
-            statusesToQuery = ['pending', 'confirmed', 'preparing', 'ready', 'ready_for_pickup', 'on_the_way', 'delivered'];
+            statusesToQuery = ['pending', 'confirmed', 'preparing', 'ready', 'ready_for_pickup', 'assigned', 'heading_to_store', 'arrived_at_store', 'picked_up', 'heading_to_customer', 'arrived_at_customer', 'returning', 'return_arrived', 'on_the_way', 'delivered'];
         } else if (status === 'expired' || status === 'cancelled') {
             // For expired/cancelled, query all cancellation types
             statusesToQuery = ['cancelled', 'canceled_by_user', 'canceled_by_store', 'canceled_by_system', 'expired'];
         } else if (status === 'completed' || status === 'delivered') {
             // For completed orders
-            statusesToQuery = ['delivered', 'completed'];
+            statusesToQuery = ['delivered', 'completed', 'returned'];
         } else {
             // Single status query
             statusesToQuery = [status];
+        }
+
+        if (!status && actor?.administrationGuards) {
+            statusesToQuery.push('driver_assigned', 'reassigning', 'in_kitchen');
         }
 
         console.log(`🔍 Querying orders for business: ${businessId}, statuses: ${statusesToQuery.join(', ')}`);
@@ -249,7 +348,7 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
         // Parallel query execution with Promise.allSettled for resilience
         const queryPromises = [];
         
-        for (const statusToQuery of statusesToQuery) {
+        for (const statusToQuery of readDeliveredArchive ? [] : statusesToQuery) {
             for (const bucket of buckets) {
                 const queryPromise = (async () => {
                     const dbQueryParams = {
@@ -301,6 +400,46 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
             }
         }
 
+        if (readDeliveredArchive) {
+            // Delivery can leave storeStatus behind. The branch index projects
+            // the canonical status independently of the old status partition.
+            const target = offset + Math.min(limit, 200) + 1;
+            const pages = await Promise.all([
+                ['GSI_StoreId', 'storeId'],
+                ['GSI_BusinessId', 'businessId'],
+            ].map(async ([index, partition]) => {
+                const rows = new Map();
+                let cursor;
+                do {
+                    const result = await dynamodb.send(new QueryCommand({
+                        TableName: ORDERS_TABLE,
+                        IndexName: index,
+                        KeyConditionExpression: '#branch = :branch',
+                        FilterExpression: '#status IN (:delivered, :completed, :returned)',
+                        ExpressionAttributeNames: { '#branch': partition, '#status': 'status' },
+                        ExpressionAttributeValues: {
+                            ':branch': businessId, ':delivered': 'delivered',
+                            ':completed': 'completed', ':returned': 'returned',
+                        },
+                        ScanIndexForward: false,
+                        ExclusiveStartKey: cursor,
+                    }));
+                    for (const row of result.Items || []) {
+                        if (row.SK === 'META' && row.orderId && row.PK === 'ORDER#' + row.orderId &&
+                            resolveBusinessId(row) === businessId &&
+                            (!row.storeId || row.storeId === businessId) &&
+                            (!row.businessId || row.businessId === businessId) &&
+                            !row.isDeleted && !row.deletedAt && !row.deletionRequestId) {
+                            rows.set(row.orderId, row);
+                        }
+                    }
+                    cursor = result.LastEvaluatedKey;
+                } while (cursor && rows.size < target);
+                return rows;
+            }));
+            allOrders.push(...new Map(pages.flatMap(rows => [...rows])).values());
+        }
+
         // Sort all orders by createdAt descending and apply limit
         allOrders.sort((a, b) => {
             const aDate = new Date(a.createdAt || a.updatedAt || 0).getTime();
@@ -318,46 +457,57 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
             try {
                 console.log(`🔍 Fetching full order data for ${limitedOrders.length} orders to get driver info...`);
                 
-                // BatchGetItem in chunks of 100 (AWS limit)
-                const chunkSize = 100;
+                // Read canonical rows with bounded concurrency using existing GetItem access.
                 const fullOrders = [];
-                
-                for (let i = 0; i < limitedOrders.length; i += chunkSize) {
-                    const chunk = limitedOrders.slice(i, i + chunkSize);
-                    const keys = chunk.map(order => ({
-                        PK: `ORDER#${order.orderId}`,
-                        SK: 'META'
-                    }));
-                    
-                    const batchGetParams = {
-                        RequestItems: {
-                            [ORDERS_TABLE]: {
-                                Keys: keys
-                            }
-                        }
-                    };
-                    
-                    const batchResult = await dynamodb.send(new BatchGetCommand(batchGetParams));
-                    if (batchResult.Responses && batchResult.Responses[ORDERS_TABLE]) {
-                        fullOrders.push(...batchResult.Responses[ORDERS_TABLE]);
-                    }
+                for (let i = 0; i < limitedOrders.length; i += 8) {
+                    const results = await Promise.all(limitedOrders.slice(i, i + 8).map(order =>
+                        dynamodb.send(new GetCommand({
+                            TableName: ORDERS_TABLE,
+                            Key: { PK: `ORDER#${order.orderId}`, SK: 'META' },
+                            ConsistentRead: true
+                        }))
+                    ));
+                    fullOrders.push(...results.map(result => result.Item).filter(Boolean));
                 }
-                
+
                 // Merge full data back into limitedOrders (preserve GSI fields, add missing fields)
                 for (let i = 0; i < limitedOrders.length; i++) {
                     const fullOrder = fullOrders.find(fo => fo.orderId === limitedOrders[i].orderId);
+                    if (readDeliveredArchive && (!fullOrder ||
+                        resolveBusinessId(fullOrder) !== businessId ||
+                        (fullOrder.storeId && fullOrder.storeId !== businessId) ||
+                        (fullOrder.businessId && fullOrder.businessId !== businessId) ||
+                        fullOrder.isDeleted || fullOrder.deletedAt || fullOrder.deletionRequestId ||
+                        !['delivered', 'completed', 'returned'].includes(fullOrder.status))) {
+                        limitedOrders[i] = null;
+                        continue;
+                    }
                     if (fullOrder) {
                         // ⭐ Use REAL status from full order, not GSI storeStatus
                         // GSI storeStatus doesn't update when driver changes status!
                         limitedOrders[i] = {
                             ...limitedOrders[i],
+                            ...(readDeliveredArchive ? fullOrder : {}),
+                            storeOrderNumber: fullOrder.storeOrderNumber,
+                            storeOrderBusinessDate: fullOrder.storeOrderBusinessDate,
+                            exceptionCancellation: fullOrder.exceptionCancellation ?? null,
+                            updatedAt: fullOrder.updatedAt,
+                            ...(actor?.administrationGuards ? Object.fromEntries([
+                                'customerName', 'customerPhone', 'confirmedAt', 'inKitchenAt', 'readyAt', 'deliveredAt',
+                                'canceledAt', 'returnedAt', 'arrivedAtCustomerAt', 'startHeadingToCustomerAt',
+                                'cancelReason', 'pricing', 'subtotal',
+                                'serviceFee_legacy', 'discount_legacy', 'tip_legacy',
+                                'packagingFee_legacy', 'tax_legacy', 'paymentStatus',
+                            ].filter(key => fullOrder[key] != null).map(key => [key, fullOrder[key]])) : {}),
+
                             status: fullOrder.status || limitedOrders[i].status,  // 🔥 الحالة الحقيقية
-                            driverId: fullOrder.driverId || limitedOrders[i].driverId,
+                            driverId: ownerMonitoring ? fullOrder.driverId : fullOrder.driverId || limitedOrders[i].driverId,
                             driverName: fullOrder.driverName || limitedOrders[i].driverName,
-                            driverPhone: fullOrder.driverPhone || limitedOrders[i].driverPhone,
+                            driverPhone: ownerMonitoring ? fullOrder.driverPhone : fullOrder.driverPhone || limitedOrders[i].driverPhone,
                             vehicleType: fullOrder.vehicleType || limitedOrders[i].vehicleType,
                             vehiclePlate: fullOrder.vehiclePlate || fullOrder.licenseNumber || limitedOrders[i].vehiclePlate,
                             driverAssignedAt: fullOrder.driverAssignedAt || fullOrder.assignedAt || limitedOrders[i].driverAssignedAt,
+                            merchantHandover: fullOrder.merchantHandover || limitedOrders[i].merchantHandover,
                             pickedUpAt: fullOrder.pickedUpAt || limitedOrders[i].pickedUpAt,
                             startHeadingToStoreAt: fullOrder.startHeadingToStoreAt || limitedOrders[i].startHeadingToStoreAt,
                             arrivedAtStoreAt: fullOrder.arrivedAtStoreAt || limitedOrders[i].arrivedAtStoreAt
@@ -367,7 +517,7 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
                 }
             } catch (batchError) {
                 console.error('⚠️ Error fetching full order data:', batchError);
-                // Continue without driver info - non-critical
+                return createResponse(503, { success: false, error: 'ORDER_STATE_UNAVAILABLE', message: 'تعذر تحديث حالة الطلبات. أعد المحاولة.' });
             }
         }
 
@@ -385,8 +535,53 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
             });
         }
 
+        // Authorized personal owner monitoring only. Keep a failed projection
+        // from hiding the order or showing a guessed financial outcome.
+        const returnsByOrder = new Map();
+        const holds = process.env.POST_DELIVERY_RETURNS_HOLDS_TABLE;
+        if (ownerMonitoring && actor.businessId === businessId && holds &&
+            (process.env.STAGE ?? process.env.ENVIRONMENT) === 'staging' &&
+            process.env.POST_DELIVERY_GOODS_RETURNS_ENABLED === 'true') {
+            const orderIds = [...new Set(limitedOrders.filter(order =>
+                order && ['delivered', 'completed'].includes(order.status) &&
+                resolveBusinessId(order) === businessId &&
+                typeof order.orderId === 'string' && order.orderId
+            ).map(order => order.orderId))];
+            for (let index = 0; index < orderIds.length; index += 50) {
+                const ids = orderIds.slice(index, index + 50);
+                try {
+                    const result = await lifecycleRawDb.send(new BatchGetCommand({
+                        RequestItems: {[holds]: {
+                            ConsistentRead: true,
+                            Keys: ids.flatMap(orderId => [
+                                {orderId, sk: 'POST_DELIVERY_GOODS_RETURN'},
+                                {orderId, sk: 'POST_DELIVERY_UNIT_REFUNDS'},
+                            ]),
+                            ProjectionExpression: 'orderId,branchId,kind,#s,refunds',
+                            ExpressionAttributeNames: {'#s': 'status'},
+                        }},
+                    }));
+                    const rows = (result.Responses?.[holds] ?? []).filter(row =>
+                        row.branchId === businessId && ids.includes(row.orderId));
+                    for (const plan of rows.filter(row => row.kind === 'POST_DELIVERY_GOODS_RETURN')) {
+                        const reserve = rows.find(row => row.orderId === plan.orderId &&
+                            row.kind === 'POST_DELIVERY_UNIT_REFUNDS');
+                        returnsByOrder.set(plan.orderId, {
+                            status: plan.status,
+                            cashRefundRecorded: reserve?.refunds?.some(entry =>
+                                entry.channel === 'CASH' && entry.status === 'PAID' &&
+                                entry.journal?.journalId && entry.journal?.digest) === true,
+                        });
+                    }
+                } catch (error) {
+                    console.warn('Post-delivery return summary unavailable:', error?.name);
+                }
+            }
+        }
+
         // Transform orders for display - Use only total field for pricing and status field for order status
-        const transformedOrders = limitedOrders.map(order => {
+        const transformedOrders = await Promise.all(limitedOrders.filter(Boolean).map(async order => {
+            const photo = await photoFor(order);
             console.log('📄 Processing order:', order.orderId, 'status:', order.status);
             
             // Use status field directly (no fallbacks or extraction from other fields)
@@ -407,8 +602,8 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
             
             // Extract pricing data from the correct database structure
             const pricing = order.pricing || {};
-            const totalAmount = pricing.total || 0;
-            const deliveryFee = pricing.deliveryFee || 0;
+            const totalAmount = pricing.total != null ? Number(pricing.total) / 1000 : Number(order.totalAmount ?? order.total ?? 0);
+            const deliveryFee = pricing.deliveryFee != null ? Number(pricing.deliveryFee) / 1000 : Number(order.deliveryFee ?? order.delivery_fee ?? 0);
             
             // ⚡ DEBUG: Log the raw pricing data from database
             console.log('🔍 Raw order data from DB:', {
@@ -444,9 +639,16 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
             });
             
             return {
+                exceptionPolicyVersion:order.exceptionPolicy?.version||null, exceptionCancellation:order.exceptionCancellation||null, driverSearchUnavailable:order.financialSearch?.status==='no_driver_available'&&order.dispatchStatus==='no_driver_available', merchantHandover:order.merchantHandover||null, financialAssignment: financialOrderAssignment(order),
+                ...(returnsByOrder.has(order.orderId)
+                    ? { postDeliveryReturn: returnsByOrder.get(order.orderId) } : {}),
                 id: order.orderId, // alias for frontend models expecting `id`
                 orderId: order.orderId,
                 orderNumber: orderNumber,
+                ...(order.storeOrderNumber ? {
+                    storeOrderNumber: order.storeOrderNumber,
+                    storeOrderBusinessDate: order.storeOrderBusinessDate,
+                } : {}),
                 userId: order.userId || order.customerId, // Handle both field names
                 customerName: order.customerName || 'Unknown Customer',
                 customerPhone: order.customerPhone,
@@ -454,6 +656,8 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
                 storeName: order.storeName,
                 status: displayStatus, // Use normalized display status
                 originalStatus: orderStatus, // Keep original for debugging
+                pricing: Object.fromEntries(['goodsSubtotal', 'serviceFee', 'discount', 'tip', 'packagingFee', 'tax', 'rounding', 'deliveryFee', 'total'].filter(key => Number.isFinite(Number(pricing[key])) && pricing[key] != null).map(key => [key, Number(pricing[key])])),
+                ...Object.fromEntries(['subtotal', 'serviceFee_legacy', 'discount_legacy', 'tip_legacy', 'packagingFee_legacy', 'tax_legacy'].filter(key => order[key] != null && Number.isFinite(Number(order[key]))).map(key => [key, Number(order[key])])),
                 totalAmount: totalAmount,
                 deliveryFee: deliveryFee,
                 items: order.items || [],
@@ -461,15 +665,36 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
                 deliveryInstructions: order.deliveryInstructions,
                 paymentMethod: order.paymentMethod,
                 paymentStatus: order.paymentStatus,
+                ...(Number.isSafeInteger(order.cashCollectedAmount) && order.cashCollectedAmount >= 0
+                    ? { cashCollectedAmount: order.cashCollectedAmount } : {}),
+                confirmedAt: order.confirmedAt,
+                inKitchenAt: order.inKitchenAt,
+                scheduledAt: order.scheduledAt || order.scheduledTime,
+                scheduled: order.scheduled === true || Boolean(order.scheduledAt || order.scheduledDate_gsi || order.scheduledTime || order.scheduledSlotId),
+                merchantAcceptanceDeadlineAt: order.merchantAcceptanceDeadlineAt,
+                estimatedPreparationTime: order.estimatedPreparationTime,
+                estimatedReadyAt: order.estimatedReadyAt,
+                estimatedDeliveryTime: order.estimatedDeliveryTime,
                 createdAt: order.createdAt,
                 updatedAt: order.updatedAt,
                 notes: order.notes || order.cancelReason,
                 cancelReason: order.cancelReason, // Include cancel reason for cancelled orders
+                ...(actor?.administrationGuards ? {
+                    readyAt: order.readyAt,
+                    deliveredAt: order.deliveredAt,
+                    canceledAt: order.canceledAt,
+                    returnedAt: order.returnedAt,
+                    startHeadingToCustomerAt: order.startHeadingToCustomerAt,
+                    arrivedAtCustomerAt: order.arrivedAtCustomerAt,
+                } : {}),
                 businessId: businessId, // explicit for frontend session alignment
                 // 🚗 معلومات السائق - Driver Information
                 driverId: order.driverId || null,
-                driverName: order.driverName || null,
-                driverPhone: order.driverPhone || null,
+                driverPhotoUrl: photo?.url,
+                driverName: order.driverName || photo?.name || null,
+                driverPhone: ownerMonitoring
+                    ? (order.driverId ? order.driverPhone || photo?.phone || null : null)
+                    : order.driverPhone || null,
                 vehicleType: order.vehicleType || null,
                 vehiclePlate: order.vehiclePlate || order.licenseNumber || null,
                 driverAssignedAt: order.driverAssignedAt || order.assignedAt || null,
@@ -477,7 +702,7 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
                 startHeadingToStoreAt: order.startHeadingToStoreAt || null,
                 arrivedAtStoreAt: order.arrivedAtStoreAt || null
             };
-        });
+        }));
 
         return createResponse(200, {
             success: true,
@@ -490,7 +715,7 @@ async function handleGetOrdersForBusiness(businessId, queryParams) {
 
     } catch (error) {
         console.error('Error getting orders for business:', error);
-        return createResponse(500, { success: false, message: 'Failed to get orders' });
+        return createResponse(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?409:500, { success: false, ...(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?{code:error.code}:{}), message: 'Failed to get orders' });
     }
 }
 
@@ -559,11 +784,11 @@ async function handleAcceptOrder(orderId, data) {
             ReturnValues: 'ALL_NEW'
         };
 
-        // Add estimated preparation time if provided
-        if (estimatedPreparationTime) {
-            updateParams.UpdateExpression += ', estimatedPreparationTime = :prepTime';
-            updateParams.ExpressionAttributeValues[':prepTime'] = estimatedPreparationTime;
-        }
+        require('../shared/merchant-response-policy').applyAcceptance(updateParams, currentOrder,
+            estimatedPreparationTime ?? 20, timestamp);
+        const responder=require('../shared/merchant-lifecycle').merchantRequestContext.getStore();
+        if(responder){updateParams.UpdateExpression+=', merchantResponseActor=:responder';updateParams.ExpressionAttributeValues[':responder']={kind:'MERCHANT',subjectId:responder.sub,role:responder.deviceGuards?'STAFF':'OWNER',roleName:responder.roleName||(responder.deviceGuards?'موظف الفرع':'المالك')};}
+
 
         console.log(`🔄 Confirming order with storeStatus: ${newStoreStatus}`);
 
@@ -578,6 +803,16 @@ async function handleAcceptOrder(orderId, data) {
         // Notify Central Platform
         await notifyCentralPlatform(updatedOrder, 'confirmed');
 
+        // Forward accepted order to external POS if configured (best effort)
+        try {
+            const posResult = await forwardAcceptedOrder(updatedOrder);
+            if (posResult && !posResult.skipped) {
+                console.log(`🛒 POS forward result for order ${orderId}:`, posResult.success ? 'success' : 'failed');
+            }
+        } catch (posError) {
+            console.error(`❌ POS forward error for order ${orderId}:`, posError);
+        }
+
         return createResponse(200, {
             success: true,
             message: 'Order confirmed successfully',
@@ -591,7 +826,7 @@ async function handleAcceptOrder(orderId, data) {
 
     } catch (error) {
         console.error('❌ Error accepting order:', error);
-        return createResponse(500, { success: false, message: 'Failed to accept order' });
+        return createResponse(error.status || (error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?409:500), { success: false, code:error.code || 'ORDER_CONFIRMATION_FAILED', message: 'تعذر تأكيد الطلب. حدّث قائمة الطلبات وأعد المحاولة.' });
     }
 }
 
@@ -624,6 +859,18 @@ async function handleRejectOrder(orderId, data) {
         }
 
         const currentOrder = currentOrderResult.Item;
+        if(currentOrder.merchantResponsePolicy?.schemaVersion===1){
+            const actor=require('../shared/merchant-lifecycle').merchantRequestContext.getStore();
+            if(!actor||actor.businessId!==(currentOrder.storeId||currentOrder.businessId)||actor.deviceGuards&&(!actor.deviceOrder||actor.deviceOrder.id!==orderId||actor.deviceOrder.targetStatus!=='rejected'))return createResponse(403,{success:false,code:'ORDER_BUSINESS_SCOPE_INVALID'});
+            const adapter=require('./merchant_pending_response');
+            const responseDb=currentOrder.financialSnapshot||currentOrder.commercialPricing?adapter.createFinanceRollout({db:lifecycleRawDb}).db:lifecycleRawDb;
+            const engine=adapter.createMerchantPendingResponse({db:responseDb,enableDeliveryFunding:process.env.FINANCIAL_DELIVERY_FUNDING_MODE==='REQUIRED',enableFullCash:process.env.FINANCIAL_SETTLEMENT_MODEL==='FULL_CASH_AT_DELIVERY_V1',authenticate:async()=>({kind:'MERCHANT',subjectId:actor.sub,businessId:actor.businessId,ownerId:actor.ownerId||actor.sub,guards:actor.deviceGuards||[]})});
+            const result=await engine.run(orderId,'REJECT',reason);
+            const updated=(await lifecycleRawDb.send(new GetCommand({TableName:ORDERS_TABLE,Key:{PK:'ORDER#'+orderId,SK:'META'},ConsistentRead:true}))).Item;
+            if(!result.replayed){await publishOrderStatusUpdate(updated,'ORDER_REJECTED');await notifyCentralPlatform(updated,'cancelled');}
+            return createResponse(200,{success:true,orderId,status:result.status,replayed:result.replayed});
+        }
+
         console.log(`📄 Current order status: ${currentOrder.status}`);
 
         const storeKey = currentOrder.storeId || currentOrder.businessId || currentOrder.merchantId;
@@ -687,7 +934,7 @@ async function handleRejectOrder(orderId, data) {
 
     } catch (error) {
         console.error('❌ Error rejecting order:', error);
-        return createResponse(500, { success: false, message: 'Failed to reject order' });
+        return createResponse(error.status || (error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'||error.code==='ORDER_ALREADY_HANDLED'||String(error.code||'').startsWith('MERCHANT_RESPONSE_')?409:500), { success: false, ...(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?{code:error.code}:{}), message: 'Failed to reject order' });
     }
 }
 
@@ -857,13 +1104,13 @@ async function handleUpdateOrderStatus(orderId, data) {
             id: orderId,
             orderId: orderId,
             businessId: resolveBusinessId(updatedOrder),
-            status: status,
+            status: updatedOrder.status,
             updatedAt: timestamp
         });
 
     } catch (error) {
         console.error('❌ Error updating order status:', error);
-        return createResponse(500, { success: false, message: 'Failed to update order status' });
+        return createResponse(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?409:500, { success: false, ...(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?{code:error.code}:{}), message: 'Failed to update order status' });
     }
 }
 
@@ -1042,7 +1289,7 @@ async function handleIncomingOrder(orderData) {
 
     } catch (error) {
         console.error('Error handling incoming order:', error);
-        return createResponse(500, { success: false, message: 'Failed to process incoming order' });
+        return createResponse(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?409:500, { success: false, ...(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?{code:error.code}:{}), message: 'Failed to process incoming order' });
     }
 }
 
@@ -1133,7 +1380,7 @@ async function handleCancelOrderByUser(orderId, data) {
 
     } catch (error) {
         console.error('❌ Error cancelling order by user:', error);
-        return createResponse(500, { success: false, message: 'Failed to cancel order by user' });
+        return createResponse(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?409:500, { success: false, ...(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?{code:error.code}:{}), message: 'Failed to cancel order by user' });
     }
 }
 
@@ -1224,7 +1471,7 @@ async function handleCancelOrderByStore(orderId, data) {
 
     } catch (error) {
         console.error('❌ Error cancelling order by store:', error);
-        return createResponse(500, { success: false, message: 'Failed to cancel order by store' });
+        return createResponse(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?409:500, { success: false, ...(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?{code:error.code}:{}), message: 'Failed to cancel order by store' });
     }
 }
 
@@ -1315,7 +1562,7 @@ async function handleCancelOrderBySystem(orderId, data) {
 
     } catch (error) {
         console.error('❌ Error cancelling order by system:', error);
-        return createResponse(500, { success: false, message: 'Failed to cancel order by system' });
+        return createResponse(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?409:500, { success: false, ...(error.code==='FINANCIAL_ORDER_WORKFLOW_REQUIRED'?{code:error.code}:{}), message: 'Failed to cancel order by system' });
     }
 }
 
@@ -1370,7 +1617,7 @@ async function notifyCentralPlatform(order, status) {
             orderNumber: order.orderNumber || order.orderId,
             businessId,
             status,
-            total: (order.pricing && order.pricing.total) || order.total || 0,
+            total: order.pricing?.total != null ? Number(order.pricing.total) / 1000 : Number(order.total ?? order.totalAmount ?? 0),
             timestamp: new Date().toISOString()
         };
         console.log('📤 Notifying Central Platform:', notification);
@@ -1713,3 +1960,26 @@ async function handleTimeoutLog(orderId, requestData) {
         });
     }
 }
+
+const originalMerchantHandler=module.exports.handler;
+const authenticatedMerchantHandler=merchantHandler(originalMerchantHandler,{db:lifecycleRawDb,deviceOrders:true});
+module.exports.handler=async(event,context)=>{
+ if(event.path==='/kitchen-display/advance'){
+  try{return createResponse(200,await require('../../kitchen-display/advance').handle({db:lifecycleRawDb,event,context,original:originalMerchantHandler,scope:require('../shared/merchant-lifecycle').merchantRequestContext}));}
+  catch(e){return createResponse(e.status||503,{code:e.status?e.message:'KITCHEN_UNAVAILABLE'});}
+ }
+
+ if(event.path?.includes('/webhooks/orders')&&event.httpMethod==='POST'){
+  const expected=process.env.MERCHANT_WEBHOOK_INTERNAL_KEY;
+  const supplied=event.headers?.['x-merchant-webhook-key']||event.headers?.['X-Merchant-Webhook-Key'];
+  if(!expected||typeof supplied!=='string'||supplied.length!==expected.length||!require('node:crypto').timingSafeEqual(Buffer.from(supplied),Buffer.from(expected)))return createResponse(401,{code:'UNAUTHORIZED'});
+  let body;try{body=JSON.parse(event.body||'{}');}catch(_){return createResponse(400,{code:'INVALID_BODY'});}
+  const order=(await lifecycleRawDb.send(new GetCommand({TableName:ORDERS_TABLE,Key:{PK:'ORDER#'+body.orderId,SK:'META'},ConsistentRead:true}))).Item;
+  const businessId=resolveBusinessId(order);
+  if(!order||businessId!==body.storeId)return createResponse(403,{code:'ORDER_BUSINESS_SCOPE_INVALID'});
+  const business=(await lifecycleRawDb.send(new GetCommand({TableName:'WhizzMerchants_Businesses',Key:{businessId},ConsistentRead:true}))).Item;
+  if(!business||business.deletionRequestId||!business.ownerId||business.ownerId!==business.cognitoUserId)return createResponse(409,{code:'BUSINESS_UNAVAILABLE'});
+  return require('../shared/merchant-lifecycle').merchantRequestContext.run({sub:business.ownerId,businessId},()=>originalMerchantHandler(event,context));
+ }
+ return authenticatedMerchantHandler(event,context);
+};

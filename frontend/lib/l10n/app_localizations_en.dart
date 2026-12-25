@@ -9,6 +9,29 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get merchantAuthWelcome => 'Welcome';
+
+  @override
+  String get merchantAuthSubtitle =>
+      'Sign in to your account or start registering your business';
+
+  @override
+  String get merchantAppName => 'Merchant App';
+
+  @override
+  String get merchantLoginOwner => 'Business owner';
+
+  @override
+  String get merchantLoginEmployee => 'Employee';
+
+  @override
+  String get merchantEmployeeLoginHint =>
+      'Sign in with your phone number to see your invitations and branches.';
+
+  @override
+  String get merchantCreateEmployeeAccount => 'Create an employee account';
+
+  @override
   String get appTitle => 'WIZZ';
 
   @override
@@ -1484,6 +1507,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get emailAlreadyInUse => 'Email address is already in use';
+
+  @override
+  String get phoneNumberAlreadyExists =>
+      'An account with this phone number already exists. Please sign in instead.';
 
   @override
   String get passwordResetLinkSent => 'Password reset link sent to your email';
@@ -3569,7 +3596,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get contactDescription =>
-      'For support, questions, or feedback, please reach out to us at:\nsupport@whizzecosystem.com\n\nWe\'re here to help you succeed!';
+      'For support, questions, or feedback, please reach out to us at:\nsupport@wiz-go.com\n\nWe\'re here to help you succeed!';
 
   @override
   String get developer => 'Development';
@@ -3677,15 +3704,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get supportCategoryTitle => 'How can we help you today?';
 
   @override
-  String get supportCategorySubtitle =>
-      'Choose a category to get started with WhizzMe AI';
+  String get supportCategorySubtitle => 'Choose a topic for our support team';
 
   @override
-  String get supportPoweredBy => 'Powered by WhizzMe AI';
+  String get supportPoweredBy => 'Whizz Support Team';
 
   @override
   String get supportAiDescription =>
-      'Our AI assistant will help you first, then connect you to a human agent if needed.';
+      'Contact our support team directly for help.';
 
   @override
   String get categoryOrderManagement => 'Orders & Fulfillment';
