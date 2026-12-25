@@ -1,8 +1,26 @@
 import 'package:jwt_decode/jwt_decode.dart';
 import '../core/utils/app_logger.dart';
+import '../config/app_config.dart';
 
 /// Helper for decoding JWTs and checking expiry/remaining time.
 class TokenValidator {
+  static bool matchesProductionIdentity(String? token, String use) {
+    if (!AppConfig.isProduction) return true;
+    if (token == null || (use != 'access' && use != 'id')) return false;
+    try {
+      final claims = Jwt.parseJwt(token);
+      final client = claims[use == 'access' ? 'client_id' : 'aud'];
+      return claims['iss'] ==
+              'https://cognito-idp.${AppConfig.cognitoRegion}.amazonaws.com/${AppConfig.cognitoUserPoolId}' &&
+          claims['token_use'] == use &&
+          client == AppConfig.appClientId &&
+          claims['sub'] is String &&
+          (claims['sub'] as String).isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Returns expiry as DateTime if the token contains an `exp` claim.
   static DateTime? getExpiryDate(String token) {
     try {

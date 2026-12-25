@@ -9,6 +9,29 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get merchantAuthWelcome => 'Welcome';
+
+  @override
+  String get merchantAuthSubtitle =>
+      'Sign in to your account or start registering your business';
+
+  @override
+  String get merchantAppName => 'Merchant App';
+
+  @override
+  String get merchantLoginOwner => 'Business owner';
+
+  @override
+  String get merchantLoginEmployee => 'Employee';
+
+  @override
+  String get merchantEmployeeLoginHint =>
+      'Sign in with your phone number to see your invitations and branches.';
+
+  @override
+  String get merchantCreateEmployeeAccount => 'Create an employee account';
+
+  @override
   String get appTitle => 'WIZZ';
 
   @override

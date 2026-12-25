@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/business.dart';
+import '../config/app_config.dart';
 import '../services/api_service.dart';
 import '../l10n/app_localizations.dart';
 import '../core/design_system/design_system.dart';
@@ -19,15 +20,52 @@ class WorkingHoursSettingsScreen extends ConsumerStatefulWidget {
 class _WorkingHoursSettingsScreenState
     extends ConsumerState<WorkingHoursSettingsScreen> {
   bool _isLoading = false;
+  bool _loadFailed = false;
+  String? _branchVersion;
 
   final Map<String, Map<String, dynamic>> _workingHours = {
-    'monday': {'isOpen': true, 'isClosed': false, 'openTime': '09:00', 'closeTime': '21:00'},
-    'tuesday': {'isOpen': true, 'isClosed': false, 'openTime': '09:00', 'closeTime': '21:00'},
-    'wednesday': {'isOpen': true, 'isClosed': false, 'openTime': '09:00', 'closeTime': '21:00'},
-    'thursday': {'isOpen': true, 'isClosed': false, 'openTime': '09:00', 'closeTime': '21:00'},
-    'friday': {'isOpen': true, 'isClosed': false, 'openTime': '09:00', 'closeTime': '21:00'},
-    'saturday': {'isOpen': true, 'isClosed': false, 'openTime': '09:00', 'closeTime': '21:00'},
-    'sunday': {'isOpen': false, 'isClosed': true, 'openTime': '09:00', 'closeTime': '21:00'},
+    'monday': {
+      'isOpen': true,
+      'isClosed': false,
+      'openTime': '09:00',
+      'closeTime': '21:00'
+    },
+    'tuesday': {
+      'isOpen': true,
+      'isClosed': false,
+      'openTime': '09:00',
+      'closeTime': '21:00'
+    },
+    'wednesday': {
+      'isOpen': true,
+      'isClosed': false,
+      'openTime': '09:00',
+      'closeTime': '21:00'
+    },
+    'thursday': {
+      'isOpen': true,
+      'isClosed': false,
+      'openTime': '09:00',
+      'closeTime': '21:00'
+    },
+    'friday': {
+      'isOpen': true,
+      'isClosed': false,
+      'openTime': '09:00',
+      'closeTime': '21:00'
+    },
+    'saturday': {
+      'isOpen': true,
+      'isClosed': false,
+      'openTime': '09:00',
+      'closeTime': '21:00'
+    },
+    'sunday': {
+      'isOpen': false,
+      'isClosed': true,
+      'openTime': '09:00',
+      'closeTime': '21:00'
+    },
   };
 
   final List<String> _daysOrder = [
@@ -40,7 +78,6 @@ class _WorkingHoursSettingsScreenState
     'sunday'
   ];
 
-
   @override
   void initState() {
     super.initState();
@@ -50,6 +87,7 @@ class _WorkingHoursSettingsScreenState
   Future<void> _loadWorkingHours() async {
     setState(() {
       _isLoading = true;
+      _loadFailed = false;
     });
 
     try {
@@ -57,14 +95,21 @@ class _WorkingHoursSettingsScreenState
       final hours =
           await apiService.getBusinessWorkingHours(widget.business.id);
 
-      if (mounted && hours['workingHours'] != null) {
+      final loadedVersion = hours['branchVersion'] as String?;
+      if (hours['workingHours'] is! Map ||
+          (AppConfig.isProduction &&
+              (loadedVersion == null || loadedVersion.isEmpty))) {
+        throw StateError('تعذر قراءة ساعات العمل المحفوظة.');
+      }
+      if (mounted) {
         setState(() {
+          _branchVersion = loadedVersion;
           final loadedHours = hours['workingHours'];
 
           for (String day in _daysOrder) {
             if (loadedHours[day] != null) {
               final dayData = Map<String, dynamic>.from(loadedHours[day]);
-              
+
               // Handle both backend formats (isOpen/isClosed)
               bool isOpen = false;
               if (dayData.containsKey('isClosed')) {
@@ -72,19 +117,25 @@ class _WorkingHoursSettingsScreenState
               } else if (dayData.containsKey('isOpen')) {
                 isOpen = dayData['isOpen'] == true;
               }
-              
+
               // Get opening and closing times from various possible fields
-              String openTime = dayData['openTime'] ?? dayData['opening'] ?? '09:00';
-              String closeTime = dayData['closeTime'] ?? dayData['closing'] ?? '21:00';
-              
+              String openTime =
+                  dayData['openTime'] ?? dayData['opening'] ?? '09:00';
+              String closeTime =
+                  dayData['closeTime'] ?? dayData['closing'] ?? '21:00';
+
               // 🔥 If times are "closed", "none" or empty, it means the day is closed
-              if (openTime == 'closed' || openTime == 'none' || openTime.isEmpty || 
-                  closeTime == 'closed' || closeTime == 'none' || closeTime.isEmpty) {
+              if (openTime == 'closed' ||
+                  openTime == 'none' ||
+                  openTime.isEmpty ||
+                  closeTime == 'closed' ||
+                  closeTime == 'none' ||
+                  closeTime.isEmpty) {
                 isOpen = false;
                 openTime = 'closed';
                 closeTime = 'closed';
               }
-              
+
               _workingHours[day] = {
                 'isOpen': isOpen,
                 'openTime': isOpen ? openTime : 'closed',
@@ -96,6 +147,7 @@ class _WorkingHoursSettingsScreenState
       }
     } catch (e) {
       if (mounted) {
+        setState(() => _loadFailed = true);
         showAdaptiveSnackBar(
           context: context,
           message: AppLocalizations.of(context)!
@@ -113,20 +165,21 @@ class _WorkingHoursSettingsScreenState
   }
 
   Future<void> _saveWorkingHours() async {
+    if (_loadFailed) return;
     setState(() {
       _isLoading = true;
     });
 
     try {
       final apiService = ApiService();
-      
+
       // Transform the working hours data to include isClosed field
       final transformedWorkingHours = <String, Map<String, dynamic>>{};
-      
+
       for (String day in _daysOrder) {
         final dayData = _workingHours[day]!;
         final isOpen = dayData['isOpen'] as bool;
-        
+
         transformedWorkingHours[day] = {
           'isOpen': isOpen,
           'isClosed': !isOpen, // Add isClosed field based on isOpen
@@ -135,13 +188,22 @@ class _WorkingHoursSettingsScreenState
           'closeTime': isOpen ? dayData['closeTime'] : 'closed',
         };
       }
-      
+
       final data = {
         'workingHours': transformedWorkingHours,
       };
 
-      await apiService.updateBusinessWorkingHours(widget.business.id, data);
-      
+      final saved = await apiService.updateBusinessWorkingHours(
+        widget.business.id,
+        data,
+        branchVersion: _branchVersion,
+      );
+      if (AppConfig.isProduction) {
+        _branchVersion = saved['updatedAt'] as String?;
+      } else if (saved['success'] != true) {
+        throw StateError('تعذّر تأكيد حفظ ساعات العمل.');
+      }
+
       if (mounted) {
         showAdaptiveSnackBar(
           context: context,
@@ -169,19 +231,19 @@ class _WorkingHoursSettingsScreenState
 
   Future<void> _selectTime(String day, bool isOpenTime) async {
     final dayData = _workingHours[day]!;
-    
+
     // Don't allow time selection if the day is closed
     if (!dayData['isOpen']) {
       return;
     }
-    
-    final currentTime = isOpenTime
-        ? dayData['openTime']
-        : dayData['closeTime'];
+
+    final currentTime = isOpenTime ? dayData['openTime'] : dayData['closeTime'];
 
     // Handle "closed" and "none" values by using defaults
-    final timeToUse = (currentTime == 'closed' || currentTime == 'none' || currentTime == null) 
-        ? (isOpenTime ? '09:00' : '21:00') 
+    final timeToUse = (currentTime == 'closed' ||
+            currentTime == 'none' ||
+            currentTime == null)
+        ? (isOpenTime ? '09:00' : '21:00')
         : currentTime;
 
     final timeParts = timeToUse.split(':');
@@ -192,8 +254,8 @@ class _WorkingHoursSettingsScreenState
       context: context,
       initialTime: initialTime,
     );
-    
-    if (picked != null) {
+
+    if (picked != null && mounted) {
       final timeString =
           '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
       setState(() {
@@ -230,13 +292,28 @@ class _WorkingHoursSettingsScreenState
 
     switch (schedule) {
       case 'regular':
-        hours = {'isOpen': true, 'isClosed': false, 'openTime': '09:00', 'closeTime': '17:00'};
+        hours = {
+          'isOpen': true,
+          'isClosed': false,
+          'openTime': '09:00',
+          'closeTime': '17:00'
+        };
         break;
       case 'restaurant':
-        hours = {'isOpen': true, 'isClosed': false, 'openTime': '11:00', 'closeTime': '23:00'};
+        hours = {
+          'isOpen': true,
+          'isClosed': false,
+          'openTime': '11:00',
+          'closeTime': '23:00'
+        };
         break;
       case 'retail':
-        hours = {'isOpen': true, 'isClosed': false, 'openTime': '10:00', 'closeTime': '22:00'};
+        hours = {
+          'isOpen': true,
+          'isClosed': false,
+          'openTime': '10:00',
+          'closeTime': '22:00'
+        };
         break;
       default:
         return;
@@ -290,30 +367,36 @@ class _WorkingHoursSettingsScreenState
             // Modern App Bar
             _buildModernAppBar(loc),
 
-              // Content
-              Expanded(
-                child: _isLoading
+            // Content
+            Expanded(
+              child: _isLoading
                   ? _buildLoadingState(loc)
-                    : SingleChildScrollView(
-                        child: Column(
-                          children: [
-                            // Quick Presets Section
-                          _buildQuickPresetsSection(loc),
+                  : _loadFailed
+                      ? Center(
+                          child: TextButton(
+                          onPressed: _loadWorkingHours,
+                          child: Text(loc.retry),
+                        ))
+                      : SingleChildScrollView(
+                          child: Column(
+                            children: [
+                              // Quick Presets Section
+                              _buildQuickPresetsSection(loc),
 
-                            // Working Hours Cards
-                          _buildWorkingHoursSection(loc),
+                              // Working Hours Cards
+                              _buildWorkingHoursSection(loc),
 
-                            // Save Button
-                          _buildSaveButton(loc),
+                              // Save Button
+                              _buildSaveButton(loc),
 
-                            // Bottom spacing
-                            SizedBox(height: AppSpacing.xl),
-                          ],
+                              // Bottom spacing
+                              SizedBox(height: AppSpacing.xl),
+                            ],
+                          ),
                         ),
-                      ),
-              ),
-            ],
-          ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -387,7 +470,7 @@ class _WorkingHoursSettingsScreenState
                       color: Colors.white,
                     )
                   : Icon(Icons.save_rounded, color: Colors.white, size: 20),
-              onPressed: _isLoading ? null : _saveWorkingHours,
+              onPressed: _isLoading || _loadFailed ? null : _saveWorkingHours,
             ),
           ),
         ],
@@ -460,7 +543,8 @@ class _WorkingHoursSettingsScreenState
                 padding: EdgeInsets.all(AppSpacing.xs),
                 decoration: BoxDecoration(
                   color: WhizzColors.secondary.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(AppDimensions.borderRadiusMD),
+                  borderRadius:
+                      BorderRadius.circular(AppDimensions.borderRadiusMD),
                 ),
                 child: Icon(
                   Icons.schedule_rounded,
@@ -562,14 +646,14 @@ class _WorkingHoursSettingsScreenState
 
   Widget _buildModernDayCard(String day, AppLocalizations loc) {
     final dayData = _workingHours[day]!;
-    
+
     return Container(
       margin: EdgeInsets.only(bottom: AppSpacing.sm),
       decoration: BoxDecoration(
         color: WhizzColors.white,
         borderRadius: BorderRadius.circular(AppDimensions.borderRadiusLG),
         border: Border.all(
-          color: dayData['isOpen'] 
+          color: dayData['isOpen']
               ? WhizzColors.secondary.withValues(alpha: 0.3)
               : WhizzColors.textPrimary.withValues(alpha: 0.15),
           width: 1,
@@ -597,10 +681,13 @@ class _WorkingHoursSettingsScreenState
                     color: dayData['isOpen']
                         ? WhizzColors.secondary.withValues(alpha: 0.1)
                         : WhizzColors.textPrimary.withValues(alpha: 0.05),
-                    borderRadius: BorderRadius.circular(AppDimensions.borderRadiusMD),
+                    borderRadius:
+                        BorderRadius.circular(AppDimensions.borderRadiusMD),
                   ),
                   child: Icon(
-                    dayData['isOpen'] ? Icons.access_time_rounded : Icons.block_rounded,
+                    dayData['isOpen']
+                        ? Icons.access_time_rounded
+                        : Icons.block_rounded,
                     color: dayData['isOpen']
                         ? WhizzColors.secondary
                         : WhizzColors.textPrimary.withValues(alpha: 0.4),
@@ -622,16 +709,16 @@ class _WorkingHoursSettingsScreenState
                       ),
                       SizedBox(height: 2),
                       Text(
-                          dayData['isOpen']
+                        dayData['isOpen']
                             ? '${dayData['openTime'] == 'closed' || dayData['openTime'] == 'none' ? loc.closed : dayData['openTime']} - ${dayData['closeTime'] == 'closed' || dayData['closeTime'] == 'none' ? loc.closed : dayData['closeTime']}'
                             : loc.closed,
                         style: AppTypography.bodySmall.copyWith(
-                            color: dayData['isOpen']
+                          color: dayData['isOpen']
                               ? WhizzColors.textSecondary
                               : WhizzColors.textPrimary.withValues(alpha: 0.5),
-                            fontWeight: FontWeight.w500,
-                          ),
+                          fontWeight: FontWeight.w500,
                         ),
+                      ),
                     ],
                   ),
                 ),
@@ -644,20 +731,20 @@ class _WorkingHoursSettingsScreenState
                       setState(() {
                         _workingHours[day]!['isOpen'] = value;
                         _workingHours[day]!['isClosed'] = !value;
-                        
+
                         if (!value) {
                           // 🔥 When closing the day, set hours to "closed"
                           _workingHours[day]!['openTime'] = 'closed';
                           _workingHours[day]!['closeTime'] = 'closed';
                         } else {
                           // 🔥 When opening the day, set default hours if they are "closed" or "none"
-                          if (_workingHours[day]!['openTime'] == 'closed' || 
-                              _workingHours[day]!['openTime'] == 'none' || 
+                          if (_workingHours[day]!['openTime'] == 'closed' ||
+                              _workingHours[day]!['openTime'] == 'none' ||
                               _workingHours[day]!['openTime'] == null) {
                             _workingHours[day]!['openTime'] = '09:00';
                           }
-                          if (_workingHours[day]!['closeTime'] == 'closed' || 
-                              _workingHours[day]!['closeTime'] == 'none' || 
+                          if (_workingHours[day]!['closeTime'] == 'closed' ||
+                              _workingHours[day]!['closeTime'] == 'none' ||
                               _workingHours[day]!['closeTime'] == null) {
                             _workingHours[day]!['closeTime'] = '21:00';
                           }
@@ -679,7 +766,8 @@ class _WorkingHoursSettingsScreenState
                   height: 32,
                   decoration: BoxDecoration(
                     color: WhizzColors.textSecondary.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(AppDimensions.borderRadiusMD),
+                    borderRadius:
+                        BorderRadius.circular(AppDimensions.borderRadiusMD),
                   ),
                   child: PopupMenuButton<String>(
                     padding: EdgeInsets.zero,
@@ -716,168 +804,45 @@ class _WorkingHoursSettingsScreenState
                 ),
               ],
             ),
-            
-            // Time Selection Section (only if open)
+
             if (dayData['isOpen']) ...[
-              SizedBox(height: AppSpacing.sm),
-              Container(
-                padding: EdgeInsets.all(AppSpacing.sm),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      WhizzColors.secondary.withValues(alpha: 0.03),
-                      WhizzColors.textSecondary.withValues(alpha: 0.03),
-                    ],
-                    begin: Alignment.centerLeft,
-                    end: Alignment.centerRight,
-                  ),
-                  borderRadius: BorderRadius.circular(AppDimensions.borderRadiusMD),
-                  border: Border.all(
-                    color: WhizzColors.secondary.withValues(alpha: 0.2),
-                    width: 1,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    // Open Time
+              const SizedBox(height: AppSpacing.sm),
+              Row(
+                children: [
+                  for (final isOpening in [true, false]) ...[
+                    if (!isOpening) const SizedBox(width: AppSpacing.xs),
                     Expanded(
-                      child: GestureDetector(
-                        onTap: () => _selectTime(day, true),
-                        child: Container(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: AppSpacing.sm,
-                            vertical: AppSpacing.sm,
-                          ),
-                          decoration: BoxDecoration(
-                            color: WhizzColors.white,
-                            borderRadius:
-                                BorderRadius.circular(AppDimensions.borderRadiusMD),
-                            border: Border.all(
-                              color:
-                                  WhizzColors.secondary.withValues(alpha: 0.4),
-                              width: 1,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 24,
-                                height: 24,
-                                padding: EdgeInsets.all(4),
-                                decoration: BoxDecoration(
-                                  color: WhizzColors.secondary
-                                      .withValues(alpha: 0.1),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Icon(
-                                  Icons.login_rounded,
-                                  size: 14,
-                                  color: WhizzColors.secondary,
-                                ),
-                              ),
-                              SizedBox(width: AppSpacing.xs),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      loc.opens,
-                                      style:
-                                          AppTypography.bodySmall.copyWith(
-                                        color: WhizzColors.textPrimary
-                                            .withValues(alpha: 0.6),
-                                        fontSize: 10,
-                                      ),
-                                    ),
-                                    Text(
-                                      dayData['openTime'] == 'closed' || dayData['openTime'] == 'none' ? '00:00' : dayData['openTime'],
-                                      style:
-                                          AppTypography.titleSmall.copyWith(
-                                        color: WhizzColors.textSecondary,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          shape: const StadiumBorder(),
+                          foregroundColor: WhizzColors.secondary,
+                          side: BorderSide(color: WhizzColors.borderPrimary),
+                          minimumSize: const Size(
+                              0, AppDimensions.touchTargetRecommended),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 6),
                         ),
-                      ),
-                    ),
-                    SizedBox(width: AppSpacing.xs),
-                    // Close Time
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: () => _selectTime(day, false),
-                        child: Container(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: AppSpacing.sm,
-                            vertical: AppSpacing.sm,
-                          ),
-                          decoration: BoxDecoration(
-                            color: WhizzColors.white,
-                            borderRadius:
-                                BorderRadius.circular(AppDimensions.borderRadiusMD),
-                            border: Border.all(
-                              color: WhizzColors.textSecondary
-                                  .withValues(alpha: 0.4),
-                              width: 1,
+                        onPressed: () => _selectTime(day, isOpening),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(isOpening ? loc.opens : loc.closes,
+                                style: AppTypography.labelMedium),
+                            Text(
+                              (dayData[isOpening ? 'openTime' : 'closeTime']
+                                      as String?) ??
+                                  '—',
+                              textDirection: TextDirection.ltr,
+                              style: AppTypography.titleSmall.copyWith(
+                                color: WhizzColors.secondary,
+                              ),
                             ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 24,
-                                height: 24,
-                                padding: EdgeInsets.all(4),
-                                decoration: BoxDecoration(
-                                  color: WhizzColors.textSecondary
-                                      .withValues(alpha: 0.1),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Icon(
-                                  Icons.logout_rounded,
-                                  size: 14,
-                                  color: WhizzColors.textSecondary,
-                                ),
-                              ),
-                              SizedBox(width: AppSpacing.xs),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      loc.closes,
-                                      style:
-                                          AppTypography.bodySmall.copyWith(
-                                        color: WhizzColors.textPrimary
-                                            .withValues(alpha: 0.6),
-                                        fontSize: 10,
-                                      ),
-                                    ),
-                                    Text(
-                                      dayData['closeTime'] == 'closed' || dayData['closeTime'] == 'none' ? '00:00' : dayData['closeTime'],
-                                      style:
-                                          AppTypography.titleSmall.copyWith(
-                                        color: WhizzColors.textSecondary,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
+                          ],
                         ),
                       ),
                     ),
                   ],
-                ),
+                ],
               ),
             ] else ...[
               SizedBox(height: AppSpacing.sm),
@@ -889,7 +854,8 @@ class _WorkingHoursSettingsScreenState
                 ),
                 decoration: BoxDecoration(
                   color: WhizzColors.textPrimary.withValues(alpha: 0.03),
-                  borderRadius: BorderRadius.circular(AppDimensions.borderRadiusMD),
+                  borderRadius:
+                      BorderRadius.circular(AppDimensions.borderRadiusMD),
                   border: Border.all(
                     color: WhizzColors.textPrimary.withValues(alpha: 0.1),
                     width: 1,
@@ -983,5 +949,4 @@ class _WorkingHoursSettingsScreenState
       ),
     );
   }
-
 }
