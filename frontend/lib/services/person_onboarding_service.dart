@@ -160,9 +160,13 @@ class PersonOnboardingService {
                 'pairing_approval_status_v2'
               }.contains(body?['action'])) ||
           (path == 'branch-devices' &&
-              body?['purpose'] == 'PAIRING_APPROVAL' &&
-              const {'pairing_phone_start', 'pairing_phone_confirm'}
-                  .contains(body?['action']))) {
+              const {'PAIRING_APPROVAL', 'PERSONAL_DEVICE'}
+                  .contains(body?['purpose']) &&
+              const {
+                'pairing_phone_start',
+                'pairing_phone_confirm',
+                'confirm_personal_device'
+              }.contains(body?['action']))) {
         final retryAfter = int.tryParse(response.headers['retry-after'] ?? '');
         throw DevicePairingFailure(
             data['code'] is String

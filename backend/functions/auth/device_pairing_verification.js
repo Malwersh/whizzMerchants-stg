@@ -12,9 +12,10 @@ const createChallenge=(sub,session,fields)=>({Put:{TableName:T,
  ConditionExpression:'attribute_not_exists(pk)'}});
 async function route(ctx,event,input){
  const {identity,sub,cognito}=ctx;
- if(!['pairing_phone_info','pairing_phone_start','pairing_phone_confirm','create_pairing'].includes(input.action))return devices.management(ctx,event,input);
+ const confirmPersonal=input.action==='confirm_personal_device';
+ if(!['pairing_phone_info','pairing_phone_start','pairing_phone_confirm','create_pairing','confirm_personal_device'].includes(input.action))return devices.management(ctx,event,input);
  // Resolve ownership before any SMS; never accept a destination from the client.
- await devices.management(ctx,{...event,httpMethod:'GET',queryStringParameters:{businessId:input.businessId}},{});
+ const branchInfo=await devices.management(ctx,{...event,httpMethod:'GET',queryStringParameters:{businessId:input.businessId}},{});
  if(input.action==='create_pairing')fail('PAIRING_PHONE_REQUIRED',403);
  const personalPin=input.purpose==='PERSONAL_PIN';
  const personalDevice=input.purpose==='PERSONAL_DEVICE';
@@ -28,28 +29,46 @@ async function route(ctx,event,input){
   approval=Object.fromEntries(approvalFields.map(k=>[k,input.approval[k]]));
   approvalDigest=createHash('sha256').update(JSON.stringify(approval)).digest('hex');
  }
- const allowed=['action','businessId','name','session','code','purpose',...(personalPin?['deviceToken','pin']:[]),...(personalDevice?['installationProof']:[]),...(pairingApproval?['approval']:[])];
+ const allowed=['action','businessId','name','session','code','purpose',...(confirmPersonal?['confirmed']:[]),...(personalPin?['deviceToken','pin']:[]),...(personalDevice?['installationProof']:[]),...(pairingApproval?['approval']:[])];
  if(Object.keys(input).some(k=>!allowed.includes(k)))fail('INVALID_DEVICE_REQUEST');
  const personal=personalDevice||personalPin||pairingApproval;
  if(!personal&&input.action!=='pairing_phone_info'&&process.env.MERCHANT_LEGACY_DEVICE_PAIRING==='disabled')fail('OWNER_APPROVAL_REQUIRED',403);
+ if(confirmPersonal&&(!personalDevice||input.confirmed!==true||
+    Object.keys(input).some(k=>!['action','businessId','purpose','name','installationProof','confirmed'].includes(k))))fail('INVALID_DEVICE_REQUEST');
  if(input.purpose!==undefined&&(!personal||input.action==='pairing_phone_info'))fail('INVALID_DEVICE_REQUEST');
  const attrs=Object.fromEntries((identity.user.UserAttributes||[]).map(a=>[a.Name,a.Value]));
  if(attrs.sub!==sub||attrs.phone_number_verified!=='true'||!attrs.phone_number)fail('PHONE_UNAVAILABLE',403);
- if(input.action==='pairing_phone_info')return {maskedPhone:attrs.phone_number.replace(/\d(?=\d{4})/g,'*')};
+ if(input.action==='pairing_phone_info')return {
+  maskedPhone:attrs.phone_number.replace(/\d(?=\d{4})/g,'*'),
+  branchName:branchInfo.branchName,
+  recentPersonalSignIn:devices.recentOwnerSignIn(identity),
+ };
  if(!personalPin&&!pairingApproval&&(typeof input.name!=='string'||!input.name.trim()||input.name.length>60))fail('INVALID_DEVICE_NAME');
  const target=personalPin?await devices.personalPinTarget(ctx,input.businessId,input.deviceToken):null;
  const Username=identity.user.Username;const ClientId=process.env.COGNITO_CLIENT_ID;
  const installationHash=personalDevice&&input.installationProof!==undefined
-  ? (/^[A-Za-z0-9_-]{43}$/.test(input.installationProof) && typeof input.installationProof==='string'
+  ? (typeof input.installationProof==='string' && /^[A-Za-z0-9_-]{43}$/.test(input.installationProof)
      ? createHash('sha256').update(input.installationProof).digest('hex') : fail('INVALID_DEVICE_REQUEST'))
   : null;
+ if(confirmPersonal){
+  if(!installationHash)fail('INVALID_DEVICE_REQUEST');
+  return devices.bindPersonalFromSignIn(ctx,input.businessId,input.name.trim(),installationHash);
+ }
  if(input.action==='pairing_phone_start'){
   const key={pk:'PERSON#'+sub,sk:'DEVICE_PAIRING_RATE'},table='staging-MerchantPlatform',now=Math.floor(Date.now()/1000);
   const old=(await ctx.db.send(new GetCommand({TableName:table,Key:key,ConsistentRead:true}))).Item;
   const starts=(old?.starts||[]).filter(t=>t>now-3600);
   if(starts.length>=5||starts.some(t=>t>now-60))fail('PHONE_CHANGE_RATE_LIMIT',429);
   try{await ctx.db.send(new TransactWriteCommand({TransactItems:[{ConditionCheck:{TableName:'staging-AccountDeletion',Key:{pk:'ACCOUNT_LIFECYCLE#MERCHANT#'+sub,sk:'META'},ConditionExpression:'attribute_not_exists(pk)'}},{Put:{TableName:table,Item:{...key,starts:[...starts,now],version:(old?.version||0)+1},ConditionExpression:old?'#v=:v':'attribute_not_exists(pk)',...(old?{ExpressionAttributeNames:{'#v':'version'},ExpressionAttributeValues:{':v':old.version}}:{})}}]}));}catch(e){if(e.name==='TransactionCanceledException')fail('PHONE_CHANGE_RATE_LIMIT',429);throw e;}
-  const r=await cognito.send(new InitiateAuthCommand({ClientId,AuthFlow:'CUSTOM_AUTH',AuthParameters:{USERNAME:Username}}));
+  let r;
+  try {
+   r=await cognito.send(new InitiateAuthCommand({ClientId,AuthFlow:'CUSTOM_AUTH',AuthParameters:{USERNAME:Username}}));
+  } catch(error) {
+   if(error.name==='TooManyRequestsException'||
+      (['UserLambdaValidationException','UnexpectedLambdaException'].includes(error.name)&&
+       /\bOTP_TRY_LATER\b/.test(error.message||'')))fail('PHONE_CHANGE_RATE_LIMIT',429);
+   throw error;
+  }
   if(r.ChallengeName!=='CUSTOM_CHALLENGE'||!r.Session)fail('PHONE_CODE_SEND_FAILED');
   if(personal)await devices.tx(ctx.db,[createChallenge(sub,r.Session,{
    businessId:input.businessId,purpose:input.purpose,expiresAt:seconds()+300,

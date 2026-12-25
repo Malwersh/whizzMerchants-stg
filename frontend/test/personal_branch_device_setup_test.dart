@@ -4,9 +4,14 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whizz_merchants/providers/branch_device_provider.dart';
 import 'package:whizz_merchants/screens/branch_device_setup_screen.dart';
+import 'package:whizz_merchants/screens/owner_approved_pairing.dart';
 import 'package:whizz_merchants/services/person_onboarding_service.dart';
 
 class PersonalDeviceApi extends PersonOnboardingService {
+  PersonalDeviceApi({this.recentSignIn = false, this.expires = false});
+
+  final bool recentSignIn;
+  final bool expires;
   final requests = <Map<String, dynamic>>[];
 
   @override
@@ -15,9 +20,15 @@ class PersonalDeviceApi extends PersonOnboardingService {
     if (body == null) return {'devices': []};
     requests.add(Map.of(body));
     return switch (body['action']) {
-      'pairing_phone_info' => {'maskedPhone': '+****1234'},
+      'pairing_phone_info' => {
+          'maskedPhone': '+****1234',
+          'branchName': 'فرع الاختبار',
+          'recentPersonalSignIn': recentSignIn,
+        },
       'pairing_phone_start' => {'session': 'otp'},
-      'pairing_phone_confirm' => {
+      'confirm_personal_device' when expires =>
+        throw const DevicePairingFailure('RECENT_SIGN_IN_REQUIRED', null),
+      'pairing_phone_confirm' || 'confirm_personal_device' => {
           'businessId': 'branch',
           'deviceToken': 'test-device-token',
           'personalOwnerSubject': 'owner',
@@ -120,4 +131,42 @@ void main() {
         'owner');
     expect(find.text('فتح وضع التشغيل على هذا الهاتف'), findsOneWidget);
   }, skip: !const bool.fromEnvironment('MERCHANT_DUAL_MODE_PREVIEW'));
+
+  for (final expires in [false, true]) {
+    testWidgets('recent sign-in confirmation (expires: $expires)',
+        (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final api = PersonalDeviceApi(recentSignIn: true, expires: expires);
+      await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+          home: BranchDeviceSetupScreen(
+              businessId: 'branch', owner: true, service: api),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('اعتماد هذا الهاتف للتشغيل'));
+      await tester.pumpAndSettle();
+      expect(find.text('الفرع · فرع الاختبار'), findsOneWidget);
+      expect(find.text('الجهاز · هاتف المالك الشخصي'), findsOneWidget);
+      expect(api.requests.single['action'], 'pairing_phone_info');
+
+      await tester.tap(find.text('تأكيد الاعتماد'));
+      await tester.pumpAndSettle();
+      expect(api.requests, hasLength(2));
+      expect(
+          api.requests.last, containsPair('action', 'confirm_personal_device'));
+      expect(api.requests.last, containsPair('confirmed', true));
+      expect(api.requests.last['installationProof'],
+          matches(RegExp(r'^[A-Za-z0-9_-]{43}$')));
+      if (expires) {
+        await tester.tap(find.text('إرسال رمز التحقق'));
+        await tester.pumpAndSettle();
+        expect(api.requests.last['action'], 'pairing_phone_start');
+      } else {
+        expect(find.text('فتح وضع التشغيل على هذا الهاتف'), findsOneWidget);
+      }
+    },
+        skip: !ownerApprovedPairing ||
+            !const bool.fromEnvironment('MERCHANT_DUAL_MODE_PREVIEW'));
+  }
 }

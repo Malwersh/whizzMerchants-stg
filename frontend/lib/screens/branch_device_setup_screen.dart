@@ -126,13 +126,16 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
       return;
     }
     // The server resolves the verified phone. The dialog never accepts a phone.
-    String? maskedPhone;
+    String? maskedPhone, branchName;
+    var recentSignIn = false;
     await run(() async {
       final info = await api.call('branch-devices', body: {
         'action': 'pairing_phone_info',
         'businessId': widget.businessId
       });
       maskedPhone = info['maskedPhone'];
+      branchName = info['branchName'] as String?;
+      recentSignIn = personal && info['recentPersonalSignIn'] == true;
     });
     if (!mounted) return;
     if (maskedPhone == null) {
@@ -154,6 +157,7 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
       }
       if (!mounted) return;
     }
+    var confirmDirectly = recentSignIn && installationProof != null;
     final otp = TextEditingController();
     String? session, message;
     bool sending = false;
@@ -168,9 +172,12 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
           });
           try {
             final result = await api.call('branch-devices', body: {
-              'action': session == null
-                  ? 'pairing_phone_start'
-                  : 'pairing_phone_confirm',
+              'action': confirmDirectly
+                  ? 'confirm_personal_device'
+                  : session == null
+                      ? 'pairing_phone_start'
+                      : 'pairing_phone_confirm',
+              if (confirmDirectly) 'confirmed': true,
               'businessId': widget.businessId,
               'name': deviceName,
               if (personal) 'purpose': 'PERSONAL_DEVICE',
@@ -203,10 +210,31 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
               if (result['verified'] == false)
                 message = 'رمز التحقق غير صحيح أو منتهي. حاول مجددًا.';
             });
+          } on DevicePairingFailure catch (failure) {
+            if (!c.mounted) return;
+            update(() {
+              if (confirmDirectly &&
+                  failure.code == 'RECENT_SIGN_IN_REQUIRED') {
+                confirmDirectly = false;
+                return;
+              }
+              message = switch (failure.code) {
+                'PHONE_CHANGE_RATE_LIMIT' =>
+                  'تعذّر إرسال رمز جديد الآن. انتظر دقيقة بين المحاولات. إذا بلغت حد الإرسال، حاول لاحقًا.',
+                'PERSONAL_DEVICE_ALREADY_BOUND' =>
+                  'هذا الهاتف معتمد بالفعل. حدّث قائمة أجهزة الفرع.',
+                'OWNERSHIP_TRANSFER_PENDING' =>
+                  'يتعذّر اعتماد الهاتف أثناء نقل ملكية الفرع.',
+                'PAIRING_EXPIRED' => 'انتهت صلاحية الرمز. اطلب رمزًا جديدًا.',
+                'VERSION_OR_STATE_CONFLICT' =>
+                  'تغيّرت بيانات الاعتماد. أغلق النافذة وحدّث قائمة الأجهزة.',
+                _ => 'تعذّر اعتماد الهاتف. حاول مجددًا.',
+              };
+            });
           } catch (_) {
-            if (c.mounted)
-              update(() =>
-                  message = 'تعذر إكمال التحقق. حاول مجددًا أو أعد الإرسال.');
+            if (c.mounted) {
+              update(() => message = 'تعذّر إكمال العملية. حاول مجددًا.');
+            }
           } finally {
             if (c.mounted) update(() => sending = false);
           }
@@ -215,13 +243,22 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
         return Directionality(
             textDirection: TextDirection.rtl,
             child: AlertDialog(
-              title: const Text('تأكيد هاتف المالك'),
+              title: Text(confirmDirectly
+                  ? 'تأكيد اعتماد هذا الهاتف للتشغيل'
+                  : 'تأكيد هاتف المالك'),
               content: SingleChildScrollView(
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Text(personal
-                    ? 'سنرسل رمز تحقق إلى هاتفك الموثق لاعتماد هذا الهاتف للتشغيل.'
-                    : 'سنرسل رمز تحقق إلى رقم دخولك الموثق في حسابك. بعد التحقق سيظهر رمز ربط جهاز الفرع.'),
-                if (maskedPhone != null)
+                Text(confirmDirectly
+                    ? 'سيصبح هذا الهاتف معتمدًا لتشغيل النشاط في هذا الفرع.'
+                    : personal
+                        ? 'سنرسل رمز تحقق إلى هاتفك الموثق لاعتماد هذا الهاتف للتشغيل.'
+                        : 'سنرسل رمز تحقق إلى رقم دخولك الموثق في حسابك. بعد التحقق سيظهر رمز ربط جهاز الفرع.'),
+                if (confirmDirectly) ...[
+                  const SizedBox(height: 12),
+                  if (branchName != null) Text('الفرع · ${branchName!}'),
+                  Text('الجهاز · $deviceName'),
+                ],
+                if (!confirmDirectly && maskedPhone != null)
                   Padding(
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       child:
@@ -259,11 +296,13 @@ class _BranchDeviceSetupState extends ConsumerState<BranchDeviceSetupScreen> {
                     onPressed: sending ? null : submit,
                     child: Text(sending
                         ? 'جارٍ التحقق…'
-                        : session == null
-                            ? 'إرسال رمز التحقق'
-                            : personal
-                                ? 'تحقق واعتمد الهاتف'
-                                : 'تحقق وإنشاء رمز الربط')),
+                        : confirmDirectly
+                            ? 'تأكيد الاعتماد'
+                            : session == null
+                                ? 'إرسال رمز التحقق'
+                                : personal
+                                    ? 'تحقق واعتمد الهاتف'
+                                    : 'تحقق وإنشاء رمز الربط')),
               ],
             ));
       }),

@@ -1234,3 +1234,18 @@ test('reception Gateway distinguishes device revocation from a datastore outage'
   async send() { throw Error('datastore unavailable'); },
  }, event), /datastore unavailable/);
 });
+
+test('recent sign-in authorizes one personal enrollment and still requires owner PIN for tasks',async()=>{
+ const f=fixture();
+ const ctx={db:f.db,sub:'owner',identity:{claims:{auth_time:Math.floor(Date.now()/1000)}}};
+ const bind=(changes={})=>f.api.bindPersonalFromSignIn({...ctx,...changes},'b','Owner phone','test-installation');
+ await assert.rejects(bind({sub:'employee'}),/OWNER_REQUIRED/);
+ await assert.rejects(bind({identity:{claims:{auth_time:ctx.identity.claims.auth_time-301}}}),/RECENT_SIGN_IN_REQUIRED/);
+ const results=await Promise.allSettled([bind(),bind()]);
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+ const {device,deviceToken}=results.find(r=>r.status==='fulfilled').value;
+ assert.equal(device.kind,'PERSONAL');
+ await assert.rejects(f.runtime(deviceToken,{action:'unlock',subjectId:'owner',pin:'123456'}));
+ await f.manage('owner',{action:'revoke_device',businessId:'b',deviceId:device.deviceId,baseVersion:device.version});
+ await assert.rejects(bind(),/VERSION_OR_STATE_CONFLICT/);
+});

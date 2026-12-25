@@ -1,6 +1,6 @@
 'use strict';
 const {GetCommand,QueryCommand,TransactWriteCommand}=require('@aws-sdk/lib-dynamodb');
-const {randomUUID,randomInt,createHmac}=require('node:crypto');
+const {randomUUID,randomInt,createHmac,createHash}=require('node:crypto');
 const sec=require('../../merchant-platform/branch-device-security');
 const policyAccess=require('./staff_policy_access');
 const T='staging-MerchantPlatform',B='WhizzMerchants_Businesses',D='staging-AccountDeletion';
@@ -77,6 +77,23 @@ async function activateSharedDevice(db,event,input){
  transferGuard(b,common);
  return issueDevice(db,b,null,request.name,[...common,consumeChallenge(request)],{issuer:request.ownerId});
 }
+function recentOwnerSignIn(identity){
+ const authTime=identity?.claims?.auth_time;
+ const at=now();
+ return Number.isSafeInteger(authTime)&&authTime<=at+60&&authTime>=at-300;
+}
+async function bindPersonalFromSignIn(ctx,businessId,name,installationHash){
+ const {db,sub,identity}=ctx;
+ const b=await branch(db,businessId);
+ if(sub!==b.ownerId)sec.fail('OWNER_REQUIRED');
+ if(!recentOwnerSignIn(identity))sec.fail('RECENT_SIGN_IN_REQUIRED',409);
+ const authTime=identity.claims.auth_time;
+ const approval=createHash('sha256').update(JSON.stringify([businessId,installationHash,authTime])).digest('hex');
+ const used={pk:'PERSON#'+sub,sk:'PERSONAL_DEVICE_SIGN_IN#'+approval,expiresAt:authTime+301};
+ const common=guards(b);
+ transferGuard(b,common);
+ return bindPersonalInstallation(db,b,sub,name,installationHash,[...common,put(used)]);
+}
 // Invoked only after the phone challenge has succeeded in device_pairing_verification.
 async function bindPersonal({db,sub},businessId,challenge){
  const b=await branch(db,businessId);
@@ -85,8 +102,12 @@ async function bindPersonal({db,sub},businessId,challenge){
     challenge.purpose!=='PERSONAL_DEVICE'||challenge.status!=='PENDING'||challenge.expiresAt<=now())sec.fail('PAIRING_EXPIRED',409);
  const common=guards(b);
  transferGuard(b,common);
- if(!challenge.installationHash)return issueDevice(db,b,sub,challenge.name,[...common,consumeChallenge(challenge)],{personal:true});
- const bindingKey={pk:'PERSON#'+sub,sk:'PERSONAL_DEVICE_INSTALL#'+challenge.installationHash};
+ common.push(consumeChallenge(challenge));
+ if(!challenge.installationHash)return issueDevice(db,b,sub,challenge.name,common,{personal:true});
+ return bindPersonalInstallation(db,b,sub,challenge.name,challenge.installationHash,common);
+}
+async function bindPersonalInstallation(db,b,sub,name,installationHash,common){
+ const bindingKey={pk:'PERSON#'+sub,sk:'PERSONAL_DEVICE_INSTALL#'+installationHash};
  const binding=await get(db,T,bindingKey);
  if(binding){
   const old=await get(db,T,{pk:'BRANCH#'+binding.businessId,sk:'DEVICE#'+binding.deviceId});
@@ -95,7 +116,7 @@ async function bindPersonal({db,sub},businessId,challenge){
  }
  const deviceId=randomUUID();
  const next={...bindingKey,businessId:b.businessId,deviceId,version:(binding?.version??0)+1};
- return issueDevice(db,b,sub,challenge.name,[...common,consumeChallenge(challenge),put(next,binding)],{personal:true,deviceId,pairingVersion:2});
+ return issueDevice(db,b,sub,name,[...common,put(next,binding)],{personal:true,deviceId,pairingVersion:2});
 }
 function consumeChallenge(challenge){
  const consume=put({...challenge,status:'USED',version:challenge.version+1},challenge);
@@ -298,7 +319,7 @@ async function management({db,sub,identity},event,input){
  }
  if(await get(db,D,{pk:'ACCOUNT_LIFECYCLE#MERCHANT#'+sub,sk:'META'}))sec.fail('ACCOUNT_CLOSING');
  const common=[...guards(b),...(sub!==b.ownerId?[fence('ACCOUNT_LIFECYCLE#MERCHANT#'+sub)]:[])];
- if(event.httpMethod==='GET'){if(sub!==b.ownerId)sec.fail('OWNER_REQUIRED');return {devices:(await rows(db,pk,'DEVICE#')).map(publicDevice)};}
+ if(event.httpMethod==='GET'){if(sub!==b.ownerId)sec.fail('OWNER_REQUIRED');return {devices:(await rows(db,pk,'DEVICE#')).map(publicDevice),branchName:b.branchName||b.businessName||b.name||null};}
  if(event.httpMethod!=='POST')sec.fail('INVALID_DEVICE_REQUEST',400);
  if(['create_pairing','claim_pairing','set_pin','save_print_policy','set_print_mode','resolve_print_job_for_rollback'].includes(input.action)){
   transferGuard(b,common);
@@ -669,4 +690,4 @@ async function managerSettings(db,{b,s,m,authorization,common},input){
   if(operation==='list')await tx(db,common);
   return result;
 }
-module.exports={branch,managerSettings,audit,validOwnerPin,operatorReference,staffPinReady,saveDevicePin,pairingV2,activateSharedDevice,management,runtime,authorizer,reception,employeeAccess,canPrintOrders,guards,check,tx,bindPersonal,personalPinTarget,setPersonalPin};
+module.exports={branch,managerSettings,audit,validOwnerPin,operatorReference,staffPinReady,saveDevicePin,pairingV2,activateSharedDevice,management,runtime,authorizer,reception,employeeAccess,canPrintOrders,guards,check,tx,bindPersonal,recentOwnerSignIn,bindPersonalFromSignIn,personalPinTarget,setPersonalPin};
