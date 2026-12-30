@@ -1,6 +1,7 @@
 'use strict';
 const {createHash,randomUUID}=require('node:crypto');
 const {GetCommand,QueryCommand,ScanCommand,TransactWriteCommand}=require('@aws-sdk/lib-dynamodb');
+const {firstAvailabilityIndex}=require('./menu-first-availability');
 const PLATFORM=process.env.MERCHANT_PLATFORM_TABLE||'staging-MerchantPlatform';
 const PRODUCTS=process.env.PRODUCTS_TABLE||'WhizzMerchants_Products';
 const CATEGORIES=process.env.CATEGORIES_TABLE||'WhizzMerchants_Categories';
@@ -52,6 +53,7 @@ function createMenuVersionService(db,{
   }
   const pointer={pk:pk(b),sk:'MENU_VERSION#ACTIVE',businessId:b,publishedVersion:version,previousVersion:previous?.publishedVersion||null,menuVersion:Math.max(epoch,Number(previous?.menuVersion||0)+1),contentHash,productCount:ordered.length,...(readDraftProducts?{sourceDraftVersion:draft?.version||0}:{}),cuisineIds:[...new Set(ordered.filter(p=>p.isAvailable).flatMap(p=>p.cuisineIds||[]))],publishedAt:createdAt};
   const history={...pointer,sk:'MENU_HISTORY#'+version,version,status:'PUBLISHED',actorId:(actor()||{}).sub||'',createdAt,expiresAt};
+  pointer.recommendationAvailability=firstAvailabilityIndex(previous,products,createdAt);
   await db.send(new TransactWriteCommand({TransactItems:[...(actor()?.administrationGuards||actor()?.deviceGuards||[]),...taxonomy.guards,
    {ConditionCheck:{TableName:platformTable,Key:{pk:pk(b),sk:'MENU_DRAFT#META'},ConditionExpression:draft?'#v=:v':'attribute_not_exists(pk)',...(draft?{ExpressionAttributeNames:{'#v':'version'},ExpressionAttributeValues:{':v':draft.version}}:{})}},
    {Put:{TableName:platformTable,Item:pointer,ConditionExpression:previous?'publishedVersion=:v':'attribute_not_exists(pk)',...(previous?{ExpressionAttributeValues:{':v':previous.publishedVersion}}:{})}},
